@@ -18,10 +18,15 @@ const uint FX_WATER_REFRACT_REFLECT = 1u << 9u;
 const uint FX_VOLUMETRIC_FOG = 1u << 10u;
 const uint FX_WEAPON_TRAIL = 1u << 11u;
 const uint FX_PARTICLE = 1u << 12u;
+// Additive EIDOLITH v0.6.0 AION FX flags (legacy fast-path untouched when zero).
+const uint FX_SHADOW_OCCLUDED = 1u << 13u;
+const uint FX_PLANAR_REFLECTION = 1u << 14u;
+const uint FX_LAYERED_PARALLAX_FOG = 1u << 15u;
+const uint FX_POST_TONEMAP = 1u << 16u;
 
 void main() {
     uint tex_sel = in_flags & 0xffu;
-    uint fx = in_flags & 0xff00u;
+    uint fx = in_flags & 0x0001ff00u;
     float time_s = in_fx_params.x;
     float quality = in_fx_params.y;
     vec2 uv = in_uv;
@@ -49,13 +54,12 @@ void main() {
         discard;
     }
 
-    // Legacy fast-path: identical output when no LUMEN II FX bits are set.
+    // Legacy fast-path: identical output when no LUMEN II / AION FX bits are set.
     if (fx != 0u) {
         vec2 centered = in_local_uv - vec2(0.5);
         float d = length(centered);
 
         if ((fx & FX_PARTICLE) != 0u && tex_sel == 0u) {
-            // Crisp pixel-art rounded spark/droplet falloff.
             float mask = 1.0 - smoothstep(0.22, 0.52, d);
             col.a *= mask;
         }
@@ -81,6 +85,22 @@ void main() {
             float halo = clamp(1.0 - d * 1.4, 0.0, 1.0);
             col.rgb *= pulse;
             col.rgb += in_color.rgb * (0.28 * halo);
+        }
+        if ((fx & FX_SHADOW_OCCLUDED) != 0u) {
+            col.rgb *= 0.58;
+        }
+        if ((fx & FX_PLANAR_REFLECTION) != 0u) {
+            float fade = clamp(1.0 - in_local_uv.y, 0.0, 1.0);
+            float wave = 0.04 * sin(in_local_uv.y * 28.0 + time_s * 2.8);
+            col.rgb += vec3(0.08, 0.14, 0.22) * fade + vec3(wave);
+            col.a *= (0.35 + 0.65 * fade);
+        }
+        if ((fx & FX_LAYERED_PARALLAX_FOG) != 0u && quality >= 1.0) {
+            float haze = clamp(in_local_uv.y * 0.45, 0.0, 0.45);
+            col.rgb = mix(col.rgb, vec3(0.18, 0.24, 0.34), haze);
+        }
+        if ((fx & FX_POST_TONEMAP) != 0u && quality >= 1.0) {
+            col.rgb = col.rgb / (vec3(1.0) + col.rgb * 0.25);
         }
     }
 

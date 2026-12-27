@@ -1,14 +1,36 @@
 [package]
 name = "eidolith"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 rust-version = "1.70"
 description = "Bounded procedural simulation, rendering and audio primitives"
 license = "Apache-2.0"
 
 [features]
-default = []
-vesperwake-adapter = []
+default = ["full-simulation"]
+nexus-core = []
+aegis-resource = ["nexus-core"]
+oracle-diagnostics = ["nexus-core"]
+chronos = ["nexus-core", "aegis-resource"]
+atlas = ["nexus-core", "aegis-resource"]
+lumen-render = ["nexus-core", "aegis-resource"]
+entropy = ["nexus-core", "aegis-resource", "chronos", "atlas"]
+genesis-alife = ["nexus-core", "aegis-resource", "chronos", "entropy"]
+minimal-headless = ["nexus-core", "aegis-resource", "chronos", "atlas"]
+renderer-only = ["nexus-core", "aegis-resource", "lumen-render"]
+full-simulation = [
+    "nexus-core",
+    "aegis-resource",
+    "oracle-diagnostics",
+    "chronos",
+    "atlas",
+    "lumen-render",
+    "entropy",
+    "genesis-alife",
+    "legacy-subsystems",
+]
+legacy-subsystems = []
+vesperwake-adapter = ["legacy-subsystems"]
 
 [lib]
 path = "src/lib.rs"

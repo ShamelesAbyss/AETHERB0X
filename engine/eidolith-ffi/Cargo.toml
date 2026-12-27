@@ -1,20 +1,24 @@
 [package]
 name = "eidolith-ffi"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 rust-version = "1.70"
 description = "Bounded C frame interoperability for EIDOLITH"
 license = "Apache-2.0"
 
 [features]
-default = []
-vesperwake-adapter = ["eidolith/vesperwake-adapter"]
-horizon-v2 = ["dep:eidolith-horizon"]
-cosmogenesis-v4 = ["dep:eidolith-horizon"]
+default = ["full-simulation"]
+minimal-headless = ["eidolith/minimal-headless"]
+renderer-only = ["eidolith/renderer-only"]
+full-simulation = ["eidolith/full-simulation", "legacy-subsystems"]
+legacy-subsystems = ["eidolith/legacy-subsystems"]
+vesperwake-adapter = ["legacy-subsystems", "eidolith/vesperwake-adapter"]
+horizon-v2 = ["legacy-subsystems", "dep:eidolith-horizon"]
+cosmogenesis-v4 = ["legacy-subsystems", "dep:eidolith-horizon"]
 
 [lib]
 crate-type = ["staticlib"]
 
 [dependencies]
-eidolith = { path = "../eidolith" }
+eidolith = { path = "../eidolith", default-features = false }
 eidolith-horizon = { path = "../eidolith-horizon", optional = true }
