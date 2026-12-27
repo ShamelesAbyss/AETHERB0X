@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.6.0 — Aion
+
+Unifies EIDOLITH into a modular, endurance-proven eight-system engine (`#![forbid(unsafe_code)]`, zero external crates in `engine/eidolith` and `engine/eidolith-horizon`, MSRV `1.70+`, deterministic CPU reference execution) with explicit Cargo feature profiles (`minimal-headless`, `renderer-only`, `full-simulation`) and the additive versioned `eidolith_aion_v1` C11/C++17 SDK. Preserves 100% of `v0.5.0 — NOOSPHERE` and `v0.4.0 — LEVIATHAN` modules (`src/aegis.rs` and `src/genesis.rs` untouched), save codecs, and C ABIs.
+
+### Added
+- **CHRONOS (`eidolith::chronos`, `CHR1` v1):** Extends `hyperion.rs` with per-region clocks, bounded deferred events, multi-observer interest points, priority overrides, boundary hysteresis, `NamedIdentityVault`, idempotent `IrreversibleEventLog`, bounded dormancy catch-up, and `1/2/4/8`-worker parity.
+- **ATLAS (`eidolith::atlas`, `ATLS` v1):** Bounded async streaming with prioritized queues, duplicate coalescing, epoch cancellation & stale-result rejection, negative coordinates, `CameraOriginRebaser`, serial worker-loss fallback, `StorageFull` dirty-edit preservation, and two-generation CRC-32 rollback recovery.
+- **AEGIS Governor (`eidolith::aegis_governor`):** `Efficiency` / `Balanced` / `Performance` / `Overdrive` profiles, overrides bounded by OS limits, optional host telemetry, missing/stale fallbacks, hysteresis, pause/resume/resize, and worker-pool failure fallback.
+- **LUMEN II (`eidolith::lumen_aion`, `native/lumen/`, `native/aion-vk/`):** Standalone capability-based 2D pipeline (`renderer-only` has zero sim deps), 68-byte `LumenQuadInstance`, regional environment blending, interrupted blend/animation continuity, culling/batching, fallbacks, upgraded SPIR-V shaders (`FX_SHADOW_OCCLUDED`..`FX_POST_TONEMAP`), and RTX 4070 / Lavapipe Vulkan verification probe (`seam_ok=1`, `recovery_exact=1`).
+- **GENESIS ALife (`eidolith::genesis_alife`, `GNS2` v1):** Unites `CORTEX`, `HEREDITAS`, `MNEMOSYNE`, and habitats with life stages, trophic roles, sexual/asexual energy-conserving birth, `FrozenModelFallback` vs `BoundedAdaptation`, privacy isolation, caps, and full `GNS2` restoration of adaptation mode and `LineageRegistry`.
+- **ENTROPY (`eidolith::entropy`, `ENT1` v1):** Coupled 8-stage fixed-point environmental physics (`TopDownPlanar` / `SideViewVertical`), connected pressurized chambers, freeze-thaw hysteresis, erosion/sediment conservation, firebreaks & saturated ground, bounded structural collapse, opposing influence fields, and `1/2/4/8`-worker parity.
+- **NEXUS (`eidolith::nexus`, `eidolith-ffi::aion_v1`):** Modular Cargo features, `CapabilityRegistry` dependency validation, single-owner lifecycle & thread-affinity guards, transactional `AICK` v1 checkpoint envelope, and C11/C++17 SDK (`eidolith_aion_v1.h`, `eidolith_aion.hpp`).
+- **ORACLE (`eidolith::oracle`):** Strictly read-only profiling (`+0.38%` overhead at `stride=16`, exact disabled==enabled parity), fixed-capacity flight recorder, `MetricValue::{Observed, Estimated, Unavailable}`, saturating counters, `compare_runs`, and bounded JSON/CSV exporters.
+
+### Fixed & Verified
+- **`CORTEX` subnormal decay guard (`src/cortex.rs`):** Added `flush_subnormal(v: f32)` in `apply_learning_budgeted` and `update_eligibility_traces`, eliminating the `v0.5.0` 10-minute x86 subnormal trap collapse (`494 → 3,612.1 ticks/s` sustained tail, `2,167,253` vs `567,625` total ticks, `0 B` growth, identical `max_dL1 = 23.638`). Disclosed trade-off: `N01_32n_rec_learn_1000` `+15.1%`, `N07` `-10.7%`.
+- **Endurance proof:** 30-minute AION mixed-workload soak (`1,800.00 s`, `6,743,019` ticks, `20/20` cold restores, fault injection, `0 B` growth after `t=120s`, `h2o_drift=0`, `sed_drift=0`, `named_intact=7`).
+- **Compatibility:** Exact `v0.5.0` deterministic hashes retained on `noosphere_civilization_scenario` (`c220589997c1c480`) and `noosphere_consumer_validation` (`3148d31584b53c73`, `97e409ce68ff0b7f`). Horizon Lab Android bumped to `versionCode = 9`, `versionName = "0.6.0-aion"`.
+
 ## 0.5.0 — Noosphere
 
 Extends EIDOLITH `v0.4.0 — LEVIATHAN` with six coordinated, pure safe Rust (`#![forbid(unsafe_code)]`, zero external crates, MSRV `1.70+`) subsystems for evolving worlds and adaptive artificial minds, plus the additive `eidolith_noosphere_v1` C11/C++17 SDK. Preserves all prior LEVIATHAN modules, ABIs, and PR #10 Phase 1 primitives.

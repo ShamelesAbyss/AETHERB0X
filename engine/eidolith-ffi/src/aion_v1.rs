@@ -594,7 +594,7 @@ pub unsafe extern "C" fn eidolith_aion_chronos_set_observer_v1(
     if handle.is_null() { return ERR_NULL; }
     #[cfg(any(feature = "legacy-subsystems", feature = "minimal-headless"))]
     {
-        return catch_unwind(AssertUnwindSafe(|| {
+        catch_unwind(AssertUnwindSafe(|| {
             let h = unsafe { &mut *handle };
             let Some(ref mut c) = h.chronos else { return ERR_CAP_UNAVAILABLE; };
             c.set_observers(vec![InterestPoint {
@@ -607,7 +607,7 @@ pub unsafe extern "C" fn eidolith_aion_chronos_set_observer_v1(
             }]);
             ERR_OK
         }))
-        .unwrap_or(ERR_PANIC);
+        .unwrap_or(ERR_PANIC)
     }
     #[cfg(not(any(feature = "legacy-subsystems", feature = "minimal-headless")))]
     {
@@ -631,7 +631,7 @@ pub unsafe extern "C" fn eidolith_aion_chronos_spawn_entity_v1(
     if handle.is_null() { return ERR_NULL; }
     #[cfg(any(feature = "legacy-subsystems", feature = "minimal-headless"))]
     {
-        return catch_unwind(AssertUnwindSafe(|| {
+        catch_unwind(AssertUnwindSafe(|| {
             let h = unsafe { &mut *handle };
             let Some(ref mut c) = h.chronos else { return ERR_CAP_UNAVAILABLE; };
             match c.spawn_entity(
@@ -652,7 +652,7 @@ pub unsafe extern "C" fn eidolith_aion_chronos_spawn_entity_v1(
                 Err(_) => ERR_FULL,
             }
         }))
-        .unwrap_or(ERR_PANIC);
+        .unwrap_or(ERR_PANIC)
     }
     #[cfg(not(any(feature = "legacy-subsystems", feature = "minimal-headless")))]
     {
@@ -674,7 +674,7 @@ pub unsafe extern "C" fn eidolith_aion_chronos_set_region_override_v1(
     if handle.is_null() { return ERR_NULL; }
     #[cfg(any(feature = "legacy-subsystems", feature = "minimal-headless"))]
     {
-        return catch_unwind(AssertUnwindSafe(|| {
+        catch_unwind(AssertUnwindSafe(|| {
             let h = unsafe { &mut *handle };
             let Some(ref mut c) = h.chronos else { return ERR_CAP_UNAVAILABLE; };
             let ov = if has_override == 0 {
@@ -694,7 +694,7 @@ pub unsafe extern "C" fn eidolith_aion_chronos_set_region_override_v1(
                 ERR_FULL
             }
         }))
-        .unwrap_or(ERR_PANIC);
+        .unwrap_or(ERR_PANIC)
     }
     #[cfg(not(any(feature = "legacy-subsystems", feature = "minimal-headless")))]
     {
@@ -718,7 +718,7 @@ pub unsafe extern "C" fn eidolith_aion_chronos_schedule_event_v1(
     if handle.is_null() { return ERR_NULL; }
     #[cfg(any(feature = "legacy-subsystems", feature = "minimal-headless"))]
     {
-        return catch_unwind(AssertUnwindSafe(|| {
+        catch_unwind(AssertUnwindSafe(|| {
             let h = unsafe { &mut *handle };
             let Some(ref mut c) = h.chronos else { return ERR_CAP_UNAVAILABLE; };
             match c.schedule_deferred_event(
@@ -732,7 +732,7 @@ pub unsafe extern "C" fn eidolith_aion_chronos_schedule_event_v1(
                 Err(_) => ERR_FULL,
             }
         }))
-        .unwrap_or(ERR_PANIC);
+        .unwrap_or(ERR_PANIC)
     }
     #[cfg(not(any(feature = "legacy-subsystems", feature = "minimal-headless")))]
     {
@@ -755,7 +755,7 @@ pub unsafe extern "C" fn eidolith_aion_atlas_request_region_v1(
     if handle.is_null() { return ERR_NULL; }
     #[cfg(any(feature = "legacy-subsystems", feature = "minimal-headless"))]
     {
-        return catch_unwind(AssertUnwindSafe(|| {
+        catch_unwind(AssertUnwindSafe(|| {
             let h = unsafe { &mut *handle };
             let Some(ref mut a) = h.atlas else { return ERR_CAP_UNAVAILABLE; };
             let pr = match priority {
@@ -769,7 +769,7 @@ pub unsafe extern "C" fn eidolith_aion_atlas_request_region_v1(
                 Err(_) => ERR_BAD_ARG,
             }
         }))
-        .unwrap_or(ERR_PANIC);
+        .unwrap_or(ERR_PANIC)
     }
     #[cfg(not(any(feature = "legacy-subsystems", feature = "minimal-headless")))]
     {
@@ -790,7 +790,7 @@ pub unsafe extern "C" fn eidolith_aion_atlas_apply_edit_v1(
     if handle.is_null() { return ERR_NULL; }
     #[cfg(any(feature = "legacy-subsystems", feature = "minimal-headless"))]
     {
-        return catch_unwind(AssertUnwindSafe(|| {
+        catch_unwind(AssertUnwindSafe(|| {
             let h = unsafe { &mut *handle };
             let Some(ref mut a) = h.atlas else { return ERR_CAP_UNAVAILABLE; };
             match a.apply_edit(tx, ty, material_id) {
@@ -798,7 +798,7 @@ pub unsafe extern "C" fn eidolith_aion_atlas_apply_edit_v1(
                 Err(_) => ERR_BAD_ARG,
             }
         }))
-        .unwrap_or(ERR_PANIC);
+        .unwrap_or(ERR_PANIC)
     }
     #[cfg(not(any(feature = "legacy-subsystems", feature = "minimal-headless")))]
     {
@@ -818,14 +818,14 @@ pub unsafe extern "C" fn eidolith_aion_atlas_poll_v1(
     if handle.is_null() || out_published.is_null() { return ERR_NULL; }
     #[cfg(any(feature = "legacy-subsystems", feature = "minimal-headless"))]
     {
-        return catch_unwind(AssertUnwindSafe(|| {
+        catch_unwind(AssertUnwindSafe(|| {
             let h = unsafe { &mut *handle };
             let Some(ref mut a) = h.atlas else { return ERR_CAP_UNAVAILABLE; };
             let n = a.poll(budget) as u32;
             unsafe { *out_published = n };
             ERR_OK
         }))
-        .unwrap_or(ERR_PANIC);
+        .unwrap_or(ERR_PANIC)
     }
     #[cfg(not(any(feature = "legacy-subsystems", feature = "minimal-headless")))]
     {
@@ -844,7 +844,7 @@ pub unsafe extern "C" fn eidolith_aion_atlas_checkpoint_v1(
     if handle.is_null() || out_flushed.is_null() { return ERR_NULL; }
     #[cfg(any(feature = "legacy-subsystems", feature = "minimal-headless"))]
     {
-        return catch_unwind(AssertUnwindSafe(|| {
+        catch_unwind(AssertUnwindSafe(|| {
             let h = unsafe { &mut *handle };
             let Some(ref mut a) = h.atlas else { return ERR_CAP_UNAVAILABLE; };
             match a.flush_dirty_deltas() {
@@ -856,7 +856,7 @@ pub unsafe extern "C" fn eidolith_aion_atlas_checkpoint_v1(
                 Err(_) => ERR_FULL,
             }
         }))
-        .unwrap_or(ERR_PANIC);
+        .unwrap_or(ERR_PANIC)
     }
     #[cfg(not(any(feature = "legacy-subsystems", feature = "minimal-headless")))]
     {
@@ -968,7 +968,7 @@ pub unsafe extern "C" fn eidolith_aion_lumen_configure_v1(
     if handle.is_null() { return ERR_NULL; }
     #[cfg(any(feature = "legacy-subsystems", feature = "renderer-only"))]
     {
-        return catch_unwind(AssertUnwindSafe(|| {
+        catch_unwind(AssertUnwindSafe(|| {
             let h = unsafe { &mut *handle };
             let Some(ref mut l) = h.lumen else { return ERR_CAP_UNAVAILABLE; };
             l.config.quality_tier = quality_tier.min(3);
@@ -980,7 +980,7 @@ pub unsafe extern "C" fn eidolith_aion_lumen_configure_v1(
             l.clear_submissions();
             ERR_OK
         }))
-        .unwrap_or(ERR_PANIC);
+        .unwrap_or(ERR_PANIC)
     }
     #[cfg(not(any(feature = "legacy-subsystems", feature = "renderer-only")))]
     {
@@ -1000,13 +1000,13 @@ pub unsafe extern "C" fn eidolith_aion_lumen_submit_light_v1(
     if handle.is_null() { return ERR_NULL; }
     #[cfg(any(feature = "legacy-subsystems", feature = "renderer-only"))]
     {
-        return catch_unwind(AssertUnwindSafe(|| {
+        catch_unwind(AssertUnwindSafe(|| {
             let h = unsafe { &mut *handle };
             let Some(ref mut l) = h.lumen else { return ERR_CAP_UNAVAILABLE; };
             l.submit_light(AionLight { x, y, radius, rgb: [r, g, b], intensity });
             ERR_OK
         }))
-        .unwrap_or(ERR_PANIC);
+        .unwrap_or(ERR_PANIC)
     }
     #[cfg(not(any(feature = "legacy-subsystems", feature = "renderer-only")))]
     {
@@ -1028,13 +1028,13 @@ pub unsafe extern "C" fn eidolith_aion_lumen_submit_sprite_v1(
     if handle.is_null() { return ERR_NULL; }
     #[cfg(any(feature = "legacy-subsystems", feature = "renderer-only"))]
     {
-        return catch_unwind(AssertUnwindSafe(|| {
+        catch_unwind(AssertUnwindSafe(|| {
             let h = unsafe { &mut *handle };
             let Some(ref mut l) = h.lumen else { return ERR_CAP_UNAVAILABLE; };
             l.submit_sprite(SpriteSubmission { tex_id, layer, x, y, w, h: h_, rgba: [r, g, b, a], flags });
             ERR_OK
         }))
-        .unwrap_or(ERR_PANIC);
+        .unwrap_or(ERR_PANIC)
     }
     #[cfg(not(any(feature = "legacy-subsystems", feature = "renderer-only")))]
     {
@@ -1055,7 +1055,7 @@ pub unsafe extern "C" fn eidolith_aion_lumen_build_frame_v1(
     if handle.is_null() || out_count.is_null() { return ERR_NULL; }
     #[cfg(any(feature = "legacy-subsystems", feature = "renderer-only"))]
     {
-        return catch_unwind(AssertUnwindSafe(|| {
+        catch_unwind(AssertUnwindSafe(|| {
             let h = unsafe { &mut *handle };
             let Some(ref mut l) = h.lumen else { return ERR_CAP_UNAVAILABLE; };
             l.handle_resize(view_w.max(1.0) as u32, view_h.max(1.0) as u32, 0);
@@ -1086,7 +1086,7 @@ pub unsafe extern "C" fn eidolith_aion_lumen_build_frame_v1(
             }
             ERR_OK
         }))
-        .unwrap_or(ERR_PANIC);
+        .unwrap_or(ERR_PANIC)
     }
     #[cfg(not(any(feature = "legacy-subsystems", feature = "renderer-only")))]
     {
@@ -1108,7 +1108,7 @@ pub unsafe extern "C" fn eidolith_aion_genesis_spawn_founder_v1(
     if handle.is_null() || out_org_id.is_null() { return ERR_NULL; }
     #[cfg(feature = "legacy-subsystems")]
     {
-        return catch_unwind(AssertUnwindSafe(|| {
+        catch_unwind(AssertUnwindSafe(|| {
             let h = unsafe { &mut *handle };
             let Some(ref mut g) = h.genesis else { return ERR_CAP_UNAVAILABLE; };
             let tr = match role { 1 => TrophicRole::Omnivore, 2 => TrophicRole::Predator, _ => TrophicRole::Herbivore };
@@ -1117,7 +1117,7 @@ pub unsafe extern "C" fn eidolith_aion_genesis_spawn_founder_v1(
                 Err(_) => ERR_FULL,
             }
         }))
-        .unwrap_or(ERR_PANIC);
+        .unwrap_or(ERR_PANIC)
     }
     #[cfg(not(feature = "legacy-subsystems"))]
     {
@@ -1135,7 +1135,7 @@ pub unsafe extern "C" fn eidolith_aion_genesis_set_adaptation_v1(
     if handle.is_null() { return ERR_NULL; }
     #[cfg(feature = "legacy-subsystems")]
     {
-        return catch_unwind(AssertUnwindSafe(|| {
+        catch_unwind(AssertUnwindSafe(|| {
             let h = unsafe { &mut *handle };
             let Some(ref mut g) = h.genesis else { return ERR_CAP_UNAVAILABLE; };
             g.set_adaptation_mode(if enable_learning != 0 {
@@ -1148,7 +1148,7 @@ pub unsafe extern "C" fn eidolith_aion_genesis_set_adaptation_v1(
             });
             ERR_OK
         }))
-        .unwrap_or(ERR_PANIC);
+        .unwrap_or(ERR_PANIC)
     }
     #[cfg(not(feature = "legacy-subsystems"))]
     {
@@ -1171,7 +1171,7 @@ pub unsafe extern "C" fn eidolith_aion_genesis_stats_v1(
     }
     #[cfg(feature = "legacy-subsystems")]
     {
-        return catch_unwind(AssertUnwindSafe(|| {
+        catch_unwind(AssertUnwindSafe(|| {
             let h = unsafe { &*handle };
             let Some(ref g) = h.genesis else { return ERR_CAP_UNAVAILABLE; };
             let max_g = g.organisms().values().map(|o| o.generation).max().unwrap_or(0);
@@ -1183,7 +1183,7 @@ pub unsafe extern "C" fn eidolith_aion_genesis_stats_v1(
             }
             ERR_OK
         }))
-        .unwrap_or(ERR_PANIC);
+        .unwrap_or(ERR_PANIC)
     }
     #[cfg(not(feature = "legacy-subsystems"))]
     {
@@ -1205,7 +1205,7 @@ pub unsafe extern "C" fn eidolith_aion_entropy_set_cell_v1(
     if handle.is_null() { return ERR_NULL; }
     #[cfg(feature = "legacy-subsystems")]
     {
-        return catch_unwind(AssertUnwindSafe(|| {
+        catch_unwind(AssertUnwindSafe(|| {
             let h = unsafe { &mut *handle };
             let Some(ref mut e) = h.entropy else { return ERR_CAP_UNAVAILABLE; };
             let Some(mat) = EntropyMaterial::from_u8(material) else { return ERR_BAD_ARG; };
@@ -1220,7 +1220,7 @@ pub unsafe extern "C" fn eidolith_aion_entropy_set_cell_v1(
             };
             if e.set_cell(x, y, cell).is_ok() { ERR_OK } else { ERR_BAD_ARG }
         }))
-        .unwrap_or(ERR_PANIC);
+        .unwrap_or(ERR_PANIC)
     }
     #[cfg(not(feature = "legacy-subsystems"))]
     {
@@ -1238,12 +1238,12 @@ pub unsafe extern "C" fn eidolith_aion_entropy_set_field_source_v1(
     if handle.is_null() { return ERR_NULL; }
     #[cfg(feature = "legacy-subsystems")]
     {
-        return catch_unwind(AssertUnwindSafe(|| {
+        catch_unwind(AssertUnwindSafe(|| {
             let h = unsafe { &mut *handle };
             let Some(ref mut e) = h.entropy else { return ERR_CAP_UNAVAILABLE; };
             if e.inject_field(x, y, channel as usize, value).is_ok() { ERR_OK } else { ERR_BAD_ARG }
         }))
-        .unwrap_or(ERR_PANIC);
+        .unwrap_or(ERR_PANIC)
     }
     #[cfg(not(feature = "legacy-subsystems"))]
     {
@@ -1266,7 +1266,7 @@ pub unsafe extern "C" fn eidolith_aion_entropy_ledger_v1(
     }
     #[cfg(feature = "legacy-subsystems")]
     {
-        return catch_unwind(AssertUnwindSafe(|| {
+        catch_unwind(AssertUnwindSafe(|| {
             let h = unsafe { &*handle };
             let Some(ref e) = h.entropy else { return ERR_CAP_UNAVAILABLE; };
             unsafe {
@@ -1277,7 +1277,7 @@ pub unsafe extern "C" fn eidolith_aion_entropy_ledger_v1(
             }
             ERR_OK
         }))
-        .unwrap_or(ERR_PANIC);
+        .unwrap_or(ERR_PANIC)
     }
     #[cfg(not(feature = "legacy-subsystems"))]
     {
@@ -1409,7 +1409,7 @@ pub unsafe extern "C" fn eidolith_aion_restore_checkpoint_v1(
     byte_len: usize,
 ) -> i32 {
     if handle.is_null() || bytes.is_null() { return ERR_NULL; }
-    if byte_len < 12 || byte_len > 64 * 1024 * 1024 { return ERR_CORRUPT; }
+    if !(12..=64 * 1024 * 1024).contains(&byte_len) { return ERR_CORRUPT; }
     catch_unwind(AssertUnwindSafe(|| {
         let h = unsafe { &mut *handle };
         let raw = unsafe { std::slice::from_raw_parts(bytes, byte_len) };
@@ -1428,6 +1428,10 @@ pub unsafe extern "C" fn eidolith_aion_restore_checkpoint_v1(
         let mut staged_entropy: Option<EntropyWorld> = None;
         #[cfg(feature = "legacy-subsystems")]
         let mut staged_genesis: Option<GenesisRuntime> = None;
+        #[cfg_attr(
+            not(any(feature = "legacy-subsystems", feature = "minimal-headless")),
+            allow(clippy::never_loop)
+        )]
         for _ in 0..sec_count {
             if p + 5 > body.len() { return ERR_CORRUPT; }
             let tag = body[p];
