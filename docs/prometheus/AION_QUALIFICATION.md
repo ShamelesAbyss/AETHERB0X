@@ -79,16 +79,12 @@ Side-by-side comparison of raw unstyled orthographic rendering versus OKLab perc
 
 ---
 
-## 3. Tracked Separate Upstream Finding (Not Modified in This PR)
+## 3. Cosmogenesis Debug Overflow — Resolved in PR #14 (`74c0a9d`)
 
 - **File:** `engine/eidolith/src/worldforge/cosmogenesis/pipeline.rs:589`
-- **Status:** **Reproduced on untouched `origin/main` (`2fd856309ec4ab59da8cbd4d62896404790d1c62`)** in debug test builds:
-  ```text
-  thread 'audit_a_staged_pipeline_produces_real_stage_diffs' panicked at src/worldforge/cosmogenesis/pipeline.rs:589:44:
-  attempt to multiply with overflow
-  ```
-- **Cause:** `u64::from(spec.id) * 0x9E37_79B9_7F4A_7C15` overflows in debug builds (passes under `--release`).
-- **Proposed separate fix (not applied here):** Replace `*` with `.wrapping_mul(0x9E37_79B9_7F4A_7C15)` in a dedicated core PR.
+- **Status:** **Reproduced on `2fd856309ec4`, fixed in separate PR #14 (`74c0a9d`), and merged into `main`.**
+- **Fix:** Replaced `u64::from(spec.id) * 0x9E37_79B9_7F4A_7C15` with explicit `.wrapping_mul(0x9E37_79B9_7F4A_7C15)` and added `pass_inspector_debug_release_parity_and_boundary_seeds` (`12/12` `overdrive_core` pass in debug and `--release`).
+- **Benchmark comparison:** See [BENCHMARKS_V070.md](BENCHMARKS_V070.md) and [DOWNSTREAM_ADOPTION_GUIDE.md](DOWNSTREAM_ADOPTION_GUIDE.md).
 
 ---
 

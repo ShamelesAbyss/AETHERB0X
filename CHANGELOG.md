@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.7.0 — Prometheus
+
+Integrates **Operation Prometheus** as the opt-in standalone pure-Rust crate `engine/eidolith-prometheus` (`#![forbid(unsafe_code)]`, zero external crates, zero third-party models/assets, 100% original procedural audio) and fixes the Cosmogenesis `PassInspector::inspect_rect` debug multiplication overflow while preserving 100% of `v0.6.0 — AION` APIs, save codecs, C/C++ ABIs, binary sizes on minimal profiles, and Android 2D-only isolation (`HAS_3D_SYMBOLS=0`, `HAS_PROMETHEUS_SYMBOLS=0`).
+
+### Added
+- **Opt-in `eidolith-prometheus` (`prometheus-0.7.0`):**
+  - `morphos`: 3D SDF scene graph, smooth CSG, raymarcher, soft shadows, AO, surface-nets `.obj` extraction, `MorphosGenome::from_aion_hereditas_values`.
+  - `chroma`: 11 seamless procedural PBR materials, deterministic 2D Gray-Scott reaction-diffusion, tangent-space normal/height/roughness/emission synthesis, `CosmoMatter`/`MaterialAppearance` bridges, 5-mode resonant acoustic properties.
+  - `flora`: 4 parametric L-system + golden-angle phyllotaxis species coupled to `EcoPatch`.
+  - `anima`: 15-bone `Mycelith` rig, analytical 2-bone IK, FABRIK, world-space foot pinning, 5 clips (34 frames), Atelier-compliant `contacts.json`.
+  - `iconograph`: orthographic G-buffer renderer, OKLab palette quantization, material-aware Bayer 4×4 dithering, hue-shifted selective outlines, orphan cleanup, glow-off toggle, `2 px` extruded-gutter straight-alpha atlas packing.
+  - `sonora`: 5-mode modal impact synthesis, `jsfxr`-style SFX synth, dual-formant vocal tract synthesizer, adaptive soundscape reusing `eidolith::resonance_acoustics`.
+  - `argus` & `daedalus` & `png`: silhouette/temporal QA, walk pin drift verifier, `WorldPlan` & single-biome placement probes, SHA-256 `DAEDALUS` JSON specs, pure-Rust PNG encoder.
+- **Five reproducible flagship demonstrations** (`demo_a_first_forest` .. `demo_e_reconstruction_test`) with curated galleries (`docs/prometheus/assets/`), portable relative paths, and **7/7 bit-exact SHA-256** clean-room reconstruction (`1,228.67 ms`).
+- **Documentation & CI:** Added `docs/release-v0.7.0.md`, `docs/prometheus/BENCHMARKS_V070.md`, `docs/prometheus/DOWNSTREAM_ADOPTION_GUIDE.md`, and `eidolith-prometheus` verification steps in `.github/workflows/verify.yml` (`host` job only; `android` job unchanged).
+
+### Fixed
+- **Cosmogenesis `PassInspector::inspect_rect` debug overflow (`pipeline.rs:589`, PR #14):** Replaced unchecked `u64::from(spec.id) * 0x9E37_79B9_7F4A_7C15` with explicit `.wrapping_mul(...)` and added `pass_inspector_debug_release_parity_and_boundary_seeds` (`12/12` pass in debug and `--release`).
+
+### Compatibility
+- Zero growth in `renderer-only` (`12.88 MiB`) and `minimal-headless` (`14.05 MiB`) MSVC release libs; exact `v0.6.0`/`v0.5.0` deterministic hashes retained on `AION_MIXED` (`3a856a2516301d5c`) and `NOOSPHERE` consumer fixtures (`3148d31584b53c73`, `97e409ce68ff0b7f`).
+- Horizon Lab Android bumped to `versionCode = 10`, `versionName = "0.7.0-prometheus"` (`HAS_3D_SYMBOLS=0`, `HAS_PROMETHEUS_SYMBOLS=0`).
+
 ## 0.6.0 — Aion
 
 Unifies EIDOLITH into a modular, endurance-proven eight-system engine (`#![forbid(unsafe_code)]`, zero external crates in `engine/eidolith` and `engine/eidolith-horizon`, MSRV `1.70+`, deterministic CPU reference execution) with explicit Cargo feature profiles (`minimal-headless`, `renderer-only`, `full-simulation`) and the additive versioned `eidolith_aion_v1` C11/C++17 SDK. Preserves 100% of `v0.5.0 — NOOSPHERE` and `v0.4.0 — LEVIATHAN` modules (`src/aegis.rs` and `src/genesis.rs` untouched), save codecs, and C ABIs.

@@ -1,6 +1,6 @@
 {
   "schema": "daedalus.creature.v1",
-  "generator": "prometheus-0.1.0",
+  "generator": "prometheus-0.7.0",
   "name": "mycelith",
   "seed": 20261230,
   "bone_count": 15,
@@ -8,5 +8,5 @@
   "gutter_px": 2,
   "scale_px_per_m": 28.72,
   "clips": ["idle", "walk", "curious", "forage_interact", "defend_spore_burst"],
-  "spec_sha256": "400524af6101360ab6f815157869bf7abc06b8d89facbf6d733c5bde7e1a7b0f"
+  "spec_sha256": "511ca9b79b6c14577253d56354eaeeaa12b6e855d090d5a00943acba46a0aa13"
 }

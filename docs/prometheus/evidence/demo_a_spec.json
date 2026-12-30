@@ -1,6 +1,6 @@
 {
   "schema": "daedalus.forest.v1",
-  "generator": "prometheus-0.1.0",
+  "generator": "prometheus-0.7.0",
   "species": "abyssal_mycelium",
   "seed": 4242,
   "age": 0.8500,
@@ -9,5 +9,5 @@
   "nutrients": 0.7500,
   "sprite_size": 76,
   "palette": "sanctuary",
-  "spec_sha256": "3ca790ede280ca0e6e23ed75ec2830e80ac5c5179c39f6d54045d569ccf8814a"
+  "spec_sha256": "68b11fb86357f28dfbd21106d569c08dddb546c5e1a8abe1ad44ccc80ee877db"
 }

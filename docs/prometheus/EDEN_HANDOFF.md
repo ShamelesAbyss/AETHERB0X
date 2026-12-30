@@ -39,6 +39,6 @@ Start with **one biome** (*Bioluminescent Fungal Clearing*):
 | Demos A–D artwork, 3D `.obj` mesh, 48 kHz WAVs & single-biome diorama | **Demo-Only (Offline Host)** |
 | Clean-room SHA-256 reconstruction (Demo E, 7 artifacts) | **Verified on AION (Host)** |
 | Atelier `check_locomotion.py` no-sliding gate on `Mycelith` walk | **Plant-Tested (Host)** |
-| Upstream `pipeline.rs:589` debug multiply overflow | **Reproduced on `main` (Tracked Separately, Unpatched)** |
+| Upstream `pipeline.rs:589` debug multiply overflow | **FIXED in PR #14 (`74c0a9d`, `12/12` debug & release pass)** |
 | Physical Pixel 10 Pro Fold (GrapheneOS) FPS / memory / thermals | **UNMEASURED** |
 | Live Vesperwake in-game integration / `ContentPackV1` atlas importer | **Not Started (Consumer Follow-Up)** |
