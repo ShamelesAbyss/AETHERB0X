@@ -4,7 +4,7 @@
   <b>EIDOLITH v0.7.0 | PROMETHEUS — Modular Procedural Simulation, Computational Artistry, Rendering &amp; ALife Engine</b><br>
   Independent procedural &amp; adaptive-simulation engine by Shameless Abyss<br>
   Pure Safe Rust (<code>#![forbid(unsafe_code)]</code> · Zero External Crates) · C11 / C++17 · Vulkan · Android ARM64<br><br>
-  <a href="#downloads">Downloads</a> · <a href="#prometheus-computational-artistry">Prometheus</a> · <a href="#aion-architecture">Architecture</a> · <a href="#capabilities">Capabilities</a> · <a href="#getting-started">Quick start</a> · <a href="docs/prometheus/DOWNSTREAM_ADOPTION_GUIDE.md">Adoption</a> · <a href="https://github.com/ShamelesAbyss/EIDOLITH/actions">CI</a> · <a href="LICENSE">Apache 2.0</a>
+  <a href="#downloads">Downloads</a> · <a href="#prometheus-computational-artistry">Prometheus</a> · <a href="PROMETHEUS_ASTRA_INTEGRATION_HANDOFF.md">Astra Handoff</a> · <a href="#aion-architecture">Architecture</a> · <a href="#capabilities">Capabilities</a> · <a href="#getting-started">Quick start</a> · <a href="docs/prometheus/DOWNSTREAM_ADOPTION_GUIDE.md">Adoption</a> · <a href="https://github.com/ShamelesAbyss/EIDOLITH/actions">CI</a> · <a href="LICENSE">Apache 2.0</a>
 </p>
 
 **From mathematics, worlds emerge. From worlds, intelligence evolves.**
@@ -19,26 +19,28 @@ Opt-in pure-Rust offline & build-time creative ecosystem (`0` external crates, `
 - **CHROMA / ICONOGRAPH** — 11 seamless procedural PBR materials with 2D Gray-Scott reaction-diffusion, orthographic G-buffer baking with OKLab palette quantization, material-aware Bayer 4×4 dithering, sel-out outlines, glow-off previews, and `2 px` extruded-gutter atlases.
 - **SONORA / ARGUS / DAEDALUS** — 5-mode physical modal audio, dual-formant creature vocalizations, silhouette/temporal QA, single-biome placement verification, and SHA-256 bit-exact clean-room reconstruction (`7/7` artifacts in `1,228.67 ms`).
 
-<p align="center"><img src="docs/prometheus/assets/demo_d_sanctuary_hero.png" width="100%" alt="Bioluminescent Fungal Sanctuary diorama generated purely from mathematics by EIDOLITH v0.7.0 PROMETHEUS"><br><sub>Bioluminescent Fungal Sanctuary &nbsp; / &nbsp; Demo D offline render (<code>320x180</code> native · 3x display) · <a href="docs/prometheus/AION_QUALIFICATION.md">Full gallery &amp; before/after →</a></sub></p>
+<p align="center"><img src="docs/prometheus/assets/demo_d_sanctuary_hero.png" width="100%" alt="Bioluminescent Fungal Sanctuary diorama generated purely from mathematics by EIDOLITH v0.7.0 PROMETHEUS"><br><sub>Bioluminescent Fungal Sanctuary &nbsp; / &nbsp; Demo D offline render (<code>320x180</code> native · 3x display) · <a href="PROMETHEUS_ASTRA_INTEGRATION_HANDOFF.md">Astra Integration Handoff →</a> · <a href="docs/prometheus/AION_QUALIFICATION.md">Full gallery &amp; before/after →</a></sub></p>
 
 ## Downloads
 
-Target release packages for **`EIDOLITH v0.7.0 | PROMETHEUS`** (prepared as draft — latest published release remains [`v0.6.0`](https://github.com/ShamelesAbyss/EIDOLITH/releases/tag/v0.6.0) until published):
+Latest published release: **[`EIDOLITH v0.7.0 | PROMETHEUS`](https://github.com/ShamelesAbyss/EIDOLITH/releases/tag/v0.7.0)** (`6851ad796e3737eb67159230f6e91e65a071a9bf`):
 
 | Package | Target / Purpose | Download |
 | --- | --- | --- |
-| **Windows x64 SDK** | MSVC 2022 (`eidolith_ffi.lib` + C11/C++17 headers + examples) | [`EIDOLITH-SDK-v0.6.0-Windows-x86_64.zip`](https://github.com/ShamelesAbyss/EIDOLITH/releases/download/v0.6.0/EIDOLITH-SDK-v0.6.0-Windows-x86_64.zip) |
-| **Linux x64 SDK** | Ubuntu 24.04 CI (`libeidolith_ffi.a`, `-fsanitize=undefined` verified) | [`EIDOLITH-SDK-v0.6.0-Linux-x86_64.tar.gz`](https://github.com/ShamelesAbyss/EIDOLITH/releases/download/v0.6.0/EIDOLITH-SDK-v0.6.0-Linux-x86_64.tar.gz) |
-| **Android ARM64 SDK** | NDK `27.2.12479018` (`arm64-v8a`, 16 KiB aligned, zero 3D symbols) | [`EIDOLITH-SDK-v0.6.0-Android-arm64.zip`](https://github.com/ShamelesAbyss/EIDOLITH/releases/download/v0.6.0/EIDOLITH-SDK-v0.6.0-Android-arm64.zip) |
-| **Engine Source** | Exact tagged `v0.6.0` repository archive | [`EIDOLITH-Engine-v0.6.0-Source.zip`](https://github.com/ShamelesAbyss/EIDOLITH/releases/download/v0.6.0/EIDOLITH-Engine-v0.6.0-Source.zip) |
-| **Documentation** | Full AION docs, API reference, migration guide & release notes | [`EIDOLITH-Documentation-v0.6.0.zip`](https://github.com/ShamelesAbyss/EIDOLITH/releases/download/v0.6.0/EIDOLITH-Documentation-v0.6.0.zip) |
-| **Benchmark Results** | Sanitized 10m + 30m soak logs, ORACLE JSON/CSV, VK probe & trials | [`EIDOLITH-Benchmark-Results-v0.6.0.zip`](https://github.com/ShamelesAbyss/EIDOLITH/releases/download/v0.6.0/EIDOLITH-Benchmark-Results-v0.6.0.zip) |
-| **Release Manifest** | Machine-readable commit, toolchain, sizes & SHA-256 digests | [`RELEASE-MANIFEST-v0.6.0.json`](https://github.com/ShamelesAbyss/EIDOLITH/releases/download/v0.6.0/RELEASE-MANIFEST-v0.6.0.json) |
-| **Checksums** | Verified SHA-256 digests for all release assets | [`SHA256SUMS.txt`](https://github.com/ShamelesAbyss/EIDOLITH/releases/download/v0.6.0/SHA256SUMS.txt) |
+| **Windows x64 SDK** | MSVC 2022 (`eidolith_ffi.lib` + C11/C++17 headers + examples) | [`EIDOLITH-SDK-v0.7.0-Windows-x86_64.zip`](https://github.com/ShamelesAbyss/EIDOLITH/releases/download/v0.7.0/EIDOLITH-SDK-v0.7.0-Windows-x86_64.zip) |
+| **Linux x64 SDK** | Ubuntu 24.04 CI (`libeidolith_ffi.a`, `-fsanitize=undefined` verified) | [`EIDOLITH-SDK-v0.7.0-Linux-x86_64.tar.gz`](https://github.com/ShamelesAbyss/EIDOLITH/releases/download/v0.7.0/EIDOLITH-SDK-v0.7.0-Linux-x86_64.tar.gz) |
+| **Android ARM64 SDK** | NDK `27.2.12479018` (`arm64-v8a`, 16 KiB aligned, zero 3D/Prometheus symbols) | [`EIDOLITH-SDK-v0.7.0-Android-arm64.zip`](https://github.com/ShamelesAbyss/EIDOLITH/releases/download/v0.7.0/EIDOLITH-SDK-v0.7.0-Android-arm64.zip) |
+| **Engine Source** | Exact tagged `v0.7.0` repository archive | [`EIDOLITH-Engine-v0.7.0-Source.zip`](https://github.com/ShamelesAbyss/EIDOLITH/releases/download/v0.7.0/EIDOLITH-Engine-v0.7.0-Source.zip) |
+| **Documentation** | Full PROMETHEUS & AION docs, galleries, adoption & handoff guides | [`EIDOLITH-Documentation-v0.7.0.zip`](https://github.com/ShamelesAbyss/EIDOLITH/releases/download/v0.7.0/EIDOLITH-Documentation-v0.7.0.zip) |
+| **Benchmark Results** | Measured `v0.7.0` logs, JSON digests & comparison tables | [`EIDOLITH-Benchmark-Results-v0.7.0.zip`](https://github.com/ShamelesAbyss/EIDOLITH/releases/download/v0.7.0/EIDOLITH-Benchmark-Results-v0.7.0.zip) |
+| **Release Manifest** | Machine-readable commit, toolchain, sizes & SHA-256 digests | [`RELEASE-MANIFEST-v0.7.0.json`](https://github.com/ShamelesAbyss/EIDOLITH/releases/download/v0.7.0/RELEASE-MANIFEST-v0.7.0.json) |
+| **Checksums** | Verified SHA-256 digests for all release assets | [`SHA256SUMS.txt`](https://github.com/ShamelesAbyss/EIDOLITH/releases/download/v0.7.0/SHA256SUMS.txt) |
 
-> **Horizon Lab signing & mobile status** · Horizon Lab `v0.6.0` (`versionCode = 9`, `versionName = "0.6.0-aion"`) builds cleanly in CI (`:sample:assembleDebug`) with 16 KiB ELF alignment and zero 3D symbols, but QA keystore signing remains **`BLOCKED_EXTERNAL`** (owner-controlled keystore password not configured on build host). Physical Pixel 10 Pro Fold presentation FPS and thermals remain **`UNMEASURED`**.
+> **Horizon Lab signing & mobile status** · Horizon Lab `v0.7.0` (`versionCode = 10`, `versionName = "0.7.0-prometheus"`) builds cleanly in CI (`:sample:assembleDebug`) with 16 KiB ELF alignment and zero 3D/Prometheus symbols, but QA keystore signing remains **`BLOCKED_EXTERNAL`** (owner-controlled keystore password not configured on build host). Physical Pixel 10 Pro Fold presentation FPS and thermals remain **`UNMEASURED`**.
 
 ### Previous immutable releases
+
+- **[v0.6.0 · AION](https://github.com/ShamelesAbyss/EIDOLITH/releases/tag/v0.6.0)** — CHRONOS, ATLAS, AEGIS, ENTROPY, NEXUS, ORACLE, LUMEN II, GENESIS ALife, and `eidolith_aion_v1` SDK.
 
 - **[v0.5.0 · NOOSPHERE](https://github.com/ShamelesAbyss/EIDOLITH/releases/tag/v0.5.0)** — CORTEX, HYPERION, HEREDITAS v2, MNEMOSYNE, BIOSPHERE II, SYNAPSE, and `eidolith_noosphere_v1` SDK.
 - **[v0.4.0 · LEVIATHAN](https://github.com/ShamelesAbyss/EIDOLITH/releases/tag/v0.4.0)** — swept multi-projectile collision, melee/parry combat, articulated bosses, tiered ecosystem AI, reactive terrain, LUMEN II.
