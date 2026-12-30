@@ -586,7 +586,7 @@ impl PassInspector {
         let mut prev_grid: Option<Vec<CosmoMatter>> = None;
         for (idx, spec) in PASS_SPECS.iter().enumerate() {
             let cur_grid = execute_staged_rect(plan, x_min, y_min, width, height, spec.id);
-            let mut h = plan.fingerprint ^ (u64::from(spec.id) * 0x9E37_79B9_7F4A_7C15);
+            let mut h = plan.fingerprint ^ (u64::from(spec.id).wrapping_mul(0x9E37_79B9_7F4A_7C15));
             let mut changed = 0u32;
             for dy in 0..sample_h {
                 for dx in 0..sample_w {
