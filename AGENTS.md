@@ -2,7 +2,7 @@
 
 - **Current release**: `v0.7.0 — PROMETHEUS` (AION core + opt-in `eidolith-prometheus` computational artistry crate, Cosmogenesis overflow fix, C11/C++17 SDK)
 - **Canonical ledger**: [docs/aion/AION-ACCEPTANCE-LEDGER.md](docs/aion/AION-ACCEPTANCE-LEDGER.md)
-- **Prometheus docs**: [docs/release-v0.7.0.md](docs/release-v0.7.0.md) · [docs/prometheus/BENCHMARKS_V070.md](docs/prometheus/BENCHMARKS_V070.md) · [docs/prometheus/DOWNSTREAM_ADOPTION_GUIDE.md](docs/prometheus/DOWNSTREAM_ADOPTION_GUIDE.md) · [docs/prometheus/RESEARCH_ARCHIVE.md](docs/prometheus/RESEARCH_ARCHIVE.md) · [docs/prometheus/EDEN_HANDOFF.md](docs/prometheus/EDEN_HANDOFF.md)
+- **Prometheus docs**: [PROMETHEUS_ASTRA_INTEGRATION_HANDOFF.md](PROMETHEUS_ASTRA_INTEGRATION_HANDOFF.md) · [docs/release-v0.7.0.md](docs/release-v0.7.0.md) · [docs/prometheus/BENCHMARKS_V070.md](docs/prometheus/BENCHMARKS_V070.md) · [docs/prometheus/DOWNSTREAM_ADOPTION_GUIDE.md](docs/prometheus/DOWNSTREAM_ADOPTION_GUIDE.md) · [docs/prometheus/RESEARCH_ARCHIVE.md](docs/prometheus/RESEARCH_ARCHIVE.md) · [docs/prometheus/EDEN_HANDOFF.md](docs/prometheus/EDEN_HANDOFF.md)
 - **Architecture & feature matrix**: [docs/aion/AION-ARCHITECTURE-AND-FEATURE-MATRIX.md](docs/aion/AION-ARCHITECTURE-AND-FEATURE-MATRIX.md)
 - **API reference**: [docs/aion/AION-API-REFERENCE.md](docs/aion/AION-API-REFERENCE.md)
 - **Benchmarks & soaks**: [docs/aion/AION-BENCHMARKS.md](docs/aion/AION-BENCHMARKS.md)
