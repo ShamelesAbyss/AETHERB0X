@@ -1,30 +1,29 @@
 <p align="center"><img src="docs/brand/zenith.svg" width="100%" alt="EIDOLITH — From mathematics, worlds emerge."></p>
 
 <p align="center">
-  <b>EIDOLITH v0.6.0 | AION — Modular Procedural Simulation, Rendering &amp; ALife Engine</b><br>
+  <b>EIDOLITH v0.7.0 | PROMETHEUS — Modular Procedural Simulation, Computational Artistry, Rendering &amp; ALife Engine</b><br>
   Independent procedural &amp; adaptive-simulation engine by Shameless Abyss<br>
   Pure Safe Rust (<code>#![forbid(unsafe_code)]</code> · Zero External Crates) · C11 / C++17 · Vulkan · Android ARM64<br><br>
-  <a href="#downloads">Downloads</a> · <a href="#aion-architecture">Architecture</a> · <a href="#capabilities">Capabilities</a> · <a href="#getting-started">Quick start</a> · <a href="#visual-gallery">Gallery</a> · <a href="#performance--evidence">Evidence</a> · <a href="https://github.com/ShamelesAbyss/EIDOLITH/actions">CI</a> · <a href="LICENSE">Apache 2.0</a>
+  <a href="#downloads">Downloads</a> · <a href="#prometheus-computational-artistry">Prometheus</a> · <a href="#aion-architecture">Architecture</a> · <a href="#capabilities">Capabilities</a> · <a href="#getting-started">Quick start</a> · <a href="docs/prometheus/DOWNSTREAM_ADOPTION_GUIDE.md">Adoption</a> · <a href="https://github.com/ShamelesAbyss/EIDOLITH/actions">CI</a> · <a href="LICENSE">Apache 2.0</a>
 </p>
 
 **From mathematics, worlds emerge. From worlds, intelligence evolves.**
 
-**[EIDOLITH v0.6.0 · AION](docs/release-v0.6.0.md)** unifies EIDOLITH into eight modular, endurance-proven systems behind a single capability-negotiated C11/C++17 SDK ([`eidolith_aion_v1.h`](engine/eidolith-ffi/include/eidolith_aion_v1.h) · [`eidolith_aion.hpp`](engine/eidolith-ffi/include/eidolith_aion.hpp)) with explicit Cargo feature builds (`minimal-headless`, `renderer-only`, `full-simulation`) — while preserving 100% of **[v0.5.0 · NOOSPHERE](docs/release-v0.5.0.md)**, **[v0.4.0 · LEVIATHAN](docs/release-v0.4.0.md)**, **[v0.3.0 · INFINITUM](docs/release-v0.3.0.md)**, and **[v0.2.0 · CONVERGENCE](docs/release-v0.2.0.md)** APIs, save codecs, and C ABIs:
+**[EIDOLITH v0.7.0 · PROMETHEUS](docs/release-v0.7.0.md)** adds the opt-in standalone **[`eidolith-prometheus`](engine/eidolith-prometheus/)** computational artistry crate (`MORPHOS`, `CHROMA`, `FLORA`, `ANIMA`, `ICONOGRAPH`, `SONORA`, `ARGUS`, `DAEDALUS`) and fixes the Cosmogenesis `PassInspector::inspect_rect` debug overflow (PR #14), while preserving 100% of **[v0.6.0 · AION](docs/release-v0.6.0.md)**, **[v0.5.0 · NOOSPHERE](docs/release-v0.5.0.md)**, **[v0.4.0 · LEVIATHAN](docs/release-v0.4.0.md)**, **[v0.3.0 · INFINITUM](docs/release-v0.3.0.md)**, and **[v0.2.0 · CONVERGENCE](docs/release-v0.2.0.md)** APIs, save codecs, C/C++ ABIs, minimal binary sizes, and Android 2D-only isolation (`HAS_3D_SYMBOLS=0`, `HAS_PROMETHEUS_SYMBOLS=0`).
 
-- **I. CHRONOS** — Multi-resolution region clocks, bounded deferred events, multi-observer hysteresis, `NamedIdentityVault`, idempotent `IrreversibleEventLog`, bounded catch-up, `CHR1` v1, and `1/2/4/8`-worker parity.
-- **II. ATLAS** — Bounded async streaming, negative coordinates, `CameraOriginRebaser`, duplicate coalescing, stale-result rejection, serial worker fallback, `StorageFull` edit retention, and two-generation CRC-32 rollback (`ATLS` v1).
-- **III. AEGIS Governor** — `Efficiency`/`Balanced`/`Performance`/`Overdrive` profiles, OS-clamped overrides, missing/stale telemetry fallbacks, hysteresis, pause/resume/resize, and worker-pool fallback (preserves `src/aegis.rs`).
-- **IV. LUMEN II** — Standalone `renderer-only` pipeline (`-33.8%` `.lib`), 68-byte `LumenQuadInstance`, regional blending, culling/batching, upgraded SPIR-V shaders (`FX_SHADOW_OCCLUDED`..`FX_POST_TONEMAP`), and RTX 4070 / Lavapipe Vulkan probe (`seam_ok=1`, `recovery_exact=1`).
-- **V. GENESIS ALife** — Multi-generational `CORTEX`+`HEREDITAS`+`MNEMOSYNE`+habitat runtime, life stages, trophic roles, zero learned-weight leakage, `FrozenModelFallback` vs `BoundedAdaptation`, and full `GNS2` lineage+adaptation persistence (preserves `src/genesis.rs`).
-- **VI. ENTROPY** — 8-stage fixed-point environmental simulation (`TopDownPlanar` / `SideViewVertical`), connected pressurized chambers, freeze-thaw, erosion/sediment conservation, firebreaks, bounded collapses, opposing fields, `ENT1` v1, and `1/2/4/8t` parity.
-- **VII. NEXUS** — Explicit Cargo features, `CapabilityRegistry`, single-owner lifecycle/thread-affinity guards, transactional `AICK` v1 checkpoint bundling, and versioned C11/C++17 SDK.
-- **VIII. ORACLE** — Read-only profiling (`+0.38%` overhead on mixed workload, exact `disabled == enabled` parity), flight recorder, provenance-tagged `Observed`/`Estimated`/`Unavailable` metrics, and bounded JSON/CSV exports.
+## Prometheus Computational Artistry
 
-<p align="center"><img src="docs/brand/eclipse.jpg" width="100%" alt="Eclipse, EIDOLITH brand artwork of a crystal suspended over a lake between two auroras"><br><sub>ECLIPSE &nbsp; / &nbsp; Brand artwork (not real-time engine output) · <a href="#visual-gallery">See real engine output ↓</a></sub></p>
+Opt-in pure-Rust offline & build-time creative ecosystem (`0` external crates, `0` third-party models/artwork, `100%` original procedural audio):
+
+- **MORPHOS / FLORA / ANIMA** — 3D SDF CSG & surface-nets `.obj` export, 4 L-system + golden-angle species coupled to `EcoPatch`, 15-bone *Mycelith* rig with analytical 2-bone IK & world-space foot pinning (`0.0 px` / `0.0001 px` Atelier drift).
+- **CHROMA / ICONOGRAPH** — 11 seamless procedural PBR materials with 2D Gray-Scott reaction-diffusion, orthographic G-buffer baking with OKLab palette quantization, material-aware Bayer 4×4 dithering, sel-out outlines, glow-off previews, and `2 px` extruded-gutter atlases.
+- **SONORA / ARGUS / DAEDALUS** — 5-mode physical modal audio, dual-formant creature vocalizations, silhouette/temporal QA, single-biome placement verification, and SHA-256 bit-exact clean-room reconstruction (`7/7` artifacts in `1,228.67 ms`).
+
+<p align="center"><img src="docs/prometheus/assets/demo_d_sanctuary_hero.png" width="100%" alt="Bioluminescent Fungal Sanctuary diorama generated purely from mathematics by EIDOLITH v0.7.0 PROMETHEUS"><br><sub>Bioluminescent Fungal Sanctuary &nbsp; / &nbsp; Demo D offline render (<code>320x180</code> native · 3x display) · <a href="docs/prometheus/AION_QUALIFICATION.md">Full gallery &amp; before/after →</a></sub></p>
 
 ## Downloads
 
-Official **`EIDOLITH v0.6.0 | AION`** packages ([Release page](https://github.com/ShamelesAbyss/EIDOLITH/releases/tag/v0.6.0)):
+Target release packages for **`EIDOLITH v0.7.0 | PROMETHEUS`** (prepared as draft — latest published release remains [`v0.6.0`](https://github.com/ShamelesAbyss/EIDOLITH/releases/tag/v0.6.0) until published):
 
 | Package | Target / Purpose | Download |
 | --- | --- | --- |
