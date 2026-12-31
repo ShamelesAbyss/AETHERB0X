@@ -435,3 +435,33 @@ samples. Oversize or canceled strokes, HUD crossings, and stale touch
 contexts submit nothing. A live terrain rejection can still leave a
 reported partial set of otherwise accepted tiles; there is no batch
 transaction or new save format. Single-shot powers remain tap-only.
+
+## Wardglint and portable lineage
+
+Frozen `703b1f3` passed 343 host tests, 25 paired three-file replays, and
+15 host/headless gates. A real Vulkan surface accepted eight presents across
+two extents while the ecology test kept 10,000 live actors admitted. The
+scheduler advances a bounded subset per tick. This is not a phone frame-rate
+result. The visible desktop and physical Android rows were skipped.
+
+Wardglint is an opt-in targeted spell under Inspect. The confirmed native
+hit uses a real defender at a paid fort and one unambiguous hostile; a
+cancel or invalid target never spends resources. The short lilac render cue
+depends only on the successful hit receipt. ABJ3 preserves the spell on
+ordinary cold replay; the optional Android local cache deliberately falls
+back to portable replay for ABJ3. ABJ1 and ABJ2 remain readable.
+
+A public journal regression now follows a Mycelith from two native parents
+through birth and maturity, then uses explicit player Uplift to charter a
+settlement. The founder retains the same individual and parent lineage
+after reopening. This does not imply autonomous town founding.
+
+A separate Android host regression exports a genuinely bred Aether Drift
+hatchling to ETH1 v2 and imports it into an occupied destination realm.
+The source blueprint, developmental stage and both biological lineage
+references survive an exact byte-for-byte re-export despite a local ID
+collision. The receiver gives the hatchling a new local ID. The parents'
+living actors, geography and civic or social state do not travel with the
+card; existing residents and towns are unchanged. The Android host suite
+passed all 28 tests. Physical Fold behavior and media-volume routing still
+need device validation.
