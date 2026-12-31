@@ -1,6 +1,8 @@
 //! Canonical checkpoint of the app's explicit native palette edits. This is not a
 //! world save: live ENTROPY, journals, cache generation/epoch, workers and LRU state
 //! are not represented. A fresh ATLAS streamer replays only these palette edits.
+//! Exactly 256 is also admitted by this internal owner codec for wide staging;
+//! this does not widen World creation, ACS, ABJ, or any host interface.
 use crate::World;
 use eidolith::{
     atlas::{AtlasError, AtlasStreamer, MemoryAtlasBackend},
@@ -16,9 +18,12 @@ const ENTRY: usize = 6;
 const TRAILER: usize = 4;
 const ATLAS_CONFIG_VERSION: u32 = 1;
 const MIN_SIDE: u16 = 16;
-const MAX_SIDE: u16 = 128;
+const MAX_LEGACY_SIDE: u16 = 128;
+const WIDE_STAGE_SIDE: u16 = 256;
+const LEGACY_CHECKPOINT_BYTES: usize =
+    HEADER + MAX_LEGACY_SIDE as usize * MAX_LEGACY_SIDE as usize * ENTRY + TRAILER;
 pub const MAX_CHECKPOINT_BYTES: usize =
-    HEADER + MAX_SIDE as usize * MAX_SIDE as usize * ENTRY + TRAILER;
+    HEADER + WIDE_STAGE_SIDE as usize * WIDE_STAGE_SIDE as usize * ENTRY + TRAILER;
 
 type Coordinate = (u16, u16);
 
@@ -60,7 +65,7 @@ fn legal_material(id: u16) -> bool {
 }
 
 fn validate_side(side: u16) -> Result<(), ProjectionError> {
-    if !(MIN_SIDE..=MAX_SIDE).contains(&side) {
+    if !(MIN_SIDE..=MAX_LEGACY_SIDE).contains(&side) && side != WIDE_STAGE_SIDE {
         return Err(ProjectionError::Side);
     }
     Ok(())
@@ -130,6 +135,11 @@ impl AtlasProjection {
         }
         let u16_at = |i| u16::from_le_bytes([bytes[i], bytes[i + 1]]);
         let u32_at = |i| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
+        // Keep the old error precedence for non-wide inputs that exceed
+        // the established legacy byte budget.
+        if bytes.len() > LEGACY_CHECKPOINT_BYTES && u16_at(6) != WIDE_STAGE_SIDE {
+            return Err(ProjectionError::Format);
+        }
         if bytes[..4] != MAGIC || u16_at(4) != VERSION || u32_at(20) != ATLAS_CONFIG_VERSION {
             return Err(ProjectionError::Format);
         }
@@ -342,6 +352,91 @@ mod tests {
         assert!(matches!(
             AtlasProjection::decode(&count),
             Err(ProjectionError::Count)
+        ));
+    }
+
+    #[test]
+    fn wide_stage_far_boundary_replays_actual_native_atlas_paint() {
+        let seed = 4507;
+        let edits = [
+            ((0, 0), EntropyMaterial::Stone as u16),
+            ((239, 240), EntropyMaterial::Timber as u16),
+            ((240, 239), EntropyMaterial::Sand as u16),
+            ((254, 255), EntropyMaterial::Rubble as u16),
+            ((255, 254), EntropyMaterial::FirebreakStone as u16),
+            ((255, 255), EntropyMaterial::Soil as u16),
+        ]
+        .into_iter()
+        .collect();
+        let wide = AtlasProjection::from_overrides(seed, 256, &edits).unwrap();
+        let bytes = wide.encode();
+        assert_eq!(&bytes[..8], &[b'A', b'B', b'A', b'P', 1, 0, 0, 1]);
+        let cold = AtlasProjection::decode(&bytes).unwrap();
+        assert_eq!(cold.encode(), bytes);
+        assert!(matches!(
+            cold.restore(seed, 128),
+            Err(ProjectionError::Identity)
+        ));
+        let mut atlas = cold.restore(seed, 256).unwrap();
+        for (&(x, y), &want) in &edits {
+            assert_eq!(
+                atlas.sample_authoritative(x.into(), y.into()).unwrap(),
+                want
+            );
+        }
+        let far = atlas
+            .apply_edit(255, 255, EntropyMaterial::Stone as u16)
+            .unwrap();
+        assert_eq!((far.rx, far.ry), (15, 15));
+        assert_eq!(
+            atlas.sample_authoritative(255, 255).unwrap(),
+            EntropyMaterial::Stone as u16
+        );
+        assert_eq!(cold.overrides()[&(255, 255)], EntropyMaterial::Soil as u16);
+
+        for side in [129, 255, 257] {
+            assert!(matches!(
+                AtlasProjection::from_overrides(seed, side, &BTreeMap::new()),
+                Err(ProjectionError::Side)
+            ));
+            let mut wrong = bytes.clone();
+            wrong[6..8].copy_from_slice(&side.to_le_bytes());
+            let end = wrong.len() - TRAILER;
+            let crc = crc32_ieee(&wrong[..end]);
+            wrong[end..].copy_from_slice(&crc.to_le_bytes());
+            assert!(matches!(
+                AtlasProjection::decode(&wrong),
+                Err(ProjectionError::Side)
+            ));
+        }
+        let outside = [((256, 255), EntropyMaterial::Stone as u16)]
+            .into_iter()
+            .collect();
+        assert!(matches!(
+            AtlasProjection::from_overrides(seed, 256, &outside),
+            Err(ProjectionError::Bounds)
+        ));
+    }
+
+    #[test]
+    fn wide_palette_count_is_u32_not_u16_and_envelope_remains_bounded() {
+        let edits = (0..256u16)
+            .flat_map(|x| (0..256u16).map(move |y| ((x, y), EntropyMaterial::Soil as u16)))
+            .collect();
+        let bytes = AtlasProjection::from_overrides(1, 256, &edits)
+            .unwrap()
+            .encode();
+        assert_eq!(bytes.len(), MAX_CHECKPOINT_BYTES);
+        assert_eq!(&bytes[16..20], &65_536u32.to_le_bytes());
+        let cold = AtlasProjection::decode(&bytes).unwrap();
+        assert_eq!(cold.overrides().len(), 65_536);
+        assert_eq!(cold.encode(), bytes);
+        // Do not load all 65,536 cells into a streamer for this codec test.
+        let mut oversized = bytes;
+        oversized.push(0);
+        assert!(matches!(
+            AtlasProjection::decode(&oversized),
+            Err(ProjectionError::Format)
         ));
     }
 }

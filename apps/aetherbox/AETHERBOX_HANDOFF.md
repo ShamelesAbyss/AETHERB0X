@@ -254,3 +254,9 @@ ENTROPY/CHRONOS scenario matched AGC1 bytes before and after a cold reopen.
 Existing playable World, ABJ bounds and Android selectors are unchanged.
 256² is the pinned single ENTROPY domain ceiling, not a proof of large-world
 civilizations, ecology, Android frame timing, or portable save duration.
+
+The same experimental 256 lane also reopens native ATLAS paint at
+(255,255) and across adjacent chunk edges. ABAP retains the original
+record layout and exact old sizes; its u32 count was verified with all
+65,536 distinct palette records. Five integrated ATLAS tests passed.
+Neither existing ACS1/ABJ limits nor the Android world sizes were changed.
