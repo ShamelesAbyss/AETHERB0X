@@ -43,10 +43,11 @@ pub enum SectionTag {
     PresentationCursor = 20,
     PopulationReport = 21,
     Tornado = 22,
+    Footbridge = 23,
 }
 
 impl SectionTag {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::GroundCivicAge,
         Self::BiomeSubstrate,
         Self::AtlasOverrides,
@@ -69,6 +70,7 @@ impl SectionTag {
         Self::PresentationCursor,
         Self::PopulationReport,
         Self::Tornado,
+        Self::Footbridge,
     ];
     pub const REQUIRED: [Self; 3] = [
         Self::GroundCivicAge,
@@ -115,6 +117,10 @@ impl SectionTag {
             Self::CivicFlight => (36, crate::civilizations::MAX_CIVIC_HISTORY_BYTES),
             Self::Identity => (28, crate::staged_realm_identity::MAX_BYTES),
             Self::PresentationCursor => (28, crate::staged_presentation_cursors::MAX_BYTES),
+            Self::Footbridge => (
+                crate::footbridges::CHECKPOINT_MIN_BYTES,
+                crate::footbridges::CHECKPOINT_MAX_BYTES,
+            ),
             Self::Tornado => (
                 crate::tornadoes::MIN_SNAPSHOT_BYTES,
                 crate::tornadoes::MAX_SNAPSHOT_BYTES,

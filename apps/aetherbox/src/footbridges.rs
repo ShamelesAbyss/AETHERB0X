@@ -9,6 +9,8 @@ pub const MAX_WATER: u32 = 159;
 pub const MAX_BANK_GRADE_CM: u32 = 145;
 const HEADER: usize = 8;
 const ROW: usize = 13;
+pub(crate) const CHECKPOINT_MIN_BYTES: usize = HEADER + ROW;
+pub(crate) const CHECKPOINT_MAX_BYTES: usize = HEADER + MAX_BRIDGES * ROW;
 
 type Tile = (u16, u16);
 
@@ -204,6 +206,10 @@ impl Footbridges {
             ((from == wet && banks.contains(&to)) || (to == wet && banks.contains(&from)))
                 && self.span_ok(bridge.spec, &terrain, &bank_ok)
         })
+    }
+
+    pub(crate) fn matches_builds(&self, builds: impl Iterator<Item = BridgeSpec>) -> bool {
+        self.bridges.iter().map(|deck| deck.spec).eq(builds)
     }
 
     pub fn encode(&self) -> Vec<u8> {

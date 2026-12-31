@@ -7,7 +7,7 @@ use crate::{
     industry::{CraftReceipt, RECEIPT_BYTES},
     journal::{Journal, JournalError},
     staged_world_checkpoint::{capture_staged_world, StagedWorldError},
-    staged_world_install::{reopen_world, InstallError},
+    staged_world_install::{reopen_world_with_journal, InstallError},
     World,
 };
 use std::{cell::RefCell, collections::BTreeSet, fmt};
@@ -54,6 +54,12 @@ pub fn capture_local_payload(
             .tornadoes()
             .map_or(0, crate::tornadoes::Tornadoes::cast_count)
     {
+        return Err(LocalPayloadError::Binding);
+    }
+    if !world.footbridges().map_or_else(
+        || journal.footbridge_builds().next().is_none(),
+        |decks| decks.matches_builds(journal.footbridge_builds()),
+    ) {
         return Err(LocalPayloadError::Binding);
     }
     let paid = world.craft_receipts();
@@ -105,6 +111,11 @@ pub fn reopen_local_payload(
     }
     let (journal, description) =
         Journal::parse_for_local_cache(journal_bytes).map_err(LocalPayloadError::Journal)?;
+    // CIV1/2 cannot carry any existing land-caravan ledger (including
+    // terminal history). A mismatched cache must not bypass that guard.
+    if journal.has_land_caravans() {
+        return Err(LocalPayloadError::Binding);
+    }
     let binding = Binding {
         seed: description.seed,
         side: description.side,
@@ -119,11 +130,12 @@ pub fn reopen_local_payload(
     }
     let witnesses = RefCell::new(records);
     let witness = |receipt: &CraftReceipt| witnesses.borrow_mut().remove(&receipt.encode());
-    let world = reopen_world(
+    let world = reopen_world_with_journal(
         &payload[snapshot_at..],
         binding,
         description.preset,
         Some(&witness),
+        Some(&journal),
     )
     .map_err(LocalPayloadError::Resume)?;
     if journal.tornado_casts()

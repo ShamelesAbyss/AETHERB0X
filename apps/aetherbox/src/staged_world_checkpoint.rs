@@ -12,6 +12,7 @@ use crate::{
     },
     civilizations::CivicHistoryError,
     era_checkpoint::{EraCheckpoint, EraCheckpointError},
+    footbridges::{BridgeError, Footbridges},
     industry::{CraftReceipt, Industry, IndustryCheckpointError},
     nexus_cursor::{CursorError, NexusCursor},
     realm_capsule::{decode_realm_capsule, encode_realm_capsule, CapsuleError, RealmCapsule},
@@ -35,7 +36,8 @@ pub enum StagedWorldError {
     CalamityTooLarge,
     CalamityClock,
     Tornado(StormError),
-    FootbridgeRequiresJournal,
+    Footbridge(BridgeError),
+    FootbridgeSponsor,
     GroundCivic(CapsuleError),
     Atlas(ProjectionError),
     Era(EraCheckpointError),
@@ -63,9 +65,6 @@ impl std::error::Error for StagedWorldError {}
 /// Capture authoritative owned values without changing the live world or
 /// paying any receipt again. Derived caches are intentionally omitted.
 pub fn capture_staged_world(world: &World) -> Result<Vec<u8>, StagedWorldError> {
-    if world.footbridges().is_some() {
-        return Err(StagedWorldError::FootbridgeRequiresJournal);
-    }
     let binding = Binding {
         side: world.side(),
         seed: world.seed(),
@@ -155,6 +154,9 @@ pub fn capture_staged_world(world: &World) -> Result<Vec<u8>, StagedWorldError> 
             .map_err(StagedWorldError::Tornado)?;
         sections.push((SectionTag::Tornado, snapshot));
     }
+    if let Some(bridges) = world.footbridges() {
+        sections.push((SectionTag::Footbridge, bridges.encode()));
+    }
     let borrowed: Vec<_> = sections
         .iter()
         .map(|(tag, v)| (*tag, v.as_slice()))
@@ -176,6 +178,7 @@ pub struct StagedCore<'a> {
     pub history: Option<RealmHistory>,
     /// Absent only for legacy envelopes from the empty-only producer.
     pub calamity_tape: Option<CalamityTape>,
+    pub(crate) bridges: Option<Footbridges>,
     pub(crate) tornado: Option<(Tornadoes, std::collections::VecDeque<StormReceipt>)>,
     sections: Sections<'a>,
 }
@@ -195,6 +198,7 @@ impl<'a> StagedCore<'a> {
                     | SectionTag::NexusCursor
                     | SectionTag::RealmHistory
                     | SectionTag::CivicFlight
+                    | SectionTag::Footbridge
                     | SectionTag::Tornado
                     | SectionTag::CalamityTranscript
             )
@@ -303,6 +307,26 @@ pub fn decode_core<'a>(
         .map(|bytes| Tornadoes::restore_checkpoint(bytes, binding.side, binding.tick))
         .transpose()
         .map_err(StagedWorldError::Tornado)?;
+    let bridges = sections
+        .get(SectionTag::Footbridge)
+        .map(|bytes| {
+            let decks =
+                Footbridges::decode(binding.side, bytes).map_err(StagedWorldError::Footbridge)?;
+            for deck in decks.bridges() {
+                // A completed deck survives depopulation and changed territory.
+                // Sponsor identity is immutable; current traversal is separately checked.
+                if !capsule
+                    .civic
+                    .towns()
+                    .iter()
+                    .any(|town| town.id == deck.spec.town)
+                {
+                    return Err(StagedWorldError::FootbridgeSponsor);
+                }
+            }
+            Ok(decks)
+        })
+        .transpose()?;
     let atlas = atlas_projection
         .restore(binding.seed, binding.side)
         .map_err(StagedWorldError::Atlas)?;
@@ -317,6 +341,7 @@ pub fn decode_core<'a>(
         history,
         calamity_tape,
         tornado,
+        bridges,
         sections,
     })
 }

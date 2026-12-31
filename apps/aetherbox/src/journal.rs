@@ -325,6 +325,24 @@ impl Journal {
         self.tick
     }
 
+    pub(crate) fn footbridge_builds(
+        &self,
+    ) -> impl Iterator<Item = crate::footbridges::BridgeSpec> + '_ {
+        self.entries.iter().filter_map(|entry| match entry.command {
+            Command::BuildFootbridge(spec) => Some(spec),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn has_land_caravans(&self) -> bool {
+        self.entries.iter().any(|entry| {
+            matches!(
+                entry.command,
+                Command::LandCaravan { .. } | Command::BridgeCaravan { .. }
+            )
+        })
+    }
+
     pub(crate) fn tornado_casts(&self) -> u32 {
         self.entries
             .iter()

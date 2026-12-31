@@ -28,6 +28,7 @@ pub enum InstallError {
     Missing(SectionTag),
     Population(ReportError),
     UnexpectedPopulationReport,
+    FootbridgeBinding,
 }
 
 impl fmt::Display for InstallError {
@@ -48,6 +49,17 @@ pub fn reopen_world(
     expected_preset: Preset,
     verify_paid: Option<&dyn Fn(&CraftReceipt) -> bool>,
 ) -> Result<World, InstallError> {
+    reopen_world_with_journal(bytes, binding, expected_preset, verify_paid, None)
+}
+
+/// Only the existing authenticated host cache passes the bound journal.
+pub(crate) fn reopen_world_with_journal(
+    bytes: &[u8],
+    binding: Binding,
+    expected_preset: Preset,
+    verify_paid: Option<&dyn Fn(&CraftReceipt) -> bool>,
+    journal: Option<&crate::journal::Journal>,
+) -> Result<World, InstallError> {
     let layout = decode_sections(bytes, binding).map_err(InstallError::Envelope)?;
     let need = |tag| layout.get(tag).ok_or(InstallError::Missing(tag));
     need(SectionTag::CivicFlight)?;
@@ -66,6 +78,12 @@ pub fn reopen_world(
         verify_paid.map(|_| &verify as &dyn Fn(&CraftReceipt) -> bool),
     )
     .map_err(InstallError::Core)?;
+    match (core.bridges.as_ref(), journal) {
+        (Some(decks), Some(journal)) if decks.matches_builds(journal.footbridge_builds()) => {}
+        (None, None) => {}
+        (None, Some(journal)) if journal.footbridge_builds().next().is_none() => {}
+        _ => return Err(InstallError::FootbridgeBinding),
+    }
     let life = decode_life_owners(&core).map_err(InstallError::Life)?;
     let population_report = match (
         life.population.as_ref(),
@@ -161,7 +179,7 @@ pub fn reopen_world(
         runes: land.runes.ok_or(InstallError::Missing(SectionTag::Rune))?,
         mire: land.mire.ok_or(InstallError::Missing(SectionTag::Mire))?,
         trails: None,
-        bridges: None,
+        bridges: core.bridges,
         bridged_caravans: Default::default(),
         tornadoes,
         tornado_receipts,
