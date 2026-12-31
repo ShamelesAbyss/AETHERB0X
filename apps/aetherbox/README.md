@@ -2,6 +2,14 @@
 
 A standalone, original god-sandbox prototype on EIDOLITH v0.8.0 ETHELIA. This checkout adds only the opt-in app. No existing engine workspaces, native targets, save codecs or release tags are changed.
 
+## Android v0.1.0
+
+Download the signed ARM64 APK from this repository's Releases page when available. The official app uses a different package from Preview 1 and will not overwrite its saves. Android 8.0 (API 26) or newer and Vulkan support are required.
+
+Start with **World → New → Starter worlds → Wildsong**, then tap **Play**. Use **World → Fit whole map** for the overview, and pinch close to inspect details. The power drawer stays collapsed until you tap a category. World management lives under **World**; simulation and audio options are under **Menu**.
+
+This release includes the playable Android systems documented below. It does not claim full parity with the six-milestone roadmap, durable 256×256 worlds, or validated performance on a physical foldable. The 10,000-creature scenario is a capacity exercise, not a mobile frame-rate benchmark.
+
 ## Run the internal qualification checkpoint
 
 From this directory, using a toolchain with Cargo, Rustfmt and Clippy:
@@ -29,7 +37,7 @@ To drive your own world, make a plain text file with one `tick x y tool` per lin
 cargo run --locked --offline -- script box 32 4507 60 powers.txt custom.abr1 custom.png custom.abq1
 ```
 
-Presets: `continents`, `archipelago`, `ring`, `box`, `wasteland`, `custom`. Current brushes: `raise`, `lower`, `rain`, `quench`, `ignite`, `lava`, `soil`, `sand`, `forest`, `stone`, `bloom`, `blight`. Terrain and powers use simulation units, not metric volume. Bloom and blight are opposing influences on suitable land; the real ENTROPY solver diffuses both and reduces growth under blight. Not every click is applicable to every terrain. World side is bounded to 16–128 tiles. Desktop and Android host source includes game UI and camera gestures; this document is not a distributed build.
+Presets: `continents`, `archipelago`, `ring`, `box`, `wasteland`, `custom`. Current brushes: `raise`, `lower`, `rain`, `quench`, `ignite`, `lava`, `soil`, `sand`, `forest`, `stone`, `bloom`, `blight`. Terrain and powers use simulation units, not metric volume. Bloom and blight are opposing influences on suitable land; the real ENTROPY solver diffuses both and reduces growth under blight. Not every click is applicable to every terrain. World side is bounded to 16–128 tiles. Desktop and Android hosts include a game UI and camera gestures.
 
 [Architecture and exact engine bindings](ARCHITECTURE.md).
 
@@ -39,7 +47,7 @@ The desktop host consumes the same journal and procedural RGBA atlas through a b
 
 The separate [Android host](android/README.md) owns the SurfaceView, activity lifecycle and app-private world shelf with separate slots for worlds with the same seed. It links stock EIDOLITH Android LUMEN without changing the upstream SDK build. The app's dedicated Rust host deliberately links opt-in gameplay crates; the existing stock Android archive stays free of those dependencies.
 
-Current source coverage includes distinct world presets; real terrain, water and seasonal-age effects; a procedural atlas and six-tab HUD; actual ETHELIA creatures, genetics, trait cards and timed magic; four civilizations, territorial ownership, land trade and war/truce logic; voyages carry the same individual in and out of ports; articulated calamities and native projectile contacts; profile-aware synthesized audio and bounded ORACLE reports. Availability differs between CLI, Linux host and Android UI. A separate gameplay test admitted 10,000 real colony actors, advanced them under bounded scheduler budgets and matched exact cold-replay state. Neither this nor the independent aggregate ecosystem run proves Android frame pacing. Scope still under development; do not treat this source snapshot or any unsigned package as a release.
+Current source coverage includes distinct world presets; real terrain, water and seasonal-age effects; a procedural atlas and six-tab HUD; actual ETHELIA creatures, genetics, trait cards and timed magic; four civilizations, territorial ownership, land trade and war/truce logic; voyages carry the same individual in and out of ports; articulated calamities and native projectile contacts; profile-aware synthesized audio and bounded ORACLE reports. Availability differs between CLI, Linux host and Android UI. A separate gameplay test admitted 10,000 real colony actors, advanced them under bounded scheduler budgets and matched exact cold-replay state. Neither this nor the independent aggregate ecosystem run proves Android frame pacing. Development continues; unsigned packages are not releases.
 
 Before delivery, execute a clean integrated build, verify the intended platform and player path, and record all runner limitations without replacing failures with a success label.
 
