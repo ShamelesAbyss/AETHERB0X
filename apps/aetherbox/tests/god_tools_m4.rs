@@ -30,8 +30,10 @@ fn edit(j: &mut Journal, w: &mut World, (x, y): (u16, u16), tool: Tool) {
 
 #[test]
 fn magma_vent_flows_downhill_ignites_fuel_quenches_to_stone_and_rejects_bedrock() {
-    let mut j = Journal::new(404, Preset::BoxWorld, 32).unwrap();
-    let mut w = World::new(404, Preset::BoxWorld, 32).unwrap();
+    let mut j =
+        Journal::new_with_ruleset(404, Preset::BoxWorld, 32, aetherbox::Ruleset::V020).unwrap();
+    let mut w =
+        World::new_with_ruleset(404, Preset::BoxWorld, 32, aetherbox::Ruleset::V020).unwrap();
 
     // Reject out-of-bounds MagmaVent cleanly with zero journal/world mutation.
     let saved_oob = j.encode();
@@ -74,8 +76,10 @@ fn magma_vent_flows_downhill_ignites_fuel_quenches_to_stone_and_rejects_bedrock(
         BrushShape::Ring,
         BrushShape::Scatter,
     ] {
-        let mut tj = Journal::new(404, Preset::BoxWorld, 32).unwrap();
-        let mut tw = World::new(404, Preset::BoxWorld, 32).unwrap();
+        let mut tj =
+            Journal::new_with_ruleset(404, Preset::BoxWorld, 32, aetherbox::Ruleset::V020).unwrap();
+        let mut tw =
+            World::new_with_ruleset(404, Preset::BoxWorld, 32, aetherbox::Ruleset::V020).unwrap();
         let receipt = tj
             .commit(
                 &mut tw,
@@ -152,6 +156,7 @@ fn magma_vent_flows_downhill_ignites_fuel_quenches_to_stone_and_rejects_bedrock(
     // Cold reopen matches byte-for-byte.
     let bytes = j.encode();
     assert_eq!(&bytes[..4], b"ABJ8");
+    assert_eq!(bytes[15], 1);
     let (rj, rw) = Journal::reopen(&bytes).unwrap();
     assert_eq!(rj.encode(), bytes);
     assert_eq!(rw.canonical_bytes().unwrap(), w.canonical_bytes().unwrap());
@@ -159,8 +164,10 @@ fn magma_vent_flows_downhill_ignites_fuel_quenches_to_stone_and_rejects_bedrock(
 
 #[test]
 fn direct_control_and_burst_work_for_both_flintskitter_and_cindercoil() {
-    let mut j = Journal::new(88, Preset::BoxWorld, 48).unwrap();
-    let mut w = World::new(88, Preset::BoxWorld, 48).unwrap();
+    let mut j =
+        Journal::new_with_ruleset(88, Preset::BoxWorld, 48, aetherbox::Ruleset::V020).unwrap();
+    let mut w =
+        World::new_with_ruleset(88, Preset::BoxWorld, 48, aetherbox::Ruleset::V020).unwrap();
     for y in 16..=32 {
         for x in 16..=32 {
             edit(&mut j, &mut w, (x, y), Tool::Paint(EntropyMaterial::Soil));
@@ -276,13 +283,99 @@ fn direct_control_and_burst_work_for_both_flintskitter_and_cindercoil() {
     );
     assert!(w.calamities().encounters().iter().all(|e| e.drive_intent().is_none()));
 
-    // ABJ8 cold reopen matches world & calamity state hash identically.
+    // ABJ8 cold reopen matches world & calamity state hash identically, and
+    // CAL1 fails closed on V020.
     let saved = j.encode();
     assert_eq!(&saved[..4], b"ABJ8");
-    let (rj, rw) = Journal::reopen(&saved).unwrap();
+    assert_eq!(saved[15], 1);
+    assert!(matches!(
+        w.encode_calamity_checkpoint(),
+        Err(aetherbox::calamity_tape::TapeError::UnsupportedHistory)
+    ));
+    let (mut rj, mut rw) = Journal::reopen(&saved).unwrap();
     assert_eq!(rj.encode(), saved);
     assert_eq!(rw.canonical_bytes().unwrap(), w.canonical_bytes().unwrap());
     assert_eq!(rw.calamities().state_hash(), w.calamities().state_hash());
+    for _ in 0..8 {
+        j.advance(&mut w).unwrap();
+        rj.advance(&mut rw).unwrap();
+        assert_eq!(w.canonical_bytes().unwrap(), rw.canonical_bytes().unwrap());
+    }
+    if let Ok(path) = std::env::var("AETHERBOX_EXPORT_M4_SAVE") {
+        // Also append a MagmaVent in the exported native ABJ8 save so WorldSlotsTest
+        // validates a save carrying both CalamityBurst (52) and MagmaVent (53).
+        j.commit(
+            &mut w,
+            Command::MagmaVent {
+                x: 16,
+                y: 16,
+                brush: Brush {
+                    shape: BrushShape::Point,
+                    radius: 0,
+                    intensity: Intensity::Steady,
+                },
+            },
+        )
+        .unwrap();
+        std::fs::write(path, j.encode()).unwrap();
+    }
+}
+
+#[test]
+fn v010_rejects_magma_vent_burst_and_cindercoil_drive() {
+    let mut j = Journal::new(55, Preset::BoxWorld, 32).unwrap();
+    let mut w = World::new(55, Preset::BoxWorld, 32).unwrap();
+    let before = j.encode();
+    assert_eq!(&before[..4], b"ABJ1");
+    assert_eq!(before[15], 0);
+    assert!(matches!(
+        j.commit(
+            &mut w,
+            Command::MagmaVent {
+                x: 16,
+                y: 16,
+                brush: Brush {
+                    shape: BrushShape::Point,
+                    radius: 0,
+                    intensity: Intensity::Steady,
+                },
+            }
+        ),
+        Err(JournalError::World(WorldError::RulesetMismatch))
+    ));
+    assert!(matches!(
+        j.commit(
+            &mut w,
+            Command::CalamityBurst {
+                id: 1,
+                dx: 1,
+                dy: 0,
+            }
+        ),
+        Err(JournalError::World(WorldError::RulesetMismatch))
+    ));
+    assert_eq!(j.encode(), before);
+}
+
+#[test]
+fn camera_fit_close_zoom_and_pinch_does_not_paint() {
+    let w = World::new_with_ruleset(77, Preset::BoxWorld, 64, aetherbox::Ruleset::V020).unwrap();
+    let pane = [400, 480];
+    let fit = Camera::fit(w.side(), pane);
+    let mut zoomed = fit;
+    zoomed.zoom_at(w.side(), pane, [200.0, 240.0], 4.0);
+    let edge_fit = fit.hit(w.side(), pane, [10.0, 240.0]).unwrap();
+    let edge_zoom = zoomed.hit(w.side(), pane, [10.0, 240.0]).unwrap();
+    assert!(
+        edge_zoom[0] > edge_fit[0],
+        "expected zoomed camera to cover a narrower tile span: fit={edge_fit:?} zoom={edge_zoom:?}"
+    );
+    // Pinch cancellation discards buffered samples without emitting a paint batch.
+    let mut stroke = PaintStroke::new(w.side()).unwrap();
+    stroke.sample((20, 20)).unwrap();
+    stroke.sample((21, 20)).unwrap();
+    stroke.cancel();
+    assert_eq!(stroke.finish(), Err(StrokeError::Cancelled));
 }
 
 #[test]
@@ -524,13 +617,20 @@ fn legacy_abj1_stays_unchanged_when_m4_commands_are_unused() {
 
 #[test]
 fn generate_m4_visual_proofs() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/proofs");
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = if std::env::var_os("AETHERBOX_UPDATE_PROOFS").as_deref() == Some("1".as_ref()) {
+        let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/proofs");
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    } else {
+        std::env::temp_dir()
+    };
 
     // 1. Physics-driven disaster proof: MagmaVent pouring downhill into a wet basin
     //    and quenching into fresh ATLAS-mirrored Stone with ignited timber rim.
-    let mut j = Journal::new(404, Preset::BoxWorld, 32).unwrap();
-    let mut w = World::new(404, Preset::BoxWorld, 32).unwrap();
+    let mut j =
+        Journal::new_with_ruleset(404, Preset::BoxWorld, 32, aetherbox::Ruleset::V020).unwrap();
+    let mut w =
+        World::new_with_ruleset(404, Preset::BoxWorld, 32, aetherbox::Ruleset::V020).unwrap();
     let atlas = StudioAtlas::bake(w.seed()).unwrap();
     for y in 12..=20 {
         for x in 12..=20 {
