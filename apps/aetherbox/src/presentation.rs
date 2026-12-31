@@ -702,7 +702,17 @@ fn phased_overlays(state: &World, progress: f32) -> Vec<crate::studio_view::Stud
         let p = path.frame(progress, progress >= 1.0);
         let o = animal.organism();
         let vigor = 0.74 + f32::from(animal.health) / u8::MAX as f32 * 0.26;
-        let size = (0.87 + 0.15 * o.body_scale).clamp(0.8, 1.4);
+        let mature_size = (0.87 + 0.15 * o.body_scale).clamp(0.8, 1.4);
+        // Ethelia owns the stage; this changes only scale around the same atlas
+        // pivot. The actor ID, tile, facing, motion, and adult atlas art stay put.
+        use eidolith_ethelia::blueprint::DevelopmentalStage::*;
+        let size = mature_size
+            * match o.blueprint.stage {
+                Hatchling => 0.60,
+                Juvenile => 0.76,
+                YoungAdult => 0.90,
+                _ => 1.0,
+            };
         let glow = o.bioluminescence.clamp(0.0, 1.0);
         let sheen = o.iridescence.clamp(0.0, 1.0);
         let surface = [
@@ -1627,5 +1637,84 @@ mod breeding_tests {
             cold.canonical_bytes().unwrap(),
             world.canonical_bytes().unwrap()
         );
+    }
+}
+
+#[cfg(test)]
+mod wildlife_scale_tests {
+    use super::*;
+    use crate::{
+        bestiary::Kind,
+        journal::{Command, Journal, Receipt},
+        studio::StudioFrame,
+        Preset,
+    };
+    use eidolith_ethelia::blueprint::DevelopmentalStage;
+
+    #[test]
+    fn real_hatchling_adds_one_smaller_anchored_quad_without_changing_adults() {
+        let (seed, side, preset) = (9181, 64, Preset::Continents);
+        let kind = Kind::AetherDrift;
+        let mut world = World::new(seed, preset, side).unwrap();
+        let mut log = Journal::new(seed, preset, side).unwrap();
+        let (x, y) = (22, 22);
+        let mut spawn = |x, y| {
+            let Receipt::Spawn(id) = log
+                .commit(&mut world, Command::Spawn { x, y, kind })
+                .unwrap()
+            else {
+                panic!("requested native parent")
+            };
+            id
+        };
+        let (a, b) = (spawn(x, y), spawn(x + 1, y));
+        let stage =
+            |world: &World, id| world.bestiary().get(id).unwrap().organism().blueprint.stage;
+        assert_eq!(stage(&world, a), DevelopmentalStage::MatureAdult);
+        assert_eq!(stage(&world, b), DevelopmentalStage::MatureAdult);
+        let pane = [512, 512];
+        let camera = Camera::fit(side, pane);
+        let atlas = StudioAtlas::bake(seed).unwrap();
+        let before = styled_frame(&world, &atlas, camera, pane);
+        let Receipt::Breed(child) = log
+            .commit(
+                &mut world,
+                Command::Breed {
+                    x,
+                    y: y + 1,
+                    parent_a: a,
+                    parent_b: b,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("requested native hatchling")
+        };
+        assert_eq!(stage(&world, child), DevelopmentalStage::Hatchling);
+        let save = world.canonical_bytes().unwrap();
+        let after = styled_frame(&world, &atlas, camera, pane);
+        let added: Vec<_> = after.iter().filter(|q| !before.contains(q)).collect();
+        assert_eq!(after.len(), before.len() + 1);
+        assert!(before.iter().all(|q| after.contains(q)));
+        assert_eq!(added.len(), 1);
+        let q = added[0];
+        let key = StudioFrame::bestiary(kind).0;
+        assert_eq!(q.flags, 2);
+        assert_eq!([q.u0, q.v0, q.u1, q.v1], atlas.uv(key));
+        let [px, py] = atlas.pivot(key).map(|v| v / 32.0);
+        let width = q.x1 - q.x0;
+        let height = q.y1 - q.y0;
+        let [ox, oy] = camera.origin(pane);
+        let pitch = camera.pitch();
+        assert!((q.x0 + px * width - (ox + (f32::from(x) + 0.5) * pitch)).abs() < 0.001);
+        assert!((q.y0 + py * height - (oy + (f32::from(y + 1) + 0.95) * pitch)).abs() < 0.001);
+        let before_widths: Vec<_> = before
+            .iter()
+            .filter(|q| q.flags == 2 && [q.u0, q.v0, q.u1, q.v1] == atlas.uv(key))
+            .map(|q| q.x1 - q.x0)
+            .collect();
+        assert_eq!(before_widths.len(), 2);
+        assert!(before_widths.into_iter().all(|adult| width < adult * 0.82));
+        assert_eq!(world.canonical_bytes().unwrap(), save);
     }
 }
