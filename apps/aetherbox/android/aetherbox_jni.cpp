@@ -26,6 +26,7 @@ size_t ab_android_prepare_export(AppWorld*,uint32_t);
 size_t ab_android_take_export(AppWorld*,uint8_t*,size_t);
 uint32_t ab_android_inspection(AppWorld*);
 size_t ab_android_inspector(AppWorld*,uint32_t,uint8_t*,size_t);
+size_t ab_android_survey(AppWorld*,uint32_t,uint64_t,uint64_t,uint64_t,bool,uint8_t*,size_t);
 bool ab_android_import_eth1(AppWorld*,uint32_t,const uint8_t*,size_t);
 bool ab_android_rehearse(uint32_t*,size_t);
 void ab_android_destroy(AppWorld*);
@@ -392,6 +393,23 @@ extern "C" JNIEXPORT jbyteArray JNICALL APP(inspectorReport)(JNIEnv* env,jclass,
     return env->ExceptionCheck()?nullptr:result;
 }
 
+
+extern "C" JNIEXPORT jbyteArray JNICALL APP(surveyReport)(
+    JNIEnv* env,jclass,jlong key,jint token,jlong request,jlong revision,jint generation,jboolean begin
+) {
+    auto* h=host(key);
+    if(!h||!h->playing||!h->surface||h->gallery_pose>=0||h->fallback_renderer
+        ||token<=0||request<=0||revision<0||generation<=0)return nullptr;
+    uint8_t data[768]{};
+    const size_t size=ab_android_survey(h->world,static_cast<uint32_t>(token),
+        static_cast<uint64_t>(request),static_cast<uint64_t>(revision),static_cast<uint64_t>(generation),
+        begin==JNI_TRUE,data,sizeof(data));
+    if(!size||size>sizeof(data))return nullptr;
+    auto result=env->NewByteArray(static_cast<jsize>(size));
+    if(!result)return nullptr;
+    env->SetByteArrayRegion(result,0,static_cast<jsize>(size),reinterpret_cast<const jbyte*>(data));
+    return env->ExceptionCheck()?nullptr:result;
+}
 
 extern "C" JNIEXPORT jboolean JNICALL APP(specimenStudio)(JNIEnv*,jclass,jlong key,jint pose) {
     auto* h=host(key);

@@ -22,6 +22,7 @@ use std::{
 };
 
 mod paint_gesture;
+mod survey_worker;
 
 const MAX_QUADS: usize = 16_384;
 const MAX_ATLAS_EDGE: usize = 1024;
@@ -791,6 +792,82 @@ pub unsafe extern "C" fn ab_android_inspector(p:*mut Host, token:u32, out:*mut u
     })
 }
 
+thread_local! {
+    // All live/candidate Hosts share the game owner's worker. Reopening a
+    // realm does not spawn another survey thread while a projection is active.
+    static SURVEY: RefCell<Option<survey_worker::SurveyWorker>> = const { RefCell::new(None) };
+}
+
+/// Starts or polls a seed-only survey on the game owner. No projection work
+/// runs here. Output is one status byte (0 unavailable, 1 pending, 2 ready,
+/// 3 busy), followed only for ready by bounded UTF-8.
+///
+/// # Safety
+/// A non-null `p` must be a live, exclusively accessed Host handle used on
+/// its creating thread. A non-null `out` must be writable for `cap` bytes
+/// in one allocation, disjoint from the Host and exclusively accessed.
+#[no_mangle]
+pub unsafe extern "C" fn ab_android_survey(
+    p: *mut Host,
+    token: u32,
+    request_id: u64,
+    world_revision: u64,
+    surface_generation: u64,
+    begin: bool,
+    out: *mut u8,
+    cap: usize,
+) -> usize {
+    boundary(0, || {
+        use survey_worker::{SurveyPoll, SurveyRequest, SurveyStartError, SurveyWorker};
+        let Some(host) = (unsafe { own(p) }) else { return 0; };
+        let Some([x,y]) = host.inspected else { return 0; };
+        if out.is_null() || cap == 0 || token != inspected_token([x,y])
+            || request_id == 0 || surface_generation == 0
+        {
+            return 0;
+        }
+        let request = SurveyRequest {
+            request_id,
+            host_id: p as usize as u64,
+            world_revision,
+            surface_generation,
+            seed: host.world.seed(),
+            side: host.world.side(),
+            tile: [x,y],
+        };
+        let (status, text) = SURVEY.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if begin && slot.is_none() {
+                *slot = SurveyWorker::spawn().ok();
+            }
+            let Some(worker) = slot.as_mut() else { return (0, None); };
+            if begin {
+                let _ = worker.poll(None);
+                return match worker.try_request(request) {
+                    Ok(()) => (1, None),
+                    Err(SurveyStartError::Busy) => (3, None),
+                    Err(_) => (0, None),
+                };
+            }
+            match worker.poll(Some(request)) {
+                SurveyPoll::Pending => (1, None),
+                SurveyPoll::Ready(sample) => (2, Some(format!(
+                    "Seed geology projection · Tile {x}, {y}\nSide-view core {:?} · Region {} · {:?}\nUpper / middle / lower: {:?} / {:?} / {:?}\nThis seed projection is separate from the live, editable surface. It does not locate mineable ore.",
+                    sample.core_xy, sample.region, sample.family, sample.strata[0], sample.strata[1], sample.strata[2],
+                ))),
+                _ => (0, None),
+            }
+        });
+        let text = text.as_deref().unwrap_or("").as_bytes();
+        if text.len() >= cap { return 0; }
+        unsafe {
+            out.write(status);
+            ptr::copy_nonoverlapping(text.as_ptr(), out.add(1), text.len());
+        }
+        1 + text.len()
+    })
+}
+
 /// # Safety
 /// A non-null `p` must be a live handle returned by this module, used on
 /// its creating thread. The call must have exclusive access to the
@@ -1117,6 +1194,43 @@ pub unsafe extern "C" fn ab_android_action(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_survey_returns_background_projection_without_world_changes() {
+        let p = ab_android_create(4507, 0, false);
+        assert!(!p.is_null());
+        unsafe {
+            let (token, before, world) = {
+                let host = own(p).unwrap();
+                set_inspection(host, 4, 17);
+                (inspected_token([4,17]), host.journal.encode(), host.world.canonical_bytes().unwrap())
+            };
+            let mut out = [0; 768];
+            let call = |token, id, begin, out: &mut [u8]| {
+                ab_android_survey(p, token, id, 0, 7, begin, out.as_mut_ptr(), out.len())
+            };
+            assert_eq!(call(token + 1, 1, true, &mut out), 0);
+            assert_eq!(call(token, 1, true, &mut out), 1);
+            assert_eq!(out[0], 1);
+            let start = std::time::Instant::now();
+            loop {
+                let len = call(token, 1, false, &mut out);
+                if len > 1 && out[0] == 2 {
+                    let report = std::str::from_utf8(&out[1..len]).unwrap();
+                    assert!(report.contains("Seed geology projection"));
+                    assert!(report.contains("does not locate mineable ore"));
+                    break;
+                }
+                assert_eq!((len, out[0]), (1,1));
+                assert!(start.elapsed() < std::time::Duration::from_secs(10));
+                thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let host = own(p).unwrap();
+            assert_eq!(host.journal.encode(), before);
+            assert_eq!(host.world.canonical_bytes().unwrap(), world);
+            ab_android_destroy(p);
+        }
+    }
 
     #[test]
     fn politics_lens_shows_real_claims_and_relations_without_journal_changes() {

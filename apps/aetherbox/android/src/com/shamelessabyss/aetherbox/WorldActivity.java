@@ -165,6 +165,9 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private static native byte[] prepareExport(long host,int kind);
     private static native int inspectedTile(long host);
     private static native byte[] inspectorReport(long host,int token);
+    private static native byte[] surveyReport(long host,int token,long request,long revision,int generation,boolean begin);
+    private static final java.util.concurrent.atomic.AtomicLong SURVEY_SEQUENCE=new java.util.concurrent.atomic.AtomicLong(1);
+
     private static native boolean importEth1(long host,int tile,byte[] bytes);
     private static native boolean specimenStudio(long host,int pose);
 
@@ -735,6 +738,8 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         private final long revision;
         private final TextView text;
         private final AlertDialog dialog;
+        private long surveyId;
+        private final Runnable surveyPoll=()->enqueueSurvey(false);
         private String shown;
         private volatile boolean open;
 
@@ -751,13 +756,20 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             text.setPadding(pad,pad,pad,pad);
             scroll.addView(text);
             dialog=new AlertDialog.Builder(WorldActivity.this).setTitle("World inspector")
-                    .setView(scroll).setPositiveButton("Close",null).create();
+                    .setView(scroll).setPositiveButton("Close",null)
+                    .setNeutralButton("Survey strata",null).create();
             dialog.setOnDismissListener(d->stop());
         }
 
         void show() {
             open=true;
             dialog.show();
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->{
+                if(surveyId!=0)return;
+                surveyId=SURVEY_SEQUENCE.getAndIncrement();
+                dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(false);
+                enqueueSurvey(true);
+            });
             ui.postDelayed(refresh,INSPECTOR_REFRESH_MS);
         }
 
@@ -769,7 +781,36 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         private void stop() {
             open=false;
             ui.removeCallbacks(refresh);
+            ui.removeCallbacks(surveyPoll);
+            surveyId=0;
             if(inspectorSheet==this)inspectorSheet=null;
+        }
+
+        private void enqueueSurvey(boolean begin) {
+            if(!open||surveyId==0||!inspectorContextCurrent(generation,revision))return;
+            final long request=surveyId;
+            if(!work.post(()->{
+                final byte[] report=open&&inspectorContextCurrent(generation,revision)&&active()&&!studioOpen
+                    ?surveyReport(nativeHost,token,request,revision,generation,begin):null;
+                ui.post(()->{
+                    if(!open||surveyId!=request||!inspectorContextCurrent(generation,revision))return;
+                    final int status=report==null||report.length<1?0:report[0];
+                    if(status==1){
+                        ui.postDelayed(surveyPoll,120);
+                        return;
+                    }
+                    surveyId=0;
+                    dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(true);
+                    if(status==2&&report.length<=768){
+                        showReport("Seed geology projection",new String(report,1,report.length-1,StandardCharsets.UTF_8));
+                    }else if(status==3){
+                        announce("Another survey is finishing · try again shortly");
+                    }else announce("Seed geology survey unavailable");
+                });
+            })){
+                surveyId=0;
+                dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(true);
+            }
         }
 
         private final Runnable refresh=this::enqueueRefresh;

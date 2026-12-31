@@ -29,8 +29,9 @@ mapfile -d '' classes < <(find "$out/classes" -type f -name '*.class' -print0)
 "$tools/llvm-readelf" -lW "$out/libaetherbox_android.so" | awk '/LOAD/ {seen=1; print; if ($NF!="0x4000") fail=1} END {exit (!seen || fail)}'
 exports=$("$tools/llvm-nm" --dynamic --defined-only "$out/libaetherbox_android.so" | grep ' Java_com_shamelessabyss_aetherbox_')
 printf '%s\n' "$exports"
-[[ $(printf '%s\n' "$exports" | wc -l) -eq 27 ]] || { echo "Unexpected AETHERB0X JNI export count (expected 27)" >&2; exit 1; }
+[[ $(printf '%s\n' "$exports" | wc -l) -eq 28 ]] || { echo "Unexpected AETHERB0X JNI export count (expected 28)" >&2; exit 1; }
 grep -q '_WorldActivity_inspectorReport$' <<< "$exports"
+grep -q '_WorldActivity_surveyReport$' <<< "$exports"
 grep -q '_WorldActivity_specimenStudio$' <<< "$exports"
 echo "Compile-only host artifacts: $out/libaetherbox_android.so and $out/dex/classes.dex (no APK or signing)"
 if [[ "${ANDROID_STATIC_PACKAGE_CHECK:-0}" == 1 ]]; then
