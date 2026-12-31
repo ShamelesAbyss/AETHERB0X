@@ -1,0 +1,401 @@
+//! Shared presentation scene for independent native hosts. No authority or file I/O.
+use crate::{studio::StudioAtlas, view::Camera, World};
+use eidolith::lumen_aion::LumenQuadInstance;
+
+pub fn styled_frame(
+    state: &World,
+    studio: &StudioAtlas,
+    camera: Camera,
+    pane: [u16; 2],
+) -> Vec<LumenQuadInstance> {
+    world_frame(state, studio, camera, pane, 0)
+}
+
+fn world_frame(
+    state: &World,
+    studio: &StudioAtlas,
+    camera: Camera,
+    pane: [u16; 2],
+    pressure: u8,
+) -> Vec<LumenQuadInstance> {
+    let mut frame = crate::studio_view::build_studio_frame(
+        state.side(),
+        camera,
+        pane,
+        Some(studio),
+        |x, y| state.cell(x, y),
+        scene_overlays(state),
+    );
+    let weather = state.age().weather();
+    if pressure < 4 {
+        let start = frame.len();
+        crate::waves::append_waves(
+            state.side(),
+            camera,
+            pane,
+            (state.tick() % 8000) as f32 / 8.0,
+            |x, y| state.cell(x, y),
+            &mut frame,
+        );
+        if pressure >= 2 {
+            frame.truncate(start + 112);
+        }
+    }
+    let light = f32::from(weather.daylight_permille) / 1000.0;
+    let lit = 0.52 + 0.48 * light;
+    for q in &mut frame {
+        q.tr *= lit;
+        q.tg *= lit;
+        q.tb *= 0.58 + 0.42 * light;
+        q.br *= lit;
+        q.bg *= lit;
+        q.bb *= 0.58 + 0.42 * light;
+    }
+    if pressure < 3
+        && weather.fog_permille > 0
+        && frame.len() < crate::view::MAX_FRAME_QUADS
+        && !pane.contains(&0)
+    {
+        let a = f32::from(weather.fog_permille) / 1000.0 * 0.23;
+        frame.push(LumenQuadInstance {
+            x0: 0.0,
+            y0: 0.0,
+            x1: f32::from(pane[0]),
+            y1: f32::from(pane[1]),
+            u0: 0.0,
+            v0: 0.0,
+            u1: 0.0,
+            v1: 0.0,
+            tr: 0.49,
+            tg: 0.61,
+            tb: 0.69,
+            ta: a * 0.35,
+            br: 0.44,
+            bg: 0.53,
+            bb: 0.60,
+            ba: a,
+            flags: 0,
+        });
+    }
+    frame
+}
+
+pub fn scene_overlays(state: &World) -> Vec<crate::studio_view::StudioOverlay> {
+    use crate::{civilizations::Culture, studio::StudioFrame as F, studio_view::StudioOverlay};
+    let civ = state.civilizations();
+    let mut overlays = Vec::new();
+    let mut add = |frame, x, y, size, tint, stable_id| {
+        overlays.push(StudioOverlay {
+            frame,
+            motion: None,
+            moving: false,
+            phase: 0,
+            feet: [f32::from(x) + 0.5, f32::from(y) + 0.95],
+            size_tiles: size,
+            facing_left: false,
+            tint,
+            stable_id,
+        })
+    };
+    for city in civ.towns() {
+        let frame = if city.houses >= 5 {
+            F::Fort
+        } else if city.houses >= 2 {
+            F::Hall
+        } else {
+            F::Hut
+        };
+        add(
+            frame,
+            city.x,
+            city.y,
+            1.65,
+            [1.0, 1.0, 1.0, 1.0],
+            (2u64 << 60) | u64::from(city.id),
+        );
+    }
+    for unit in civ.workers() {
+        if civ.voyages().iter().any(|v| v.passenger == unit.id) {
+            continue;
+        }
+        let Some(city) = civ.towns().iter().find(|t| t.id == unit.town) else {
+            continue;
+        };
+        let frame = match city.culture {
+            Culture::Dawnfolk => F::Human,
+            Culture::Stonekin => F::Dwarf,
+            Culture::Verdant => F::Elf,
+            Culture::Emberborn => F::Orc,
+        };
+        add(
+            frame,
+            unit.x,
+            unit.y,
+            0.90,
+            [1.0, 1.0, 1.0, 1.0],
+            (3u64 << 60) | u64::from(unit.id),
+        );
+    }
+    for voyage in civ.voyages() {
+        add(
+            F::Boat,
+            voyage.position.0,
+            voyage.position.1,
+            1.25,
+            [1.0; 4],
+            (5u64 << 60) | u64::from(voyage.passenger),
+        );
+    }
+    for animal in state.bestiary().individuals() {
+        let (frame, motion) = F::bestiary(animal.kind);
+        let old = state
+            .animal_previous_tile(animal.id)
+            .unwrap_or((animal.x, animal.y));
+        let moving = old != (animal.x, animal.y);
+        let o = animal.organism();
+        let vigor = 0.74 + f32::from(animal.health) / u8::MAX as f32 * 0.26;
+        let size = (0.87 + 0.15 * o.body_scale).clamp(0.8, 1.4);
+        overlays.push(StudioOverlay {
+            frame,
+            motion: Some(motion),
+            moving,
+            phase: (state.tick() & 7) as u8,
+            feet: [f32::from(animal.x) + 0.5, f32::from(animal.y) + 0.95],
+            size_tiles: size,
+            facing_left: animal.x < old.0,
+            tint: [vigor, vigor, vigor, 1.0],
+            stable_id: (4u64 << 60) | animal.id,
+        });
+    }
+    use crate::calamities::CalamityKind;
+    use eidolith::boss_engine::BossActionState;
+    for encounter in state.calamities().encounters() {
+        let boss = &encounter.boss;
+        if boss.action_state == BossActionState::Defeated {
+            continue;
+        }
+        let frame = match encounter.kind {
+            CalamityKind::Cindercoil => F::Cindercoil,
+            CalamityKind::Flintskitter => F::Flintskitter,
+        };
+        overlays.push(StudioOverlay {
+            frame,
+            motion: None,
+            moving: false,
+            phase: 0,
+            feet: [boss.x, boss.y + 0.6],
+            size_tiles: 2.35,
+            facing_left: boss.vx < 0.0,
+            tint: [1.0; 4],
+            stable_id: (6u64 << 60) | u64::from(boss.id),
+        });
+        if let Some(chain) = &boss.chain {
+            for (i, (&x, &y)) in chain.seg_x.iter().zip(&chain.seg_y).enumerate().skip(1) {
+                overlays.push(StudioOverlay {
+                    frame: F::Stone,
+                    motion: None,
+                    moving: false,
+                    phase: 0,
+                    feet: [x, y + 0.35],
+                    size_tiles: 0.68,
+                    facing_left: false,
+                    tint: [0.69, 0.61, 0.51, 1.0],
+                    stable_id: (8u64 << 60) | (u64::from(boss.id) << 8) | i as u64,
+                });
+            }
+        }
+    }
+    for shot in state.calamities().projectiles() {
+        overlays.push(StudioOverlay {
+            frame: F::CalamityGlint,
+            motion: None,
+            moving: false,
+            phase: 0,
+            feet: [shot.x, shot.y],
+            size_tiles: (shot.radius * 2.8).clamp(0.36, 0.78),
+            facing_left: shot.vx < 0.0,
+            tint: [1.0; 4],
+            stable_id: (7u64 << 60) | u64::from(shot.handle.index),
+        });
+    }
+    overlays
+}
+
+/// Shared in-game overlay state. Gameplay mutations go through the same journal
+/// as the scripted/headless host, so menu actions survive save/reopen.
+pub struct WorldUi {
+    hud: crate::hud::Hud,
+    paused: bool,
+    layer: crate::political::PoliticalLayer,
+    selected_town: Option<u32>,
+    frame_cpu_us: Option<u64>,
+    start: std::time::Instant,
+}
+
+impl Default for WorldUi {
+    fn default() -> Self {
+        Self {
+            hud: crate::hud::Hud::default(),
+            paused: true,
+            layer: crate::political::PoliticalLayer::Off,
+            selected_town: None,
+            frame_cpu_us: None,
+            start: std::time::Instant::now(),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Tap {
+    Consumed,
+    Outside,
+    Inspected(u16, u16),
+    Action(crate::journal::Receipt),
+    Paused(bool),
+    Stepped,
+}
+
+impl WorldUi {
+    pub fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+        self.hud.set_paused(paused);
+    }
+
+    pub fn set_layer(&mut self, layer: crate::political::PoliticalLayer) {
+        self.layer = layer;
+    }
+
+    pub fn frame(
+        &self,
+        state: &World,
+        studio: &StudioAtlas,
+        camera: Camera,
+        pane: [u16; 2],
+    ) -> Vec<LumenQuadInstance> {
+        self.frame_with_pressure(state, studio, camera, pane, 0)
+    }
+
+    pub fn frame_budgeted(
+        &mut self,
+        state: &mut World,
+        studio: &StudioAtlas,
+        camera: Camera,
+        pane: [u16; 2],
+    ) -> Vec<LumenQuadInstance> {
+        use eidolith::aegis_governor::HostTelemetryInput;
+        let before = std::time::Instant::now();
+        let us = before
+            .duration_since(self.start)
+            .as_micros()
+            .min(u128::from(u64::MAX)) as u64;
+        let host = HostTelemetryInput {
+            timestamp_us: us,
+            cpu_time_us: self.frame_cpu_us,
+            display_size: Some((u32::from(pane[0]), u32::from(pane[1]))),
+            ..Default::default()
+        };
+        let decision = state.presentation_budget(us, Some(host));
+        let result = self.frame_with_pressure(state, studio, camera, pane, decision.pressure_level);
+        self.frame_cpu_us = Some(before.elapsed().as_micros().min(u128::from(u64::MAX)) as u64);
+        result
+    }
+
+    fn frame_with_pressure(
+        &self,
+        state: &World,
+        studio: &StudioAtlas,
+        camera: Camera,
+        pane: [u16; 2],
+        pressure: u8,
+    ) -> Vec<LumenQuadInstance> {
+        let mut quads = world_frame(state, studio, camera, pane, pressure);
+        // Reserve a bounded tail for menu labels even when overview detail is saturated.
+        quads.truncate(crate::view::MAX_FRAME_QUADS.saturating_sub(2500));
+        crate::political::append_politics(
+            self.layer,
+            self.selected_town,
+            state.civilizations(),
+            state.side(),
+            camera,
+            pane,
+            crate::view::MAX_FRAME_QUADS.saturating_sub(2000),
+            &mut quads,
+        );
+        self.hud.build(pane, state.age(), &mut quads);
+        quads.truncate(crate::view::MAX_FRAME_QUADS);
+        quads
+    }
+
+    pub fn tap(
+        &mut self,
+        state: &mut World,
+        journal: &mut crate::journal::Journal,
+        camera: Camera,
+        pane: [u16; 2],
+        point: [f32; 2],
+    ) -> Result<Tap, crate::journal::JournalError> {
+        use crate::{
+            hud::{Action, HudCommand, HudHit},
+            journal::Command,
+        };
+        match self.hud.tap(pane, point[0], point[1]) {
+            HudHit::Consumed => return Ok(Tap::Consumed),
+            HudHit::Command(HudCommand::Step) => {
+                journal.advance(state)?;
+                return Ok(Tap::Stepped);
+            }
+            HudHit::Command(HudCommand::TogglePause) => {
+                self.set_paused(!self.paused);
+                return Ok(Tap::Paused(self.paused));
+            }
+            HudHit::Command(HudCommand::SetAge(age)) => {
+                return Ok(Tap::Action(journal.commit(state, Command::Age(age))?))
+            }
+            HudHit::Outside => {}
+        }
+        let Some([x, y]) = camera.hit(state.side(), pane, point) else {
+            return Ok(Tap::Outside);
+        };
+        let action = match self.hud.selected() {
+            Action::Inspect => {
+                self.selected_town = crate::political::select_town(
+                    state.civilizations(),
+                    state.side(),
+                    camera,
+                    pane,
+                    point,
+                )
+                .map(|a| a.id);
+                return Ok(Tap::Inspected(x, y));
+            }
+            Action::Power(power) => Command::Power {
+                x,
+                y,
+                power,
+                direction: self.hud.direction(),
+                brush: self.hud.brush(),
+            },
+            Action::Paint(material) => Command::Terrain {
+                x,
+                y,
+                tool: crate::Tool::Paint(material),
+            },
+            Action::Spawn(kind) => Command::Spawn { x, y, kind },
+            Action::Found(culture) => Command::Found { x, y, culture },
+            Action::Summon(kind) => Command::Summon { kind, x, y },
+            Action::Ward => {
+                let Some(id) = crate::hud::ward_target(state, x, y) else {
+                    return Ok(Tap::Outside);
+                };
+                Command::Ward { id, x, y }
+            }
+            Action::Afflict(effect) => {
+                let Some(id) = crate::hud::creature_target(state, x, y) else {
+                    return Ok(Tap::Outside);
+                };
+                Command::Affliction { id, effect }
+            }
+        };
+        Ok(Tap::Action(journal.commit(state, action)?))
+    }
+}

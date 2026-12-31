@@ -1,0 +1,1118 @@
+//! Compact procedural LUMEN HUD. Draw and hit-test consume the same clipped
+//! layout. No fonts, texture uploads, or platform-specific UI dependencies.
+use crate::{
+    bestiary::{AfflictionEffect, Kind},
+    calamities::CalamityKind,
+    civilizations::Culture,
+    journal::Brush,
+    powers::{self, Age, BrushShape, Direction, Intensity, Power, PowerInput},
+    Input, Tool, World, WorldError,
+};
+use eidolith::{
+    boss_engine::BossActionState,
+    entropy::{EntropyCell, EntropyMaterial},
+    lumen_aion::LumenQuadInstance,
+};
+use eidolith_prometheus::png::ImageRgba;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Category {
+    Land,
+    Weather,
+    Life,
+    Towns,
+    Ages,
+    Inspect,
+}
+
+impl Category {
+    pub const ALL: [Self; 6] = [
+        Self::Land,
+        Self::Weather,
+        Self::Life,
+        Self::Towns,
+        Self::Ages,
+        Self::Inspect,
+    ];
+    fn label(self) -> &'static str {
+        match self {
+            Self::Land => "Land",
+            Self::Weather => "Weather",
+            Self::Life => "Life",
+            Self::Towns => "Towns",
+            Self::Ages => "Ages",
+            Self::Inspect => "Inspect",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Power(Power),
+    Paint(EntropyMaterial),
+    Spawn(Kind),
+    Found(Culture),
+    Summon(CalamityKind),
+    Ward,
+    Afflict(AfflictionEffect),
+    Inspect,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HudCommand {
+    SetAge(Age),
+    Step,
+    TogglePause,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HudHit {
+    Outside,
+    Consumed,
+    Command(HudCommand),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActionResult {
+    Changed(powers::PowerReceipt),
+    Creature(u64),
+    Settlement(u32),
+    Summoned(u32),
+    Warded(u16),
+    Afflicted(u64),
+    Rejected,
+    Inspection {
+        cell: EntropyCell,
+        creature: Option<u64>,
+        town: Option<u32>,
+    },
+}
+
+/// Resolve a live creature on the tapped authoritative tile. Stable ID
+/// order resolves coincident individuals; never substitutes a nearby tile.
+pub fn creature_target(world: &World, x: u16, y: u16) -> Option<u64> {
+    world.cell(x, y)?;
+    world
+        .bestiary()
+        .individuals()
+        .filter(|e| e.health > 0 && (e.x, e.y) == (x, y))
+        .map(|e| e.id)
+        .min()
+}
+
+/// Select a real boss with an unbroken part under this world tile. Mirrors
+/// Calamities::strike's hit envelope; strike remains authoritative for
+/// cooldown, part acceptance, and damage.
+pub fn ward_target(world: &World, x: u16, y: u16) -> Option<u32> {
+    world.cell(x, y)?;
+    let (px, py) = (f32::from(x) + 0.5, f32::from(y) + 0.5);
+    world
+        .calamities()
+        .encounters()
+        .iter()
+        .filter(|e| e.boss.action_state != BossActionState::Defeated)
+        .flat_map(|e| {
+            e.boss.parts.iter().filter_map(move |p| {
+                let (dx, dy) = (p.world_x - px, p.world_y - py);
+                (!p.broken && dx.abs() <= p.half_w + 0.5 && dy.abs() <= p.half_h + 0.5).then_some((
+                    dx * dx + dy * dy,
+                    e.boss.id,
+                    p.id,
+                ))
+            })
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)))
+        .map(|(_, id, _)| id)
+}
+
+pub fn run_command(world: &mut World, command: HudCommand) -> Result<bool, WorldError> {
+    match command {
+        HudCommand::SetAge(age) => world.set_age(world.tick(), age),
+        HudCommand::Step => {
+            world.advance()?;
+            Ok(true)
+        }
+        // Continuous scheduling belongs to the input/render host.
+        HudCommand::TogglePause => Ok(false),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hud {
+    category: Category,
+    selected: Action,
+    page: usize,
+    open: bool,
+    direction: Direction,
+    brush: Option<Brush>,
+    paused: bool,
+}
+impl Default for Hud {
+    fn default() -> Self {
+        Self {
+            category: Category::Land,
+            selected: Action::Inspect,
+            page: 0,
+            open: true,
+            direction: Direction::East,
+            brush: None,
+            paused: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Target {
+    Category(Category),
+    Select(Action),
+    Command(HudCommand),
+    Direction,
+    Shape,
+    Radius,
+    Intensity,
+    Prev,
+    Next,
+    Status,
+}
+#[derive(Clone, Copy)]
+struct Rect {
+    x: u16,
+    y: u16,
+    w: u16,
+    h: u16,
+}
+impl Rect {
+    fn contains(self, x: f32, y: f32) -> bool {
+        (f32::from(self.x)..f32::from(self.x + self.w)).contains(&x)
+            && (f32::from(self.y)..f32::from(self.y + self.h)).contains(&y)
+    }
+}
+
+struct Button {
+    rect: Rect,
+    text: String,
+    target: Target,
+}
+struct Layout {
+    backing: Rect,
+    buttons: Vec<Button>,
+}
+type Entry = (Target, &'static str);
+
+fn entries(category: Category, paused: bool) -> Vec<Entry> {
+    use Action::{Afflict, Found, Inspect, Paint, Power as PowerAction, Spawn, Summon, Ward};
+    use Target::Select;
+    let power = |p, key| (Select(PowerAction(p)), key);
+    match category {
+        Category::Land => vec![
+            power(Power::RaiseBench, "Raise"),
+            power(Power::LowerBasin, "Lower"),
+            (Target::Shape, "Shape"),
+            (Target::Radius, "Size"),
+            (Target::Intensity, "Force"),
+            power(Power::Faultwake, "Faultwake"),
+            power(Power::Starfall, "Starfall"),
+            power(Power::StoneShelter, "Shelter"),
+            power(Power::Mendstone, "Mendstone"),
+            (Select(Paint(EntropyMaterial::Soil)), "Soil"),
+            (Select(Paint(EntropyMaterial::Sand)), "Sand"),
+            (Select(Paint(EntropyMaterial::Stone)), "Stone"),
+            (Select(Paint(EntropyMaterial::Timber)), "Timber"),
+        ],
+        Category::Weather => vec![
+            power(Power::RainHalo, "Rain"),
+            power(Power::QuenchHalo, "Quench"),
+            power(Power::GuidingStream, "Stream"),
+            (Target::Direction, "Direction"),
+            (Target::Shape, "Shape"),
+            (Target::Radius, "Size"),
+            (Target::Intensity, "Force"),
+            power(Power::StormArc, "Storm arc"),
+            power(Power::RimeVeil, "Rime"),
+            power(Power::Dryspell, "Dryspell"),
+            power(Power::Thawtouch, "Thaw"),
+        ],
+        Category::Life => vec![
+            power(Power::SeedBlessing, "Seed bless"),
+            (Target::Shape, "Shape"),
+            (Target::Radius, "Size"),
+            (Target::Intensity, "Force"),
+            (Select(Spawn(Kind::VerdantStag)), "Stag"),
+            (Select(Spawn(Kind::LanternMycelith)), "Mycelith"),
+            (Select(Spawn(Kind::AbyssShoal)), "Abyss shoal"),
+            (Select(Spawn(Kind::CrystalGrazer)), "Grazer"),
+            (Select(Spawn(Kind::AetherDrift)), "Aether drift"),
+            (Select(Spawn(Kind::GloomStalker)), "Stalker"),
+            (Select(Afflict(AfflictionEffect::PrismBind)), "Prism bind"),
+            (
+                Select(Afflict(AfflictionEffect::LanternSurge)),
+                "Lantern surge",
+            ),
+            (Select(Afflict(AfflictionEffect::Clear)), "Clear effect"),
+        ],
+        Category::Towns => Culture::ALL
+            .into_iter()
+            .map(|c| (Select(Found(c)), c.name()))
+            .collect(),
+        Category::Ages => Age::ALL
+            .into_iter()
+            .map(|a| (Target::Command(HudCommand::SetAge(a)), a.name()))
+            .chain([
+                (Select(Summon(CalamityKind::Cindercoil)), "Cindercoil"),
+                (Select(Summon(CalamityKind::Flintskitter)), "Flintskitter"),
+            ])
+            .collect(),
+        Category::Inspect => vec![
+            (Select(Inspect), "Tile survey"),
+            (Select(Ward), "Boss ward"),
+            (Target::Command(HudCommand::Step), "Step tick"),
+            (
+                Target::Command(HudCommand::TogglePause),
+                if paused { "Play" } else { "Pause" },
+            ),
+        ],
+    }
+}
+
+fn columns(w: u16) -> u16 {
+    if w >= 230 {
+        2
+    } else {
+        1
+    }
+}
+fn tabs(w: u16) -> u16 {
+    if w >= 348 {
+        6
+    } else {
+        3
+    }
+}
+fn page_capacity([w, h]: [u16; 2]) -> usize {
+    // Reserve the pager even on categories that only need one page.
+    let rows = (h.saturating_sub(3 + 8 + 24 + 26 * (6 / tabs(w))) / 29).clamp(1, 3);
+    usize::from(columns(w) * rows)
+}
+
+impl Hud {
+    pub fn category(self) -> Category {
+        self.category
+    }
+    pub fn selected(self) -> Action {
+        self.selected
+    }
+    pub fn set_paused(&mut self, paused: bool) {
+        self.paused = paused
+    }
+    pub fn direction(self) -> Direction {
+        self.direction
+    }
+
+    /// None retains the native size/strength of the selected power.
+    /// Guiding Stream uses its independent directional reach.
+    pub fn brush(self) -> Option<Brush> {
+        self.brush
+    }
+
+    fn brush_setting(self) -> Brush {
+        self.brush.unwrap_or(Brush {
+            shape: BrushShape::Disk,
+            radius: 2,
+            intensity: Intensity::Steady,
+        })
+    }
+
+    fn layout(self, pane: [u16; 2]) -> Option<Layout> {
+        let [w, h] = pane;
+        if w < 144 || h < 116 {
+            return None;
+        }
+        let width = w.min(668);
+        let x = (w - width) / 2;
+        let menu_w = width - 12;
+        let tabs = tabs(width);
+        let tab_rows = 6 / tabs;
+        let tab_h = 26;
+        let line = 29;
+        let columns = columns(width);
+        let all = entries(self.category, self.paused);
+        let count = page_capacity(pane);
+        let pages = (all.len().saturating_sub(1) / count) + 1;
+        let page = self.page.min(pages - 1);
+        let visible = &all[page * count..((page + 1) * count).min(all.len())];
+        let rows = ((visible.len() + usize::from(columns) - 1) / usize::from(columns)) as u16;
+        let pager = self.open && pages > 1;
+        let panel_h = (8
+            + tab_rows * tab_h
+            + if self.open {
+                rows * line + if pager { 24 } else { 0 }
+            } else {
+                0
+            })
+        .min(h - 3);
+        let backing = Rect {
+            x,
+            y: h - panel_h - 3,
+            w: width,
+            h: panel_h,
+        };
+        let mut buttons = Vec::with_capacity(16);
+
+        let item = |index: u16, nc: u16, top: u16, rh: u16| {
+            let col = index % nc;
+            let row = index / nc;
+            let left = col * menu_w / nc;
+            let right = (col + 1) * menu_w / nc;
+            Rect {
+                x: x + 6 + left,
+                y: top + row * rh,
+                w: right - left - 3,
+                h: rh - 3,
+            }
+        };
+        if self.open {
+            for (i, &(target, label)) in visible.iter().enumerate() {
+                let text = match target {
+                    Target::Direction => match self.direction {
+                        Direction::North => "Aim N",
+                        Direction::East => "Aim E",
+                        Direction::South => "Aim S",
+                        Direction::West => "Aim W",
+                    }
+                    .into(),
+                    Target::Shape => match self.brush.map(|b| b.shape) {
+                        None => "Shape auto",
+                        Some(BrushShape::Point) => "Shape point",
+                        Some(BrushShape::Disk) => "Shape disk",
+                        Some(BrushShape::Ring) => "Shape ring",
+                        Some(BrushShape::Scatter) => "Shape scatter",
+                    }
+                    .into(),
+                    Target::Radius => self
+                        .brush
+                        .map_or_else(|| "Size auto".into(), |b| format!("Size {}", b.radius)),
+                    Target::Intensity => match self.brush.map(|b| b.intensity) {
+                        None => "Force auto",
+                        Some(Intensity::Gentle) => "Force gentle",
+                        Some(Intensity::Steady) => "Force steady",
+                        Some(Intensity::Grand) => "Force grand",
+                    }
+                    .into(),
+                    _ => label.into(),
+                };
+                buttons.push(Button {
+                    rect: item(i as u16, columns, backing.y + 4, line),
+                    text,
+                    target,
+                });
+            }
+            if pager {
+                let top = backing.y + 4 + rows * line;
+                buttons.push(Button {
+                    rect: item(0, 3, top, 23),
+                    text: "Prev".into(),
+                    target: Target::Prev,
+                });
+                buttons.push(Button {
+                    rect: item(1, 3, top, 23),
+                    text: format!("{}/{}", page + 1, pages),
+                    target: Target::Status,
+                });
+                buttons.push(Button {
+                    rect: item(2, 3, top, 23),
+                    text: "Next".into(),
+                    target: Target::Next,
+                });
+            }
+        }
+        let tab_top = backing.y + backing.h - tab_rows * tab_h - 3;
+        for (i, cat) in Category::ALL.into_iter().enumerate() {
+            buttons.push(Button {
+                rect: item(i as u16, tabs, tab_top, tab_h),
+                text: cat.label().into(),
+                target: Target::Category(cat),
+            });
+        }
+        // Very narrow/short landscape windows may not fit every row. Keep
+        // bottom tabs/pager first; never allow clipped planet-facing hits.
+        buttons.retain(|b| {
+            b.rect.y + b.rect.h <= pane[1] - 3
+                && (matches!(b.target, Target::Category(_)) || b.rect.y + b.rect.h <= tab_top)
+        });
+        Some(Layout { backing, buttons })
+    }
+
+    pub fn tap(&mut self, pane: [u16; 2], x: f32, y: f32) -> HudHit {
+        let Some(layout) = self.layout(pane) else {
+            return HudHit::Outside;
+        };
+        if !layout.backing.contains(x, y) {
+            return HudHit::Outside;
+        }
+        let Some(b) = layout.buttons.iter().find(|b| b.rect.contains(x, y)) else {
+            return HudHit::Consumed;
+        };
+        match b.target {
+            Target::Category(cat) => {
+                if self.category == cat {
+                    self.open = !self.open;
+                } else {
+                    self.category = cat;
+                    self.open = true;
+                }
+                self.page = 0;
+            }
+            Target::Select(action) => self.selected = action,
+            Target::Command(cmd) => return HudHit::Command(cmd),
+            Target::Direction => {
+                self.direction = match self.direction {
+                    Direction::North => Direction::East,
+                    Direction::East => Direction::South,
+                    Direction::South => Direction::West,
+                    Direction::West => Direction::North,
+                }
+            }
+            Target::Shape => {
+                let old = self.brush_setting();
+                self.brush = match self.brush.map(|b| b.shape) {
+                    None => Some(Brush {
+                        shape: BrushShape::Point,
+                        radius: 0,
+                        ..old
+                    }),
+                    Some(BrushShape::Point) => Some(Brush {
+                        shape: BrushShape::Disk,
+                        radius: 2,
+                        ..old
+                    }),
+                    Some(BrushShape::Disk) => Some(Brush {
+                        shape: BrushShape::Ring,
+                        ..old
+                    }),
+                    Some(BrushShape::Ring) => Some(Brush {
+                        shape: BrushShape::Scatter,
+                        ..old
+                    }),
+                    Some(BrushShape::Scatter) => None,
+                };
+            }
+            Target::Radius => {
+                let mut brush = self.brush_setting();
+                brush.radius = self.brush.map_or(2, |old| (old.radius + 1) % 7);
+                if brush.radius == 0 {
+                    brush.shape = BrushShape::Point;
+                } else if brush.shape == BrushShape::Point {
+                    brush.shape = BrushShape::Disk;
+                }
+                self.brush = Some(brush);
+            }
+            Target::Intensity => {
+                let mut brush = self.brush_setting();
+                brush.intensity = match self.brush.map(|b| b.intensity) {
+                    None | Some(Intensity::Grand) => Intensity::Gentle,
+                    Some(Intensity::Gentle) => Intensity::Steady,
+                    Some(Intensity::Steady) => Intensity::Grand,
+                };
+                self.brush = Some(brush);
+            }
+            Target::Next => {
+                let count = page_capacity(pane);
+                let pages =
+                    (entries(self.category, self.paused).len().saturating_sub(1) / count) + 1;
+                self.page = (self.page.min(pages - 1) + 1) % pages;
+            }
+            Target::Prev => {
+                let count = page_capacity(pane);
+                let pages =
+                    (entries(self.category, self.paused).len().saturating_sub(1) / count) + 1;
+                self.page = (self.page.min(pages - 1) + pages - 1) % pages;
+            }
+            Target::Status => (),
+        }
+        HudHit::Consumed
+    }
+
+    pub fn dispatch(self, world: &mut World, x: u16, y: u16) -> Result<ActionResult, WorldError> {
+        let old = world.cell(x, y).ok_or(WorldError::OutOfBounds)?;
+        let tick = world.tick();
+        Ok(match self.selected {
+            Action::Power(power) => {
+                let input = PowerInput {
+                    tick,
+                    x,
+                    y,
+                    power,
+                    direction: self.direction,
+                };
+                let receipt = match self.brush() {
+                    Some(b) => powers::apply_shaped(world, input, b.shape, b.radius, b.intensity)?,
+                    None => powers::apply(world, input)?,
+                };
+                ActionResult::Changed(receipt)
+            }
+            Action::Paint(material) => {
+                world.apply(Input {
+                    tick,
+                    x,
+                    y,
+                    tool: Tool::Paint(material),
+                })?;
+                ActionResult::Changed(powers::PowerReceipt {
+                    changed: u16::from(world.cell(x, y) != Some(old)),
+                    blocked: false,
+                })
+            }
+            Action::Spawn(kind) => world
+                .spawn(kind, x, y)
+                .map_or(ActionResult::Rejected, ActionResult::Creature),
+            Action::Found(culture) => world
+                .found(culture, x, y)
+                .map_or(ActionResult::Rejected, ActionResult::Settlement),
+            Action::Summon(kind) => ActionResult::Summoned(world.summon(kind, x, y)?),
+            Action::Ward => {
+                let Some(id) = ward_target(world, x, y) else {
+                    return Ok(ActionResult::Rejected);
+                };
+                ActionResult::Warded(world.ward(id, x, y)?)
+            }
+            Action::Afflict(effect) => {
+                let Some(id) = creature_target(world, x, y) else {
+                    return Ok(ActionResult::Rejected);
+                };
+                world.cast_affliction(id, effect)?;
+                ActionResult::Afflicted(id)
+            }
+            Action::Inspect => ActionResult::Inspection {
+                cell: old,
+                creature: creature_target(world, x, y),
+                town: world
+                    .civilizations()
+                    .towns()
+                    .iter()
+                    .filter(|t| (t.x, t.y) == (x, y))
+                    .map(|t| t.id)
+                    .min(),
+            },
+        })
+    }
+
+    pub fn build(self, pane: [u16; 2], age: Age, quads: &mut Vec<LumenQuadInstance>) -> usize {
+        let Some(layout) = self.layout(pane) else {
+            return 0;
+        };
+        let start = quads.len();
+        paint(quads, layout.backing, [0.018, 0.031, 0.044, 0.95]);
+        paint(
+            quads,
+            Rect {
+                h: 2,
+                ..layout.backing
+            },
+            [0.255, 0.535, 0.496, 0.92],
+        );
+        for b in layout.buttons {
+            let active = match b.target {
+                Target::Category(cat) => cat == self.category && self.open,
+                Target::Select(action) => action == self.selected,
+                Target::Command(HudCommand::SetAge(a)) => a == age,
+                Target::Shape | Target::Radius | Target::Intensity => self.brush.is_some(),
+                _ => false,
+            };
+            paint(
+                quads,
+                b.rect,
+                if active {
+                    [0.112, 0.300, 0.275, 0.97]
+                } else {
+                    [0.063, 0.105, 0.140, 0.94]
+                },
+            );
+            if active {
+                paint(
+                    quads,
+                    Rect {
+                        x: b.rect.x + 1,
+                        y: b.rect.y + 2,
+                        w: 2,
+                        h: b.rect.h - 4,
+                    },
+                    [0.54, 0.88, 0.67, 1.0],
+                );
+            }
+            text(
+                quads,
+                b.rect,
+                &b.text,
+                if active {
+                    [0.84, 1.0, 0.87, 1.0]
+                } else {
+                    [0.78, 0.87, 0.93, 1.0]
+                },
+            );
+        }
+        quads.len() - start
+    }
+}
+
+fn paint(quads: &mut Vec<LumenQuadInstance>, r: Rect, [red, green, blue, alpha]: [f32; 4]) {
+    if r.w == 0 || r.h == 0 {
+        return;
+    }
+    quads.push(LumenQuadInstance {
+        x0: r.x.into(),
+        y0: r.y.into(),
+        x1: (r.x + r.w).into(),
+        y1: (r.y + r.h).into(),
+        u0: 0.,
+        v0: 0.,
+        u1: 1.,
+        v1: 1.,
+        tr: red,
+        tg: green,
+        tb: blue,
+        ta: alpha,
+        br: red,
+        bg: green,
+        bb: blue,
+        ba: alpha,
+        flags: 0,
+    });
+}
+
+fn text(quads: &mut Vec<LumenQuadInstance>, r: Rect, s: &str, color: [f32; 4]) {
+    let max_chars = usize::from((r.w.saturating_sub(6)) / 6);
+    if max_chars == 0 || r.h < 7 {
+        return;
+    }
+    let n = s.len().min(max_chars);
+    let scale = if n * 12 + 8 <= usize::from(r.w) && r.h >= 18 {
+        2
+    } else {
+        1
+    };
+    let advance = n * 6;
+    let mut mask = ImageRgba::new(advance, 7, [0; 4]);
+    mask.draw_text(0, 0, &s[..n], 1, [255; 4]);
+    let left = r.x + (r.w - u16::try_from(advance * scale).unwrap()) / 2;
+    let top = r.y + (r.h - (7 * scale) as u16) / 2;
+    // Turn each horizontal glyph span into one solid quad at final scale.
+    for y in 0..7 {
+        let mut x = 0;
+        while x < advance {
+            if mask.data[(y * advance + x) * 4 + 3] == 0 {
+                x += 1;
+                continue;
+            }
+            let first = x;
+            while x < advance && mask.data[(y * advance + x) * 4 + 3] != 0 {
+                x += 1;
+            }
+            paint(
+                quads,
+                Rect {
+                    x: left + (first * scale) as u16,
+                    y: top + (y * scale) as u16,
+                    w: ((x - first) * scale) as u16,
+                    h: scale as u16,
+                },
+                color,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Preset;
+    fn hit(target: TargetMatching, hud: &mut Hud, pane: [u16; 2]) -> HudHit {
+        let layout = hud.layout(pane).unwrap();
+        let b = layout.buttons.iter().find(|b| target.0(b.target)).unwrap();
+        hud.tap(pane, f32::from(b.rect.x) + 0.5, f32::from(b.rect.y) + 0.5)
+    }
+    struct TargetMatching(fn(Target) -> bool);
+
+    #[test]
+    fn narrow_and_fold_layouts_keep_every_category_and_paginated_action_reachable() {
+        for pane in [
+            [144, 116],
+            [222, 260],
+            [440, 190],
+            [1024, 768],
+            [2152, 1076],
+        ] {
+            let mut hud = Hud::default();
+            for cat in Category::ALL {
+                let tab = hud
+                    .layout(pane)
+                    .unwrap()
+                    .buttons
+                    .into_iter()
+                    .find(|b| matches!(b.target,Target::Category(c) if c==cat))
+                    .unwrap();
+                if !(hud.category == cat && hud.open) {
+                    assert_eq!(
+                        hud.tap(pane, tab.rect.x.into(), tab.rect.y.into()),
+                        HudHit::Consumed
+                    );
+                }
+                let mut labels = Vec::new();
+                let desired = entries(cat, hud.paused).len();
+                for _ in 0..=desired {
+                    let l = hud.layout(pane).unwrap();
+                    for b in &l.buttons {
+                        if matches!(
+                            b.target,
+                            Target::Select(_)
+                                | Target::Command(_)
+                                | Target::Direction
+                                | Target::Shape
+                                | Target::Radius
+                                | Target::Intensity
+                        ) && !labels.contains(&b.text)
+                        {
+                            labels.push(b.text.clone());
+                        }
+                    }
+                    if labels.len() == desired {
+                        break;
+                    }
+                    assert_eq!(
+                        hit(
+                            TargetMatching(|t| matches!(t, Target::Next)),
+                            &mut hud,
+                            pane
+                        ),
+                        HudHit::Consumed
+                    );
+                }
+                assert_eq!(labels.len(), desired, "{pane:?} {cat:?}");
+                let mut quads = Vec::new();
+                let count = hud.build(pane, Age::Stillglass, &mut quads);
+                assert_eq!(count, quads.len());
+                assert!(count > 100 && count < 1500);
+                assert!(quads.iter().all(|q| q.flags == 0
+                    && q.x0 >= 0.
+                    && q.y0 >= 0.
+                    && q.x1 <= f32::from(pane[0])
+                    && q.y1 <= f32::from(pane[1])
+                    && q.x1 > q.x0
+                    && q.y1 > q.y0));
+                assert_eq!(hud.tap(pane, -1., 12.), HudHit::Outside);
+                let l = hud.layout(pane).unwrap();
+                assert_eq!(
+                    hud.tap(pane, l.backing.x.into(), l.backing.y.into()),
+                    HudHit::Consumed
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn hud_selection_and_commands_act_on_real_world() {
+        let pane = [420, 390];
+        let mut hud = Hud::default();
+        let mut w = World::new(21, Preset::BoxWorld, 32).unwrap();
+        let before = w.cell(17, 17).unwrap();
+        assert!(
+            matches!(hud.dispatch(&mut w,17,17).unwrap(),ActionResult::Inspection{cell,..} if cell==before)
+        );
+        assert_eq!(
+            hit(
+                TargetMatching(|t| matches!(t, Target::Select(Action::Power(Power::RaiseBench)))),
+                &mut hud,
+                pane
+            ),
+            HudHit::Consumed
+        );
+        assert!(
+            matches!(hud.dispatch(&mut w,17,17).unwrap(),ActionResult::Changed(p) if p.changed>0)
+        );
+        assert!(w.cell(17, 17).unwrap().elevation_cm > before.elevation_cm);
+        hit(
+            TargetMatching(|t| matches!(t, Target::Category(Category::Ages))),
+            &mut hud,
+            pane,
+        );
+        let age = hit(
+            TargetMatching(|t| matches!(t, Target::Command(HudCommand::SetAge(Age::Veilrain)))),
+            &mut hud,
+            pane,
+        );
+        assert_eq!(age, HudHit::Command(HudCommand::SetAge(Age::Veilrain)));
+        if let HudHit::Command(cmd) = age {
+            assert!(run_command(&mut w, cmd).unwrap());
+        }
+        assert_eq!(w.age(), Age::Veilrain);
+        hit(
+            TargetMatching(|t| matches!(t, Target::Category(Category::Inspect))),
+            &mut hud,
+            pane,
+        );
+        let cmd = hit(
+            TargetMatching(|t| matches!(t, Target::Command(HudCommand::Step))),
+            &mut hud,
+            pane,
+        );
+        if let HudHit::Command(cmd) = cmd {
+            assert!(run_command(&mut w, cmd).unwrap());
+        }
+        assert_eq!(w.tick(), 1);
+    }
+    #[test]
+    fn brush_controls_set_real_ring_and_strength_in_the_replay_journal() {
+        use crate::journal::{Command, Journal, Receipt};
+        let pane = [420, 390];
+        let mut hud = Hud::default();
+        assert_eq!(hud.brush(), None);
+        hit(
+            TargetMatching(|t| matches!(t, Target::Shape)),
+            &mut hud,
+            pane,
+        );
+        assert_eq!(hud.brush().unwrap().radius, 0);
+        hit(
+            TargetMatching(|t| matches!(t, Target::Shape)),
+            &mut hud,
+            pane,
+        );
+        hit(
+            TargetMatching(|t| matches!(t, Target::Shape)),
+            &mut hud,
+            pane,
+        );
+        hit(
+            TargetMatching(|t| matches!(t, Target::Radius)),
+            &mut hud,
+            pane,
+        );
+        hit(
+            TargetMatching(|t| matches!(t, Target::Intensity)),
+            &mut hud,
+            pane,
+        );
+        assert_eq!(
+            hud.brush(),
+            Some(Brush {
+                shape: BrushShape::Ring,
+                radius: 3,
+                intensity: Intensity::Grand
+            })
+        );
+        let l = hud.layout(pane).unwrap();
+        for wanted in ["Shape ring", "Size 3", "Force grand"] {
+            assert!(l.buttons.iter().any(|b| b.text == wanted));
+        }
+        hit(
+            TargetMatching(|t| matches!(t, Target::Select(Action::Power(Power::RaiseBench)))),
+            &mut hud,
+            pane,
+        );
+        let seed = 21;
+        let mut w = World::new(seed, Preset::BoxWorld, 32).unwrap();
+        let mut j = Journal::new(seed, Preset::BoxWorld, 32).unwrap();
+        let before = w.cell(17, 17).unwrap();
+        let outer = w.cell(20, 17).unwrap();
+        let receipt = j
+            .commit(
+                &mut w,
+                Command::Power {
+                    x: 17,
+                    y: 17,
+                    power: Power::RaiseBench,
+                    direction: hud.direction(),
+                    brush: hud.brush(),
+                },
+            )
+            .unwrap();
+        assert!(matches!(receipt,Receipt::Power(p) if p.changed > 0));
+        assert_eq!(w.cell(17, 17).unwrap(), before);
+        assert_eq!(
+            w.cell(20, 17).unwrap().elevation_cm,
+            outer.elevation_cm + 180
+        );
+        let (_, reopened) = Journal::reopen(&j.encode()).unwrap();
+        assert_eq!(
+            reopened.canonical_bytes().unwrap(),
+            w.canonical_bytes().unwrap()
+        );
+        let mut separate = World::new(seed, Preset::BoxWorld, 32).unwrap();
+        assert!(
+            matches!(hud.dispatch(&mut separate,17,17).unwrap(),ActionResult::Changed(p) if p.changed>0)
+        );
+        let mut custom = World::new(seed, Preset::BoxWorld, 32).unwrap();
+        powers::apply_shaped(
+            &mut custom,
+            PowerInput {
+                tick: 0,
+                x: 17,
+                y: 17,
+                power: Power::RaiseBench,
+                direction: hud.direction(),
+            },
+            BrushShape::Ring,
+            3,
+            Intensity::Grand,
+        )
+        .unwrap();
+        assert_eq!(
+            separate.canonical_bytes().unwrap(),
+            custom.canonical_bytes().unwrap()
+        );
+    }
+    #[test]
+    fn ward_and_affliction_tools_act_only_on_live_world_targets() {
+        let pane = [420, 390];
+        let mut hud = Hud::default();
+        let mut w = World::new(21, Preset::BoxWorld, 64).unwrap();
+        let life = hit(
+            TargetMatching(|t| matches!(t, Target::Category(Category::Life))),
+            &mut hud,
+            pane,
+        );
+        assert_eq!(life, HudHit::Consumed);
+        let p = hit(
+            TargetMatching(|t| matches!(t, Target::Next)),
+            &mut hud,
+            pane,
+        );
+        assert_eq!(p, HudHit::Consumed);
+        hit(
+            TargetMatching(|t| {
+                matches!(
+                    t,
+                    Target::Select(Action::Afflict(AfflictionEffect::PrismBind))
+                )
+            }),
+            &mut hud,
+            pane,
+        );
+        assert_eq!(hud.dispatch(&mut w, 1, 1).unwrap(), ActionResult::Rejected);
+        let (x, y) = (32, 32);
+        w.surface
+            .set_cell(
+                32,
+                32,
+                EntropyCell {
+                    material: EntropyMaterial::Soil,
+                    vegetation_mu: 300,
+                    ..EntropyCell::default()
+                },
+            )
+            .unwrap();
+        let creature = w.spawn(Kind::VerdantStag, x, y).unwrap();
+        assert_eq!(creature_target(&w, x, y), Some(creature));
+        assert_eq!(
+            hud.dispatch(&mut w, x, y).unwrap(),
+            ActionResult::Afflicted(creature)
+        );
+        assert_eq!(
+            w.bestiary()
+                .get(creature)
+                .unwrap()
+                .affliction()
+                .unwrap()
+                .effect,
+            AfflictionEffect::PrismBind
+        );
+        hit(
+            TargetMatching(|t| {
+                matches!(
+                    t,
+                    Target::Select(Action::Afflict(AfflictionEffect::LanternSurge))
+                )
+            }),
+            &mut hud,
+            pane,
+        );
+        assert_eq!(
+            hud.dispatch(&mut w, x, y).unwrap(),
+            ActionResult::Afflicted(creature)
+        );
+        assert_eq!(
+            w.bestiary()
+                .get(creature)
+                .unwrap()
+                .affliction()
+                .unwrap()
+                .effect,
+            AfflictionEffect::LanternSurge
+        );
+        hit(
+            TargetMatching(|t| matches!(t, Target::Next)),
+            &mut hud,
+            pane,
+        );
+        hit(
+            TargetMatching(|t| {
+                matches!(t, Target::Select(Action::Afflict(AfflictionEffect::Clear)))
+            }),
+            &mut hud,
+            pane,
+        );
+        assert_eq!(
+            hud.dispatch(&mut w, x, y).unwrap(),
+            ActionResult::Afflicted(creature)
+        );
+        assert!(w.bestiary().get(creature).unwrap().affliction().is_none());
+
+        hit(
+            TargetMatching(|t| matches!(t, Target::Category(Category::Ages))),
+            &mut hud,
+            pane,
+        );
+        hit(
+            TargetMatching(|t| matches!(t, Target::Next)),
+            &mut hud,
+            pane,
+        );
+        hit(
+            TargetMatching(|t| {
+                matches!(t, Target::Select(Action::Summon(CalamityKind::Cindercoil)))
+            }),
+            &mut hud,
+            pane,
+        );
+        let ActionResult::Summoned(boss) = hud.dispatch(&mut w, x, y).unwrap() else {
+            panic!("no native summon");
+        };
+        hit(
+            TargetMatching(|t| {
+                matches!(
+                    t,
+                    Target::Select(Action::Summon(CalamityKind::Flintskitter))
+                )
+            }),
+            &mut hud,
+            pane,
+        );
+        w.surface
+            .set_cell(
+                44,
+                44,
+                EntropyCell {
+                    material: EntropyMaterial::Soil,
+                    ..EntropyCell::default()
+                },
+            )
+            .unwrap();
+        assert!(matches!(hud.dispatch(&mut w,44,44),Ok(ActionResult::Summoned(id)) if id != boss));
+        assert_eq!(ward_target(&w, 1, 1), None);
+        let target = (0..64)
+            .flat_map(|y| (0..64).map(move |x| (x, y)))
+            .find(|&(x, y)| ward_target(&w, x, y) == Some(boss))
+            .unwrap();
+        hit(
+            TargetMatching(|t| matches!(t, Target::Category(Category::Inspect))),
+            &mut hud,
+            pane,
+        );
+        hit(
+            TargetMatching(|t| matches!(t, Target::Select(Action::Ward))),
+            &mut hud,
+            pane,
+        );
+        assert_eq!(hud.dispatch(&mut w, 1, 1).unwrap(), ActionResult::Rejected);
+        assert!(matches!(
+            hud.dispatch(&mut w, target.0, target.1),
+            Ok(ActionResult::Warded(_))
+        ));
+    }
+}

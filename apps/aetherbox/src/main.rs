@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use aetherbox::{
+    journal::{Brush, Command, Journal, Receipt},
     replay, trial_log,
     view::{build_frame, reference_png, Camera},
     Input, Preset, Tool, World,
@@ -10,7 +11,7 @@ use std::{
     error::Error,
     ffi::OsString,
     fs::{File, OpenOptions},
-    io::{Read, Write},
+    io::{BufRead, Read, Write},
     path::Path,
 };
 
@@ -19,6 +20,27 @@ const MAX_SCRIPT: u64 = 1024 * 1024;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|v| v == "serve") {
+        if args.len() > 3 {
+            return Err("usage: aetherbox serve [seed] [preset]".into());
+        }
+        let seed = args
+            .get(1)
+            .map(|v| v.to_string_lossy().parse())
+            .transpose()?
+            .unwrap_or(4507);
+        let preset = args
+            .get(2)
+            .map(parse_preset)
+            .transpose()?
+            .unwrap_or(Preset::Continents);
+        return serve(
+            seed,
+            preset,
+            std::io::stdin().lock(),
+            std::io::stdout().lock(),
+        );
+    }
     let (state, seed, files) = if args.first().is_some_and(|v| v == "script") {
         if !(7..=9).contains(&args.len()) {
             return Err(USAGE.into());
@@ -83,7 +105,16 @@ fn parse_op(line: &str) -> Result<Input, Box<dyn Error>> {
     let [tick, x, y, name] = tokens.as_slice() else {
         return Err("expected tick x y power".into());
     };
-    let tool = match *name {
+    Ok(Input {
+        tick: tick.parse()?,
+        x: x.parse()?,
+        y: y.parse()?,
+        tool: parse_tool(name)?,
+    })
+}
+
+fn parse_tool(name: &str) -> Result<Tool, Box<dyn Error>> {
+    Ok(match name {
         "raise" => Tool::Raise,
         "lower" => Tool::Lower,
         "rain" => Tool::Rain,
@@ -97,12 +128,6 @@ fn parse_op(line: &str) -> Result<Input, Box<dyn Error>> {
         "forest" => Tool::Paint(M::Timber),
         "stone" => Tool::Paint(M::Stone),
         _ => return Err("unknown power".into()),
-    };
-    Ok(Input {
-        tick: tick.parse()?,
-        x: x.parse()?,
-        y: y.parse()?,
-        tool,
     })
 }
 
@@ -123,28 +148,604 @@ fn output(
         write_new(preview, &pixels)?;
     }
     if let Some(quads) = quads {
-        let frame = build_frame(state.side(), camera, pane, |x, y| state.cell(x, y));
-        let mut data = Vec::with_capacity(16 + frame.len() * 68);
-        data.extend_from_slice(b"ABQ1");
-        for word in [u32::from(pane[0]), u32::from(pane[1]), frame.len() as u32] {
-            data.extend_from_slice(&word.to_le_bytes());
-        }
-        for q in frame {
-            for v in [
-                q.x0, q.y0, q.x1, q.y1, q.u0, q.v0, q.u1, q.v1, q.tr, q.tg, q.tb, q.ta, q.br, q.bg,
-                q.bb, q.ba,
-            ] {
-                data.extend_from_slice(&v.to_le_bytes());
-            }
-            data.extend_from_slice(&q.flags.to_le_bytes());
-        }
-        write_new(quads, &data)?;
+        write_new(quads, &encode_frame(state, camera, pane))?;
     }
     println!(
         "seed={seed} side={} tick={} state_bytes={}",
         state.side(),
         state.tick(),
         bytes.len()
+    );
+    Ok(())
+}
+
+fn encode_frame(state: &World, camera: Camera, pane: [u16; 2]) -> Vec<u8> {
+    let frame = build_frame(state.side(), camera, pane, |x, y| state.cell(x, y));
+    packet_for(frame, pane)
+}
+
+fn packet_for(frame: Vec<eidolith::lumen_aion::LumenQuadInstance>, pane: [u16; 2]) -> Vec<u8> {
+    let mut data = Vec::with_capacity(16 + frame.len() * 68);
+    data.extend_from_slice(b"ABQ1");
+    for word in [u32::from(pane[0]), u32::from(pane[1]), frame.len() as u32] {
+        data.extend_from_slice(&word.to_le_bytes());
+    }
+    for q in frame {
+        for v in [
+            q.x0, q.y0, q.x1, q.y1, q.u0, q.v0, q.u1, q.v1, q.tr, q.tg, q.tb, q.ta, q.br, q.bg,
+            q.bb, q.ba,
+        ] {
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+        data.extend_from_slice(&q.flags.to_le_bytes());
+    }
+    data
+}
+
+fn serve(
+    seed: u64,
+    preset: Preset,
+    mut source: impl BufRead,
+    mut sink: impl Write,
+) -> Result<(), Box<dyn Error>> {
+    let mut state = World::new(seed, preset, 64)?;
+    let mut journal = Journal::new(seed, preset, 64)?;
+    let mut camera: Option<Camera> = None;
+    let mut studio = None;
+    let mut ui = aetherbox::presentation::WorldUi::default();
+    let mut watch = aetherbox::observatory::Observatory::new();
+    loop {
+        let mut line = String::new();
+        if source.by_ref().take(513).read_line(&mut line)? == 0 {
+            break;
+        }
+        if line.len() > 512 || !line.ends_with('\n') {
+            sink.write_all(b"ERR invalid command size or framing\n")?;
+            sink.flush()?;
+            break;
+        }
+        let fields: Vec<_> = line.split_ascii_whitespace().collect();
+        if fields == ["QUIT"] {
+            sink.write_all(b"OK\n")?;
+            sink.flush()?;
+            break;
+        }
+        let response = match fields.as_slice() {
+            ["LOAD", size] => {
+                let size = size
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|&n| n <= aetherbox::journal::MAX_BYTES);
+                let Some(size) = size else {
+                    sink.write_all(b"ERR unsafe load size\n")?;
+                    sink.flush()?;
+                    break;
+                };
+                let mut bytes = vec![0; size];
+                source.read_exact(&mut bytes)?;
+                match Journal::reopen(&bytes) {
+                    Ok((loaded, reconstructed)) => {
+                        let regenerate_atlas = state.seed() != reconstructed.seed();
+                        state = reconstructed;
+                        journal = loaded;
+                        camera = None;
+                        ui = aetherbox::presentation::WorldUi::default();
+                        watch = aetherbox::observatory::Observatory::new();
+                        if regenerate_atlas {
+                            studio = None;
+                        }
+                        b"OK\n".to_vec()
+                    }
+                    Err(_) => b"ERR invalid save; current world unchanged\n".to_vec(),
+                }
+            }
+            _ => command(
+                &mut state,
+                &mut journal,
+                &mut camera,
+                &mut studio,
+                &mut watch,
+                &mut ui,
+                &fields,
+            )
+            .unwrap_or_else(|_| b"ERR rejected command or inapplicable input\n".to_vec()),
+        };
+        sink.write_all(&response)?;
+        sink.flush()?;
+    }
+    Ok(())
+}
+
+fn pane(w: &str, h: &str) -> Result<[u16; 2], Box<dyn Error>> {
+    let v = [w.parse()?, h.parse()?];
+    if !v.iter().all(|n| (1..=2048).contains(n)) {
+        return Err("invalid viewport".into());
+    }
+    Ok(v)
+}
+
+fn pair(x: &str, y: &str) -> Result<[f32; 2], Box<dyn Error>> {
+    let p: [f32; 2] = [x.parse()?, y.parse()?];
+    if p.iter().any(|v| !v.is_finite() || v.abs() > 16_384.0) {
+        return Err("invalid point".into());
+    }
+    Ok(p)
+}
+
+fn command(
+    state: &mut World,
+    journal: &mut Journal,
+    camera: &mut Option<Camera>,
+    studio: &mut Option<aetherbox::studio::StudioAtlas>,
+    watch: &mut aetherbox::observatory::Observatory,
+    ui: &mut aetherbox::presentation::WorldUi,
+    args: &[&str],
+) -> Result<Vec<u8>, Box<dyn Error>> {
+    let side = state.side();
+    let with_camera = |camera: &mut Option<Camera>, p| {
+        let mut c = camera.unwrap_or_else(|| Camera::fit(side, p));
+        c.pan(side, p, [0.0; 2]);
+        c
+    };
+    match args {
+        ["ATLAS"] => {
+            if studio.is_none() {
+                *studio = Some(aetherbox::studio::StudioAtlas::bake(state.seed())?);
+            }
+            let image = &studio.as_ref().ok_or("atlas unavailable")?.image;
+            let mut packet = b"ABA1".to_vec();
+            for n in [image.width, image.height, image.data.len()] {
+                packet.extend_from_slice(&(n as u32).to_le_bytes());
+            }
+            packet.extend_from_slice(&image.data);
+            return Ok(packet);
+        }
+        ["STUDIO_FRAME", w, h] => {
+            let p = pane(w, h)?;
+            let c = with_camera(camera, p);
+            *camera = Some(c);
+            let studio = studio.as_ref().ok_or("request the atlas first")?;
+            let frame = ui.frame_budgeted(state, studio, c, p);
+            return Ok(packet_for(frame, p));
+        }
+        ["FRAME", w, h] => {
+            let p = pane(w, h)?;
+            let c = with_camera(camera, p);
+            *camera = Some(c);
+            return Ok(encode_frame(state, c, p));
+        }
+        ["FIT", w, h] => *camera = Some(Camera::fit(side, pane(w, h)?)),
+        ["PAN", w, h, dx, dy] => {
+            let p = pane(w, h)?;
+            let mut c = with_camera(camera, p);
+            c.pan(side, p, pair(dx, dy)?);
+            *camera = Some(c);
+        }
+        ["ZOOM", w, h, x, y, factor] => {
+            let p = pane(w, h)?;
+            let factor: f32 = factor.parse()?;
+            if !factor.is_finite() || !(0.25..=4.0).contains(&factor) {
+                return Err("invalid factor".into());
+            }
+            let mut c = with_camera(camera, p);
+            c.zoom_at(side, p, pair(x, y)?, factor);
+            *camera = Some(c);
+        }
+        ["POWER", w, h, x, y, power] => {
+            let p = pane(w, h)?;
+            let [x, y] = with_camera(camera, p)
+                .hit(side, p, pair(x, y)?)
+                .ok_or("outside world")?;
+            if let Ok(tool) = parse_tool(power) {
+                journal.commit(state, Command::Terrain { x, y, tool })?;
+            } else {
+                let power = parse_power(power)?;
+                let Receipt::Power(p) = journal.commit(
+                    state,
+                    Command::Power {
+                        x,
+                        y,
+                        power,
+                        direction: aetherbox::powers::Direction::East,
+                        brush: None,
+                    },
+                )?
+                else {
+                    return Err("invalid receipt".into());
+                };
+                return Ok(format!("OK changed={} blocked={}\n", p.changed, p.blocked).into_bytes());
+            }
+        }
+        ["FOUND", w, h, x, y, culture] => {
+            use aetherbox::civilizations::Culture;
+            let p = pane(w, h)?;
+            let [x, y] = with_camera(camera, p)
+                .hit(side, p, pair(x, y)?)
+                .ok_or("outside world")?;
+            let culture = match *culture {
+                "human" => Culture::Dawnfolk,
+                "dwarf" => Culture::Stonekin,
+                "elf" => Culture::Verdant,
+                "orc" => Culture::Emberborn,
+                _ => return Err("unknown culture".into()),
+            };
+            let Receipt::Found(id) = journal.commit(state, Command::Found { x, y, culture })?
+            else {
+                return Err("invalid receipt".into());
+            };
+            return Ok(format!("OK town={id}\n").into_bytes());
+        }
+        ["SPAWN", w, h, x, y, kind] | ["BREED", w, h, x, y, kind] => {
+            let p = pane(w, h)?;
+            let [x, y] = with_camera(camera, p)
+                .hit(side, p, pair(x, y)?)
+                .ok_or("outside world")?;
+            let id = if args[0] == "SPAWN" {
+                let kind = aetherbox::bestiary::Kind::from_byte(kind.parse()?)
+                    .ok_or("unknown creature")?;
+                let Receipt::Spawn(id) = journal.commit(state, Command::Spawn { x, y, kind })?
+                else {
+                    return Err("invalid receipt".into());
+                };
+                id
+            } else {
+                let (a, b) = kind.split_once(',').ok_or("expected both parent IDs")?;
+                let Receipt::Breed(id) = journal.commit(
+                    state,
+                    Command::Breed {
+                        x,
+                        y,
+                        parent_a: a.parse()?,
+                        parent_b: b.parse()?,
+                    },
+                )?
+                else {
+                    return Err("invalid receipt".into());
+                };
+                id
+            };
+            return Ok(format!("OK creature={id}\n").into_bytes());
+        }
+        ["AGE", name] => {
+            let age = aetherbox::powers::Age::ALL
+                .into_iter()
+                .find(|age| age.name().eq_ignore_ascii_case(name))
+                .ok_or("unknown age")?;
+            journal.commit(state, Command::Age(age))?;
+        }
+        ["SOUND", duration] | ["AMBIENCE", duration] => {
+            let duration: u32 = duration.parse()?;
+            if !(40..=1000).contains(&duration) {
+                return Err("invalid audio duration".into());
+            }
+            let (events, choir) = if args[0] == "SOUND" {
+                (state.take_sound_events(), Vec::new())
+            } else {
+                (Vec::new(), live_choir(state))
+            };
+            let data = if events.is_empty() && choir.is_empty() {
+                Vec::new()
+            } else {
+                aetherbox::soundscape::synthesize(state.seed(), &events, &choir, duration)
+            };
+            let mut packet = b"ABS1".to_vec();
+            for n in [48_000u32, 2, data.len() as u32] {
+                packet.extend_from_slice(&n.to_le_bytes());
+            }
+            for f in data {
+                packet.extend_from_slice(&f.to_le_bytes());
+            }
+            return Ok(packet);
+        }
+        ["HUD", w, h, x, y] => {
+            use aetherbox::presentation::Tap;
+            let p = pane(w, h)?;
+            let c = with_camera(camera, p);
+            let outcome = ui.tap(state, journal, c, p, pair(x, y)?)?;
+            return match outcome {
+                Tap::Paused(paused) => Ok(format!("OK paused={}\n", u8::from(paused)).into_bytes()),
+                Tap::Inspected(x, y) => inspect_tile(state, x, y),
+                Tap::Stepped => {
+                    watch.record(state, None);
+                    Ok(b"OK stepped\n".to_vec())
+                }
+                Tap::Outside => Ok(b"ERR outside world\n".to_vec()),
+                _ => Ok(b"OK\n".to_vec()),
+            };
+        }
+        ["PLAY", running] => ui.set_paused(match *running {
+            "0" => true,
+            "1" => false,
+            _ => return Err("invalid running flag".into()),
+        }),
+        ["MAP", layer] => {
+            use aetherbox::political::PoliticalLayer as L;
+            ui.set_layer(match *layer {
+                "off" => L::Off,
+                "claims" => L::Claims,
+                "relations" => L::Diplomacy,
+                "combined" => L::Combined,
+                _ => return Err("unknown political layer".into()),
+            });
+        }
+        ["INSPECT", w, h, x, y] => {
+            let p = pane(w, h)?;
+            let [x, y] = with_camera(camera, p)
+                .hit(side, p, pair(x, y)?)
+                .ok_or("outside world")?;
+            return inspect_tile(state, x, y);
+        }
+        ["STEP"] => step_with_oracle(state, journal, watch)?,
+        ["STEP", n] => {
+            let n: u8 = n.parse()?;
+            if n > 32 {
+                return Err("tick budget exceeded".into());
+            }
+            for _ in 0..n {
+                step_with_oracle(state, journal, watch)?;
+            }
+        }
+        ["CAST", w, h, x, y, name, direction, shape, radius, intensity] => {
+            use aetherbox::powers::{BrushShape, Direction, Intensity};
+            let p = pane(w, h)?;
+            let [x, y] = with_camera(camera, p)
+                .hit(side, p, pair(x, y)?)
+                .ok_or("outside world")?;
+            let direction = match *direction {
+                "n" => Direction::North,
+                "e" => Direction::East,
+                "s" => Direction::South,
+                "w" => Direction::West,
+                _ => return Err("invalid direction".into()),
+            };
+            let shape = match *shape {
+                "point" => BrushShape::Point,
+                "disk" => BrushShape::Disk,
+                "ring" => BrushShape::Ring,
+                "scatter" => BrushShape::Scatter,
+                _ => return Err("invalid shape".into()),
+            };
+            let intensity = match *intensity {
+                "gentle" => Intensity::Gentle,
+                "steady" => Intensity::Steady,
+                "grand" => Intensity::Grand,
+                _ => return Err("invalid intensity".into()),
+            };
+            let radius = radius.parse()?;
+            let Receipt::Power(receipt) = journal.commit(
+                state,
+                Command::Power {
+                    x,
+                    y,
+                    power: parse_power(name)?,
+                    direction,
+                    brush: Some(Brush {
+                        shape,
+                        radius,
+                        intensity,
+                    }),
+                },
+            )?
+            else {
+                return Err("invalid receipt".into());
+            };
+            return Ok(format!(
+                "OK changed={} blocked={}\n",
+                receipt.changed, receipt.blocked
+            )
+            .into_bytes());
+        }
+        ["VOYAGE", origin, destination] => {
+            journal.commit(
+                state,
+                Command::Voyage {
+                    origin: origin.parse()?,
+                    destination: destination.parse()?,
+                },
+            )?;
+        }
+        ["CALAMITY", w, h, x, y, name] | ["WARD", w, h, x, y, name] => {
+            use aetherbox::calamities::CalamityKind as C;
+            let p = pane(w, h)?;
+            let [x, y] = with_camera(camera, p)
+                .hit(side, p, pair(x, y)?)
+                .ok_or("outside world")?;
+            if args[0] == "WARD" {
+                let Receipt::Warded(hit) = journal.commit(
+                    state,
+                    Command::Ward {
+                        id: name.parse()?,
+                        x,
+                        y,
+                    },
+                )?
+                else {
+                    return Err("invalid receipt".into());
+                };
+                return Ok(format!("OK damage_tenths={hit}\n").into_bytes());
+            }
+            let kind = match *name {
+                "cindercoil" => C::Cindercoil,
+                "flintskitter" => C::Flintskitter,
+                _ => return Err("unknown calamity".into()),
+            };
+            let Receipt::Summoned(id) = journal.commit(state, Command::Summon { kind, x, y })?
+            else {
+                return Err("invalid receipt".into());
+            };
+            return Ok(format!("OK calamity={id}\n").into_bytes());
+        }
+        ["AFFLICT", id, effect] => {
+            let effect = aetherbox::bestiary::AfflictionEffect::from_byte(effect.parse()?)
+                .ok_or("unknown affliction")?;
+            journal.commit(
+                state,
+                Command::Affliction {
+                    id: id.parse()?,
+                    effect,
+                },
+            )?;
+        }
+        ["TRAIT", id, slot, permille] => {
+            journal.commit(
+                state,
+                Command::Trait {
+                    id: id.parse()?,
+                    slot: slot.parse()?,
+                    value_permille: permille.parse()?,
+                },
+            )?;
+        }
+        ["SAVE"] => {
+            let bytes = journal.encode();
+            let mut head = b"ABSV".to_vec();
+            head.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+            head.extend_from_slice(&bytes);
+            return Ok(head);
+        }
+        ["CARD", id] => {
+            let unit = state
+                .bestiary()
+                .get(id.parse()?)
+                .ok_or("no such creature")?;
+            let card =
+                aetherbox::trait_cards::TraitCard::from_blueprint(&unit.organism().blueprint)?;
+            let mut packet = b"ABCT".to_vec();
+            packet.extend_from_slice(&card.export_eth1());
+            return Ok(packet);
+        }
+        ["ORACLE"] => return Ok(format!("OK {}\n", watch.json(state, 262_144)?).into_bytes()),
+        ["STATUS"] => return Ok(format!("OK tick={} side={}\n", state.tick(), side).into_bytes()),
+        _ => return Err("unknown command".into()),
+    }
+    Ok(b"OK\n".to_vec())
+}
+
+fn inspect_tile(state: &World, x: u16, y: u16) -> Result<Vec<u8>, Box<dyn Error>> {
+    let c = state.cell(x, y).ok_or("outside world")?;
+    if let Some(unit) = state
+        .bestiary()
+        .individuals()
+        .find(|u| u.x == x && u.y == y)
+    {
+        let o = unit.organism();
+        return Ok(format!(
+            "OK {} #{} health={} energy={} age={} diet={:?} legs={} glow={:.2}\n",
+            unit.kind.label(),
+            unit.id,
+            unit.health,
+            unit.energy,
+            unit.age_ticks,
+            o.diet,
+            o.leg_count,
+            o.bioluminescence
+        )
+        .into_bytes());
+    }
+    let civ = state.civilizations();
+    if let Some(town) = civ.towns().iter().find(|t| t.x == x && t.y == y) {
+        return Ok(format!(
+            "OK {:?} #{} residents={} houses={} food={} wood={} stone={} scarcity={}\n",
+            town.culture,
+            town.id,
+            town.residents,
+            town.houses,
+            town.food,
+            town.wood,
+            town.stone,
+            town.hungry_ticks
+        )
+        .into_bytes());
+    }
+    if let Some(worker) = civ.workers().iter().find(|a| a.x == x && a.y == y) {
+        let brain = civ.neural_snapshot(worker.id);
+        return Ok(format!(
+            "OK Worker #{} town={} HP={} actual={:?} intent={:?} memories={}\n",
+            worker.id,
+            worker.town,
+            worker.hp,
+            worker.job,
+            brain.as_ref().and_then(|b| b.proposed_action),
+            brain.map_or(0, |b| b.memory_total_records)
+        )
+        .into_bytes());
+    }
+    Ok(format!(
+        "OK ({x},{y}) {:?} elev={} water={} lava={} ice={} temp={} veg={}\n",
+        c.material, c.elevation_cm, c.water_mu, c.lava_mu, c.ice_mu, c.temp_d10, c.vegetation_mu
+    )
+    .into_bytes())
+}
+
+fn live_choir(state: &World) -> Vec<aetherbox::soundscape::ChoirObservation> {
+    use aetherbox::{civilizations::Relation, soundscape::ChoirObservation};
+    use eidolith::nexus::DeterministicRng;
+    let civ = state.civilizations();
+    let towns = civ.towns();
+    if towns.iter().filter(|t| t.residents > 0).count() < 2 {
+        return Vec::new();
+    }
+    towns
+        .iter()
+        .filter(|t| t.residents > 0)
+        .take(8)
+        .map(|t| {
+            let mut peace = 0i16;
+            let mut war = 0i16;
+            for other in towns
+                .iter()
+                .filter(|other| other.id != t.id && other.residents > 0)
+            {
+                match civ.relation(t.id, other.id) {
+                    Some(Relation::Trade) => peace += 1,
+                    Some(Relation::War) => war += 1,
+                    _ => {}
+                }
+            }
+            let mut rng =
+                DeterministicRng::new(state.seed() ^ 0x4348_4f49_5200_0001 ^ u64::from(t.id));
+            ChoirObservation {
+                phase: (rng.next_u64() as u16)
+                    .wrapping_add((state.tick() as u16).wrapping_mul(713)),
+                trust: (100 + peace * 35 - war * 60 - i16::from(t.hungry_ticks.min(50) as u8))
+                    .clamp(0, 255) as u8,
+                drift: ((rng.next_u64() as i16) % 9).saturating_mul(1 + war * 3),
+            }
+        })
+        .collect()
+}
+
+fn parse_power(name: &str) -> Result<aetherbox::powers::Power, Box<dyn Error>> {
+    use aetherbox::powers::Power as P;
+    Ok(match name {
+        "raise-bench" => P::RaiseBench,
+        "lower-basin" => P::LowerBasin,
+        "rain-halo" => P::RainHalo,
+        "quench-halo" => P::QuenchHalo,
+        "seed-blessing" => P::SeedBlessing,
+        "stone-shelter" => P::StoneShelter,
+        "guiding-stream" => P::GuidingStream,
+        "faultwake" => P::Faultwake,
+        "storm-arc" => P::StormArc,
+        "starfall" => P::Starfall,
+        "rime-veil" => P::RimeVeil,
+        "dryspell" => P::Dryspell,
+        "mendstone" => P::Mendstone,
+        "thawtouch" => P::Thawtouch,
+        _ => return Err("unknown power".into()),
+    })
+}
+
+fn step_with_oracle(
+    state: &mut World,
+    journal: &mut Journal,
+    watch: &mut aetherbox::observatory::Observatory,
+) -> Result<(), Box<dyn Error>> {
+    let start = std::time::Instant::now();
+    journal.advance(state)?;
+    watch.record(
+        state,
+        Some(start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64),
     );
     Ok(())
 }

@@ -1,0 +1,991 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Small seed-bounded native art atlas. Original source recipes, no packaged images.
+//! PROMETHEUS supplies material pigment, plant geometry and orthographic baking;
+//! ETHELIA supplies live bauplans, gait posing and shared species palette variants.
+use crate::bestiary::Kind;
+use eidolith::entropy::{EntropyCell, EntropyMaterial};
+use eidolith_ethelia::{
+    anatomy::build_organism_sdf,
+    blueprint::{DevelopmentalStage, ExpressedOrganism},
+    chroma_bio::{bake_creature_ortho, generate_bio_palette},
+    foundry::SharedSpeciesTemplate,
+    locomotion::{evaluate_creature_pose, CreatureClip},
+};
+use eidolith_prometheus::{
+    chroma::{eval_material_uv, MaterialId},
+    flora::{generate_tree, FloraEnv, TreeSpecies},
+    iconograph::{bake_ortho, pack_atlas, AtlasFrame, BakeConfig, PaletteKind},
+    math::Vec3,
+    morphos::{sd_capsule, sd_ellipsoid, sd_round_box, SdfHit, SdfScene},
+    png::ImageRgba,
+};
+
+pub const INNER: usize = 32;
+pub const GUTTER: usize = 2;
+const COLUMNS: usize = 6;
+const ROWS: usize = (StudioFrame::ALL.len() + COLUMNS - 1) / COLUMNS;
+const CELL: usize = INNER + 2 * GUTTER;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(usize)]
+pub enum StudioFrame {
+    DeepWater,
+    Shallows,
+    Sand,
+    Meadow,
+    Woodland,
+    Stone,
+    Snow,
+    Lava,
+    Ash,
+    Oak,
+    Spire,
+    Willow,
+    Mycelium,
+    Grazer,
+    GrazerWalk,
+    Skimmer,
+    SkimmerSwim,
+    Mycelite,
+    MyceliteWalk,
+    Hut,
+    Hall,
+    Fort,
+    Human,
+    Dwarf,
+    Elf,
+    Orc,
+    CrystalGrazer,
+    CrystalHover,
+    AetherDrift,
+    AetherPulse,
+    GloomStalker,
+    GloomScuttle,
+    Boat,
+    Cindercoil,
+    Flintskitter,
+    CalamityGlint,
+}
+
+const NAMES: &[&str] = &[
+    "deep_water",
+    "shallows",
+    "sand",
+    "meadow",
+    "woodland",
+    "stone",
+    "snow",
+    "lava",
+    "ash",
+    "oak",
+    "spire",
+    "willow",
+    "mycelium",
+    "grazer",
+    "grazer_walk",
+    "skimmer",
+    "skimmer_swim",
+    "mycelite",
+    "mycelite_walk",
+    "hut",
+    "hall",
+    "fort",
+    "human",
+    "dwarf",
+    "elf",
+    "orc",
+    "crystal_grazer",
+    "crystal_hover",
+    "aether_drift",
+    "aether_pulse",
+    "gloom_stalker",
+    "gloom_scuttle",
+    "boat",
+    "cindercoil",
+    "flintskitter",
+    "calamity_glint",
+];
+
+impl StudioFrame {
+    pub const ALL: [Self; 36] = [
+        Self::DeepWater,
+        Self::Shallows,
+        Self::Sand,
+        Self::Meadow,
+        Self::Woodland,
+        Self::Stone,
+        Self::Snow,
+        Self::Lava,
+        Self::Ash,
+        Self::Oak,
+        Self::Spire,
+        Self::Willow,
+        Self::Mycelium,
+        Self::Grazer,
+        Self::GrazerWalk,
+        Self::Skimmer,
+        Self::SkimmerSwim,
+        Self::Mycelite,
+        Self::MyceliteWalk,
+        Self::Hut,
+        Self::Hall,
+        Self::Fort,
+        Self::Human,
+        Self::Dwarf,
+        Self::Elf,
+        Self::Orc,
+        Self::CrystalGrazer,
+        Self::CrystalHover,
+        Self::AetherDrift,
+        Self::AetherPulse,
+        Self::GloomStalker,
+        Self::GloomScuttle,
+        Self::Boat,
+        Self::Cindercoil,
+        Self::Flintskitter,
+        Self::CalamityGlint,
+    ];
+    pub fn name(self) -> &'static str {
+        NAMES[self as usize]
+    }
+
+    /// Match the authoritative bestiary species with its stable idle and motion taps.
+    pub fn bestiary(kind: Kind) -> (Self, Self) {
+        match kind {
+            Kind::VerdantStag => (Self::Grazer, Self::GrazerWalk),
+            Kind::LanternMycelith => (Self::Mycelite, Self::MyceliteWalk),
+            Kind::AbyssShoal => (Self::Skimmer, Self::SkimmerSwim),
+            Kind::CrystalGrazer => (Self::CrystalGrazer, Self::CrystalHover),
+            Kind::AetherDrift => (Self::AetherDrift, Self::AetherPulse),
+            Kind::GloomStalker => (Self::GloomStalker, Self::GloomScuttle),
+        }
+    }
+
+    /// Surface appearance follows the current terrain cell, never the seed alone.
+    pub fn terrain(cell: &EntropyCell) -> Self {
+        if cell.lava_mu > 0 {
+            Self::Lava
+        } else if cell.ice_mu > 0 {
+            Self::Snow
+        } else if cell.water_mu >= 120 {
+            Self::DeepWater
+        } else if cell.water_mu > 0 {
+            Self::Shallows
+        } else if cell.burning || matches!(cell.material, EntropyMaterial::Rubble) {
+            Self::Ash
+        } else if matches!(cell.material, EntropyMaterial::Sand) {
+            Self::Sand
+        } else if cell.temp_d10 < -15 && cell.elevation_cm > 60 {
+            Self::Snow
+        } else if matches!(
+            cell.material,
+            EntropyMaterial::Stone | EntropyMaterial::FirebreakStone | EntropyMaterial::Bedrock
+        ) {
+            Self::Stone
+        } else if cell.vegetation_mu > 450 || matches!(cell.material, EntropyMaterial::Timber) {
+            Self::Woodland
+        } else {
+            Self::Meadow
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum StudioError {
+    Dimensions,
+    Frame(String),
+    AlphaGutter(String),
+}
+
+impl std::fmt::Display for StudioError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for StudioError {}
+
+pub struct StudioAtlas {
+    pub image: ImageRgba,
+    pub manifest: String,
+    pivots: [[f32; 2]; StudioFrame::ALL.len()],
+}
+
+impl StudioAtlas {
+    pub fn bake(seed: u64) -> Result<Self, StudioError> {
+        let mut frames = Vec::with_capacity(StudioFrame::ALL.len());
+        let mut pivots = [[INNER as f32 * 0.5; 2]; StudioFrame::ALL.len()];
+        for key in StudioFrame::ALL {
+            let i = key as usize;
+            let sprite = match key {
+                StudioFrame::DeepWater
+                | StudioFrame::Shallows
+                | StudioFrame::Sand
+                | StudioFrame::Meadow
+                | StudioFrame::Woodland
+                | StudioFrame::Stone
+                | StudioFrame::Snow
+                | StudioFrame::Lava
+                | StudioFrame::Ash => ground(key, seed),
+                StudioFrame::Oak
+                | StudioFrame::Spire
+                | StudioFrame::Willow
+                | StudioFrame::Mycelium => tree(key, seed),
+                StudioFrame::Grazer
+                | StudioFrame::GrazerWalk
+                | StudioFrame::Skimmer
+                | StudioFrame::SkimmerSwim
+                | StudioFrame::Mycelite
+                | StudioFrame::MyceliteWalk
+                | StudioFrame::CrystalGrazer
+                | StudioFrame::CrystalHover
+                | StudioFrame::AetherDrift
+                | StudioFrame::AetherPulse
+                | StudioFrame::GloomStalker
+                | StudioFrame::GloomScuttle => organism(key, seed),
+                StudioFrame::Boat => boat(),
+                StudioFrame::Cindercoil
+                | StudioFrame::Flintskitter
+                | StudioFrame::CalamityGlint => calamity(key),
+                _ => civic(key),
+            };
+            if sprite.width != INNER
+                || sprite.height != INNER
+                || sprite.data.len() != INNER * INNER * 4
+                || sprite.data.chunks_exact(4).filter(|p| p[3] >= 128).count() < 12
+            {
+                return Err(StudioError::Frame(key.name().to_owned()));
+            }
+            if i >= StudioFrame::Oak as usize {
+                if (0..INNER).any(|u| {
+                    sprite.get(u, 0)[3] > 0
+                        || sprite.get(u, INNER - 1)[3] > 0
+                        || sprite.get(0, u)[3] > 0
+                        || sprite.get(INNER - 1, u)[3] > 0
+                }) {
+                    return Err(StudioError::Frame(format!(
+                        "{} silhouette touches the unpadded frame",
+                        key.name()
+                    )));
+                }
+                // Orient pivots at the visible floor, but keep walk and idle at the
+                // same location to avoid compensating motion twice in the renderer.
+                pivots[i][1] = if matches!(
+                    key,
+                    StudioFrame::Skimmer
+                        | StudioFrame::SkimmerSwim
+                        | StudioFrame::AetherDrift
+                        | StudioFrame::AetherPulse
+                        | StudioFrame::CalamityGlint
+                ) {
+                    16.
+                } else {
+                    27.
+                };
+            }
+            if sprite
+                .data
+                .chunks_exact(4)
+                .any(|p| (i < 9 && p[3] != 255) || (i >= 9 && !matches!(p[3], 0 | 255)))
+            {
+                return Err(StudioError::Frame(format!("{} alpha", key.name())));
+            }
+            frames.push(AtlasFrame {
+                name: key.name().to_owned(),
+                clip: key.name().to_owned(),
+                frame_index: 0,
+                facing: "east",
+                rect: [0, 0, INNER, INNER],
+                pivot_px: pivots[i],
+                duration_ms: 0,
+                anchors: Vec::new(),
+                image: sprite,
+            });
+        }
+        let (mut image, manifest) = pack_atlas(&frames, COLUMNS, GUTTER);
+        // ICONOGRAPH extrudes four edges by design. Complete the corner guards
+        // for bilinear filtering here, then validate all guards and frame bytes.
+        for key in StudioFrame::ALL {
+            let [x, y, w, h] = Self::frame_rect(key);
+            for yy in y - GUTTER..y + h + GUTTER {
+                for xx in x - GUTTER..x + w + GUTTER {
+                    if xx >= x && xx < x + w && yy >= y && yy < y + h {
+                        continue;
+                    }
+                    let pixel = image.get(xx.clamp(x, x + w - 1), yy.clamp(y, y + h - 1));
+                    image.set(xx, yy, pixel);
+                }
+            }
+        }
+        let atlas = Self {
+            image,
+            manifest,
+            pivots,
+        };
+        atlas.validate()?;
+        Ok(atlas)
+    }
+    pub const fn frame_rect(key: StudioFrame) -> [usize; 4] {
+        let i = key as usize;
+        [
+            i % COLUMNS * CELL + GUTTER,
+            i / COLUMNS * CELL + GUTTER,
+            INNER,
+            INNER,
+        ]
+    }
+    pub fn rect(&self, key: StudioFrame) -> [usize; 4] {
+        Self::frame_rect(key)
+    }
+    pub fn uv(&self, key: StudioFrame) -> [f32; 4] {
+        let [x, y, w, h] = self.rect(key);
+        let (sx, sy) = (self.image.width as f32, self.image.height as f32);
+        [
+            x as f32 / sx,
+            y as f32 / sy,
+            (x + w) as f32 / sx,
+            (y + h) as f32 / sy,
+        ]
+    }
+    pub fn pivot(&self, key: StudioFrame) -> [f32; 2] {
+        self.pivots[key as usize]
+    }
+
+    pub fn validate(&self) -> Result<(), StudioError> {
+        if self.image.width != COLUMNS * CELL
+            || self.image.height != ROWS * CELL
+            || self.image.data.len() != self.image.width * self.image.height * 4
+        {
+            return Err(StudioError::Dimensions);
+        }
+        for key in StudioFrame::ALL {
+            let [x, y, w, h] = self.rect(key);
+            for yy in y - GUTTER..y + h + GUTTER {
+                for xx in x - GUTTER..x + w + GUTTER {
+                    if self.image.get(xx, yy)
+                        != self
+                            .image
+                            .get(xx.clamp(x, x + w - 1), yy.clamp(y, y + h - 1))
+                    {
+                        return Err(StudioError::AlphaGutter(key.name().to_owned()));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn ground(key: StudioFrame, seed: u64) -> ImageRgba {
+    let (mat, lo, hi): (_, [f32; 3], [f32; 3]) = match key {
+        StudioFrame::DeepWater => (MaterialId::Water, [13., 45., 71.], [47., 107., 133.]),
+        StudioFrame::Shallows => (MaterialId::Water, [25., 93., 105.], [101., 176., 159.]),
+        StudioFrame::Sand => (
+            MaterialId::AncientStone,
+            [95., 78., 49.],
+            [193., 168., 110.],
+        ),
+        StudioFrame::Meadow => (MaterialId::Moss, [47., 72., 37.], [133., 154., 76.]),
+        StudioFrame::Woodland => (MaterialId::Moss, [25., 55., 40.], [83., 112., 58.]),
+        StudioFrame::Stone => (
+            MaterialId::AncientStone,
+            [60., 64., 73.],
+            [136., 142., 144.],
+        ),
+        StudioFrame::Snow => (
+            MaterialId::AncientStone,
+            [103., 125., 148.],
+            [219., 230., 224.],
+        ),
+        StudioFrame::Lava => (MaterialId::Volcanic, [57., 24., 33.], [246., 134., 42.]),
+        _ => (MaterialId::Volcanic, [32., 31., 39.], [106., 93., 88.]),
+    };
+    let mut img = ImageRgba::new(INNER, INNER, [0; 4]);
+    for y in 0..INNER {
+        for x in 0..INNER {
+            let (u, v) = (
+                (x as f32 + 0.5) / INNER as f32,
+                (y as f32 + 0.5) / INNER as f32,
+            );
+            let s = eval_material_uv(mat, u, v, seed, None, None);
+            let l = (s.albedo[0] * 0.3 + s.albedo[1] * 0.59 + s.albedo[2] * 0.11).clamp(0., 1.);
+            let g = ((x ^ (y * 5)) % 5) as f32 * 0.023;
+            let pigment =
+                (0.23 + l * 0.74 + s.height * 0.27 + g + s.emission[0] * 0.10).clamp(0., 1.);
+            let p = std::array::from_fn::<_, 3, _>(|i| {
+                (lo[i] + (hi[i] - lo[i]) * pigment).round() as u8
+            });
+            img.set(x, y, [p[0], p[1], p[2], 255]);
+        }
+    }
+    img
+}
+
+fn cfg(eye: Vec3, target: Vec3, span: f32) -> BakeConfig {
+    BakeConfig {
+        width: INNER,
+        height: INNER,
+        supersample: 1,
+        eye,
+        target,
+        world_width: span,
+        world_height: span,
+        palette: PaletteKind::Forest,
+        ..BakeConfig::default()
+    }
+}
+
+// Keep a guaranteed transparent one-pixel perimeter and one shared placement
+// contract. A shared source canvas is used for every animation pair.
+fn frame(image: ImageRgba) -> ImageRgba {
+    let mut out = ImageRgba::new(INNER, INNER, [0; 4]);
+    for y in 1..INNER - 1 {
+        for x in 1..INNER - 1 {
+            let px = image.get((x - 1) * INNER / (INNER - 2), (y - 1) * INNER / (INNER - 2));
+            if px[3] >= 128 {
+                out.set(x, y, [px[0], px[1], px[2], 255]);
+            }
+        }
+    }
+    out
+}
+
+fn tree(key: StudioFrame, seed: u64) -> ImageRgba {
+    let species = match key {
+        StudioFrame::Oak => TreeSpecies::CanopyOak,
+        StudioFrame::Spire => TreeSpecies::AlpineSpire,
+        StudioFrame::Willow => TreeSpecies::RiparianWillow,
+        _ => TreeSpecies::AbyssalMycelium,
+    };
+    let env = FloraEnv {
+        age: 0.76,
+        ..FloraEnv::default()
+    };
+    let t = generate_tree(species, seed ^ (key as u64).wrapping_mul(0x9e37_79b9), env);
+    let pivot = (t.bmin + t.bmax) * 0.5;
+    let extent = t.bmax - t.bmin;
+    let span = extent.x.max(extent.y).max(extent.z) * 1.40;
+    frame(bake_ortho(&t, &cfg(pivot + Vec3::new(1.6, 2.2, 5.5), pivot, span)).sprite)
+}
+
+fn organism(key: StudioFrame, seed: u64) -> ImageRgba {
+    let (kind, ordinal, hue) = match key {
+        StudioFrame::Grazer | StudioFrame::GrazerWalk => (Kind::VerdantStag, 41, 66.0),
+        StudioFrame::Skimmer | StudioFrame::SkimmerSwim => (Kind::AbyssShoal, 88, 173.0),
+        StudioFrame::CrystalGrazer | StudioFrame::CrystalHover => {
+            (Kind::CrystalGrazer, Kind::CrystalGrazer as u32, 270.)
+        }
+        StudioFrame::AetherDrift | StudioFrame::AetherPulse => {
+            (Kind::AetherDrift, Kind::AetherDrift as u32, 194.)
+        }
+        StudioFrame::GloomStalker | StudioFrame::GloomScuttle => {
+            (Kind::GloomStalker, Kind::GloomStalker as u32, 14.)
+        }
+        _ => (Kind::LanternMycelith, 26, 321.0),
+    };
+    let (king, plan, _) = kind.template();
+    let moving = key == StudioFrame::bestiary(kind).1;
+    let org = ExpressedOrganism::from_seed_kingdom_plan(
+        seed,
+        ordinal,
+        king,
+        plan,
+        DevelopmentalStage::MatureAdult,
+    );
+    let pal = generate_bio_palette(
+        king,
+        org.hue_primary_deg,
+        org.hue_accent_deg,
+        org.blueprint.affliction.as_ref(),
+    );
+    let rest = evaluate_creature_pose(&org, CreatureClip::Idle, 0);
+    let rest_sdf = build_organism_sdf(&org, &pal, &rest.hints, -0.28, 0.0);
+    let (eye, target, span) = rest_sdf.auto_camera(0.30);
+    // Freeze the camera and translation across the pair to reflect limb motion
+    // rather than sliding the root in the atlas. The simulation owns translation.
+    let pose = if moving {
+        evaluate_creature_pose(&org, CreatureClip::Walk, 2)
+    } else {
+        rest
+    };
+    let sdf = build_organism_sdf(&org, &pal, &pose.hints, -0.28, 0.0);
+    let template = SharedSpeciesTemplate::from_baked(
+        org.blueprint.names.species_code.clone(),
+        bake_creature_ortho(&sdf, &cfg(eye, target, span), &pal).sprite,
+        org.hue_primary_deg,
+    );
+    frame(template.instantiate_variant(hue, 0.0))
+}
+
+/// A small clinker-built voyage boat. Upper hull, contrasting deck, mast,
+/// ochre wind-filled sail and dark stern remain readable as separate masses.
+struct VoyageBoat;
+impl SdfScene for VoyageBoat {
+    fn eval(&self, p: Vec3) -> SdfHit {
+        let v = Vec3::new;
+        let hit = |dist, mat_id, tint| SdfHit {
+            dist,
+            mat_id,
+            tint,
+            uv: [p.x, p.y],
+            emissive: 0.,
+        };
+        let bark = [1.32, 0.93, 0.69];
+        let rim = [1.55, 1.16, 0.70];
+        let hull = sd_ellipsoid(p, v(0., 0.23, 0.), v(0.87, 0.23, 0.31)).max(p.y - 0.32);
+        let deck = sd_ellipsoid(p, v(0., 0.33, 0.), v(0.79, 0.055, 0.27));
+        let mast = sd_capsule(p, v(-0.09, 0.30, 0.), v(-0.09, 1.21, 0.), 0.026);
+        // Triangular sail cut from a curved section, overlapping the mast.
+        let sail = sd_round_box(p, v(0.19, 0.80, -0.02), v(0.35, 0.37, 0.048), 0.02)
+            .max((p.x + 0.84 * (p.y - 0.55) - 0.50) * 0.76);
+        let trim = sd_round_box(p, v(0.18, 0.48, -0.075), v(0.32, 0.037, 0.037), 0.015);
+        let stern = sd_round_box(p, v(-0.65, 0.34, 0.), v(0.12, 0.10, 0.15), 0.035);
+        hit(hull, 1, bark)
+            .union(hit(deck, 1, rim))
+            .union(hit(mast, 1, rim))
+            .union(hit(sail, 7, [2.12, 1.30, 0.53]))
+            .union(hit(trim, 7, [0.91, 0.63, 0.52]))
+            .union(hit(stern, 1, bark))
+    }
+}
+fn boat() -> ImageRgba {
+    let target = Vec3::new(0., 0.60, 0.);
+    frame(
+        bake_ortho(
+            &VoyageBoat,
+            &cfg(target + Vec3::new(0.8, 2.1, 5.0), target, 2.34),
+        )
+        .sprite,
+    )
+}
+
+/// Original silhouettes assembled from MORPHOS body masses, limbs and
+/// planes. These cards depict one articulated pose, not motion clips.
+struct CalamityScene(StudioFrame);
+impl SdfScene for CalamityScene {
+    fn eval(&self, p: Vec3) -> SdfHit {
+        let v = Vec3::new;
+        let hit = |dist, mat_id, tint, emissive| SdfHit {
+            dist,
+            mat_id,
+            tint,
+            uv: [p.x, p.z],
+            emissive,
+        };
+        let hull = |c, r, mat, tint| hit(sd_ellipsoid(p, c, r), mat, tint, 0.);
+        let joint = |a, b, r, mat, tint| hit(sd_capsule(p, a, b, r), mat, tint, 0.);
+        let flame = [1.60, 0.69, 0.36];
+        let smoky = [1.10, 0.74, 0.66];
+        let basalt = [0.66, 0.82, 0.93];
+        let flint = [1.04, 1.08, 1.26];
+        match self.0 {
+            StudioFrame::Cindercoil => {
+                let mut dragon = hull(v(-0.12, 0.69, 0.), v(0.54, 0.27, 0.30), 10, flame)
+                    .union(joint(v(0.20, 0.72, 0.), v(0.53, 1.06, 0.), 0.16, 10, flame))
+                    .union(hull(v(0.66, 1.08, 0.), v(0.27, 0.15, 0.15), 10, flame))
+                    .union(joint(
+                        v(0.70, 1.03, 0.),
+                        v(0.98, 1.01, 0.),
+                        0.087,
+                        10,
+                        smoky,
+                    ))
+                    .union(joint(
+                        v(-0.43, 0.68, 0.),
+                        v(-0.86, 0.55, -0.04),
+                        0.135,
+                        10,
+                        flame,
+                    ))
+                    .union(joint(
+                        v(-0.86, 0.55, -0.04),
+                        v(-1.22, 0.63, -0.08),
+                        0.09,
+                        10,
+                        smoky,
+                    ))
+                    .union(joint(
+                        v(-1.22, 0.63, -0.08),
+                        v(-1.45, 0.85, -0.06),
+                        0.054,
+                        10,
+                        flame,
+                    ));
+                for sign in [-1., 1.] {
+                    dragon = dragon.union(joint(
+                        v(0.51, 1.18, sign * 0.082),
+                        v(0.36, 1.38, sign * 0.13),
+                        0.037,
+                        2,
+                        [1.28, 1.12, 0.85],
+                    ));
+                    dragon = dragon
+                        .union(joint(
+                            v(0.10, 0.62, 0.18 * sign),
+                            v(0.30, 0.28, 0.28 * sign),
+                            0.08,
+                            10,
+                            flame,
+                        ))
+                        .union(joint(
+                            v(-0.40, 0.60, 0.15 * sign),
+                            v(-0.25, 0.25, 0.28 * sign),
+                            0.10,
+                            10,
+                            smoky,
+                        ));
+                    // Angled wings end in a bony leading edge and taper to
+                    // the rear, revealing a deliberate change in silhouette.
+                    let w1 = v(-0.05, 0.77, 0.14 * sign);
+                    let w2 = v(-0.35, 1.24, 0.82 * sign);
+                    let w3 = v(-0.91, 1.37, 0.97 * sign);
+                    dragon = dragon
+                        .union(joint(w1, w2, 0.067, 10, smoky))
+                        .union(joint(w2, w3, 0.046, 10, smoky));
+                    let u = p.z * sign;
+                    let back = p.x + 0.78 + 0.12 * u;
+                    let lead = -0.02 - 0.72 * u - p.x;
+                    let y_mid = 0.74 + 0.59 * u;
+                    let wing = ((p.y - y_mid).abs() - 0.035)
+                        .max(-back)
+                        .max(-lead)
+                        .max(0.15 - u)
+                        .max(u - 1.00);
+                    dragon = dragon.union(hit(wing, 7, [1.65, 0.55, 0.39], 0.015));
+                    dragon = dragon.union(hit(
+                        (p - v(0.77, 1.115, 0.125 * sign)).length() - 0.040,
+                        10,
+                        [1.45, 0.69, 0.43],
+                        0.32,
+                    ));
+                }
+                dragon
+            }
+            StudioFrame::Flintskitter => {
+                let mut crawler = hull(v(-0.20, 0.49, 0.), v(0.67, 0.38, 0.48), 2, basalt)
+                    .union(hull(v(0.52, 0.35, 0.), v(0.29, 0.20, 0.28), 2, flint))
+                    .union(joint(
+                        v(0.66, 0.34, -0.14),
+                        v(0.93, 0.25, -0.23),
+                        0.07,
+                        2,
+                        basalt,
+                    ))
+                    .union(joint(
+                        v(0.66, 0.34, 0.14),
+                        v(0.93, 0.25, 0.23),
+                        0.07,
+                        2,
+                        basalt,
+                    ));
+                for i in 0..4 {
+                    let x = 0.19 - i as f32 * 0.25;
+                    // Four slate plates preserve a faceted shell in the tiny sprite.
+                    let plate = sd_round_box(
+                        p,
+                        v(x, 0.72 - i as f32 * 0.025, 0.),
+                        v(0.14, 0.15, 0.29),
+                        0.075,
+                    );
+                    crawler = crawler.union(hit(plate, 2, flint, 0.));
+                }
+                for sign in [-1., 1.] {
+                    for i in 0..3 {
+                        let x = 0.26 - i as f32 * 0.32;
+                        let footx = x + 0.26 - i as f32 * 0.20;
+                        let knee = v(x - 0.04, 0.48, sign * (0.64 + i as f32 * 0.035));
+                        let foot = v(footx, 0.08, sign * (0.81 + i as f32 * 0.035));
+                        crawler = crawler
+                            .union(joint(v(x, 0.34, 0.32 * sign), knee, 0.105, 2, basalt))
+                            .union(joint(knee, foot, 0.075, 2, flint));
+                    }
+                    crawler = crawler.union(hit(
+                        (p - v(0.67, 0.42, 0.21 * sign)).length() - 0.063,
+                        6,
+                        [0.73, 1.41, 1.83],
+                        0.24,
+                    ));
+                }
+                crawler
+            }
+            _ => {
+                let d = p - v(0., 0.48, 0.);
+                let core = d.x.abs() * 0.64 + d.y.abs() + d.z.abs() - 0.34;
+                let horizontal = sd_ellipsoid(p, v(0., 0.48, 0.), v(0.64, 0.035, 0.04));
+                let vertical = sd_ellipsoid(p, v(0., 0.48, 0.), v(0.035, 0.42, 0.035));
+                hit(
+                    core.min(horizontal).min(vertical),
+                    6,
+                    [1.40, 1.07, 0.77],
+                    0.73,
+                )
+            }
+        }
+    }
+}
+
+fn calamity(key: StudioFrame) -> ImageRgba {
+    let (target, eye, span) = match key {
+        StudioFrame::Cindercoil => (Vec3::new(-0.18, 0.68, 0.), Vec3::new(0.60, 1.90, 5.0), 2.94),
+        StudioFrame::Flintskitter => (Vec3::new(-0.04, 0.38, 0.), Vec3::new(2.05, 2.15, 4.6), 2.47),
+        _ => (Vec3::new(0., 0.48, 0.), Vec3::new(0.6, 0.7, 4.5), 1.64),
+    };
+    frame(bake_ortho(&CalamityScene(key), &cfg(eye, target, span)).sprite)
+}
+
+struct SettlementScene(StudioFrame);
+impl SdfScene for SettlementScene {
+    fn eval(&self, p: Vec3) -> SdfHit {
+        let make = |dist, mat_id, tint| SdfHit {
+            dist,
+            mat_id,
+            tint,
+            uv: [p.x, p.z],
+            emissive: 0.,
+        };
+        let cub = |center, half, mat, tint| make(sd_round_box(p, center, half, 0.035), mat, tint);
+        let v = |x, y, z| Vec3::new(x, y, z);
+        let stone = [0.96, 1., 1.05];
+        let roof = [1.27, 0.73, 0.58];
+        let timber = [1.09, 0.88, 0.70];
+        match self.0 {
+            StudioFrame::Hut | StudioFrame::Hall | StudioFrame::Fort => {
+                let (w, h, z) = match self.0 {
+                    StudioFrame::Hut => (0.62, 0.54, 0.45),
+                    StudioFrame::Hall => (0.84, 0.66, 0.56),
+                    _ => (0.77, 0.86, 0.61),
+                };
+                let mut body = cub(v(0., h * 0.5, 0.), v(w, h * 0.5, z), 2, stone);
+                // Roof is a triangular prism via a MORPHOS box intersected
+                // with two sloping planes, not a billboard polygon.
+                let rr = sd_round_box(p, v(0., h + 0.25, 0.), v(w + 0.12, 0.25, z + 0.1), 0.035)
+                    .max((p.y - h - 0.49 + 0.55 * p.x.abs()) * 0.87);
+                if self.0 != StudioFrame::Fort {
+                    body = body.union(make(rr, 7, roof));
+                    if self.0 == StudioFrame::Hall {
+                        body = body.union(cub(
+                            v(0.28, h + 0.43, -0.18),
+                            v(0.10, 0.19, 0.10),
+                            2,
+                            stone,
+                        ));
+                    }
+                } else {
+                    for x in [-0.72, 0.72] {
+                        body = body
+                            .union(cub(v(x, 0.51, 0.45), v(0.18, 0.51, 0.18), 2, stone))
+                            .union(cub(v(x, 1.03, 0.45), v(0.22, 0.12, 0.22), 2, stone));
+                    }
+                    for x in [-0.41, 0., 0.41] {
+                        body = body.union(cub(v(x, h, 0.54), v(0.12, 0.21, 0.10), 2, stone));
+                    }
+                }
+                let door = sd_round_box(p, v(0., 0.20, z + 0.02), v(0.13, 0.22, 0.11), 0.035);
+                body = body.subtract(door);
+                body.union(cub(v(0., 0.18, z - 0.11), v(0.12, 0.20, 0.04), 1, timber))
+            }
+            _ => {
+                let (height, shoulder, cloth) = match self.0 {
+                    StudioFrame::Dwarf => (0.85, 0.28, [1.24, 0.86, 0.52]),
+                    StudioFrame::Elf => (1.19, 0.20, [0.72, 1.30, 0.96]),
+                    StudioFrame::Orc => (1.10, 0.34, [1.12, 0.67, 0.59]),
+                    _ => (1.02, 0.23, [0.72, 0.96, 1.41]),
+                };
+                let skin = [1.24, 1.04, 0.91];
+                let d = |center, rad, mat, tint| make(sd_ellipsoid(p, center, rad), mat, tint);
+                let stem = |a, b, r, mat, tint| make(sd_capsule(p, a, b, r), mat, tint);
+                let mut person = d(
+                    v(0., height * 0.56, 0.),
+                    v(shoulder, height * 0.26, 0.14),
+                    7,
+                    cloth,
+                )
+                .union(d(v(0., height * 0.95, 0.), v(0.15, 0.17, 0.15), 9, skin));
+                for k in [-1., 1.] {
+                    person = person
+                        .union(stem(
+                            v(k * 0.09, height * 0.43, 0.0),
+                            v(k * 0.13, 0.13, k * 0.09),
+                            0.075,
+                            7,
+                            timber,
+                        ))
+                        .union(d(
+                            v(k * 0.13, 0.10, k * 0.09 + 0.06),
+                            v(0.09, 0.07, 0.15),
+                            1,
+                            timber,
+                        ))
+                        .union(stem(
+                            v(k * shoulder * 0.72, height * 0.67, 0.),
+                            v(k * shoulder * 1.30, height * 0.42, 0.04),
+                            0.065,
+                            7,
+                            cloth,
+                        ));
+                }
+                if self.0 == StudioFrame::Elf {
+                    person =
+                        person.union(d(v(0., height * 1.04, 0.), v(0.15, 0.13, 0.15), 7, cloth));
+                } else if self.0 == StudioFrame::Dwarf {
+                    person = person.union(d(
+                        v(0., height * 0.81, 0.13),
+                        v(0.14, 0.17, 0.09),
+                        1,
+                        timber,
+                    ));
+                } else if self.0 == StudioFrame::Orc {
+                    person = person.union(cub(
+                        v(-0.25, height * 0.70, -0.01),
+                        v(0.14, 0.13, 0.13),
+                        2,
+                        stone,
+                    ));
+                }
+                person
+            }
+        }
+    }
+}
+
+fn civic(key: StudioFrame) -> ImageRgba {
+    let body = SettlementScene(key);
+    let building = matches!(
+        key,
+        StudioFrame::Hut | StudioFrame::Hall | StudioFrame::Fort
+    );
+    let (target, span) = if building {
+        (Vec3::new(0., 0.60, 0.), 2.42)
+    } else {
+        (Vec3::new(0., 0.58, 0.), 1.75)
+    };
+    frame(bake_ortho(&body, &cfg(target + Vec3::new(2.2, 1.9, 4.), target, span)).sprite)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn finite_atlas_and_bake_repeatability() {
+        let a = StudioAtlas::bake(52).unwrap();
+        let b = StudioAtlas::bake(52).unwrap();
+        assert_eq!(a.image, b.image);
+        assert_eq!(a.manifest, b.manifest);
+        let mut unique = std::collections::BTreeSet::new();
+        for key in StudioFrame::ALL {
+            let [x, y, w, h] = a.rect(key);
+            assert!(unique.insert([x, y, w, h]));
+            assert!(a.uv(key).into_iter().all(|u| (0.0..=1.0).contains(&u)));
+            assert!(a
+                .pivot(key)
+                .into_iter()
+                .all(|c| (0.0..INNER as f32).contains(&c)));
+        }
+        for (idle, motion) in [
+            (StudioFrame::Grazer, StudioFrame::GrazerWalk),
+            (StudioFrame::Skimmer, StudioFrame::SkimmerSwim),
+            (StudioFrame::Mycelite, StudioFrame::MyceliteWalk),
+            StudioFrame::bestiary(Kind::CrystalGrazer),
+            StudioFrame::bestiary(Kind::AetherDrift),
+            StudioFrame::bestiary(Kind::GloomStalker),
+        ] {
+            let [x, y, w, h] = a.rect(idle);
+            let [xx, yy, _, _] = a.rect(motion);
+            assert!(
+                (0..w)
+                    .any(|u| (0..h)
+                        .any(|v| a.image.get(x + u, y + v) != a.image.get(xx + u, yy + v))),
+                "{idle:?} bakes the same pixels for idle and motion"
+            );
+        }
+    }
+
+    #[test]
+    fn all_six_bestiary_profiles_have_distinct_alpha_silhouettes() {
+        let atlas = StudioAtlas::bake(52).unwrap();
+        let alpha_mask = |key| {
+            let [x, y, w, h] = atlas.rect(key);
+            (0..w * h)
+                .map(|i| atlas.image.get(x + i % w, y + i / w)[3] > 0)
+                .collect::<Vec<_>>()
+        };
+        let masks = Kind::ALL.map(|k| alpha_mask(StudioFrame::bestiary(k).0));
+        for (i, a) in masks.iter().enumerate() {
+            for b in &masks[i + 1..] {
+                assert!(
+                    a.iter().zip(b).filter(|(x, y)| x != y).count() >= 12,
+                    "distinct species must not reduce to hue variants"
+                );
+            }
+        }
+        for k in [Kind::CrystalGrazer, Kind::AetherDrift, Kind::GloomStalker] {
+            let (idle, motion) = StudioFrame::bestiary(k);
+            assert_ne!(
+                alpha_mask(idle),
+                alpha_mask(motion),
+                "geometry motion missing for {k:?}"
+            );
+            assert_eq!(atlas.pivot(idle), atlas.pivot(motion));
+        }
+    }
+
+    #[test]
+    fn sail_and_hull_give_voyage_marker_a_transparent_distinct_profile() {
+        let b = boat();
+        assert_eq!((b.width, b.height), (INNER, INNER));
+        let opaque = |lo, hi| {
+            (lo..hi)
+                .map(|y| (0..INNER).filter(|&x| b.get(x, y)[3] > 0).count())
+                .sum::<usize>()
+        };
+        assert!(opaque(4, 16) > 12 && opaque(16, 29) > 25);
+        assert_eq!(opaque(0, 1) + opaque(INNER - 1, INNER), 0);
+        assert_ne!(b, civic(StudioFrame::Hut));
+    }
+
+    #[test]
+    fn calamity_frames_are_distinct_and_preserve_the_fixed_atlas() {
+        let a = StudioAtlas::bake(52).unwrap();
+        assert_eq!((a.image.width, a.image.height), (216, 216));
+        let frames = [
+            StudioFrame::Cindercoil,
+            StudioFrame::Flintskitter,
+            StudioFrame::CalamityGlint,
+        ];
+        for (i, k) in frames.into_iter().enumerate() {
+            assert_eq!(a.rect(k), [110 + 36 * i, 182, 32, 32]);
+        }
+        let mask = |k| {
+            let [x, y, w, h] = a.rect(k);
+            (0..w * h)
+                .map(|i| a.image.get(x + i % w, y + i / w)[3])
+                .collect::<Vec<_>>()
+        };
+        for (i, k) in frames.iter().enumerate() {
+            for other in &frames[i + 1..] {
+                assert!(
+                    mask(*k)
+                        .iter()
+                        .zip(mask(*other))
+                        .filter(|(l, r)| **l != *r)
+                        .count()
+                        > 64
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn live_terrain_selects_media_without_ignoring_water_and_fire() {
+        let mut c = EntropyCell {
+            material: EntropyMaterial::Timber,
+            ..EntropyCell::default()
+        };
+        assert_eq!(StudioFrame::terrain(&c), StudioFrame::Woodland);
+        c.burning = true;
+        assert_eq!(StudioFrame::terrain(&c), StudioFrame::Ash);
+        c.water_mu = 32;
+        assert_eq!(StudioFrame::terrain(&c), StudioFrame::Shallows);
+        c.water_mu = 300;
+        assert_eq!(StudioFrame::terrain(&c), StudioFrame::DeepWater);
+    }
+}

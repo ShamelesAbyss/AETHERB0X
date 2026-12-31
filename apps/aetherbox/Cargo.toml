@@ -11,3 +11,4 @@ description = "Opt-in procedural planar sandbox powered by EIDOLITH"
 [dependencies]
 eidolith = { path = "../../engine/eidolith" }
 eidolith-prometheus = { path = "../../engine/eidolith-prometheus" }
+eidolith-ethelia = { path = "../../engine/eidolith-ethelia" }

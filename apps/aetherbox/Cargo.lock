@@ -7,12 +7,21 @@ name = "aetherbox"
 version = "0.1.0"
 dependencies = [
  "eidolith",
+ "eidolith-ethelia",
  "eidolith-prometheus",
 ]
 
 [[package]]
 name = "eidolith"
 version = "0.8.0"
+
+[[package]]
+name = "eidolith-ethelia"
+version = "0.8.0"
+dependencies = [
+ "eidolith",
+ "eidolith-prometheus",
+]
 
 [[package]]
 name = "eidolith-prometheus"
