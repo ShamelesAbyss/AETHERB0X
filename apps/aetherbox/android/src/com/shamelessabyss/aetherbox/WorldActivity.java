@@ -872,7 +872,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("New world")
                 .setMessage("This replaces the current session. Existing saved checkpoints are untouched.")
                 .setView(scroll).setNegativeButton("Cancel",null)
-                .setNeutralButton("Harbor Pact…",(d,which)->showHarborPact())
+                .setNeutralButton("Starter worlds…",(d,which)->showStarterWorlds())
                 .setPositiveButton("Create",null).create();
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
@@ -894,6 +894,29 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                         (mass?" · Ecology "+admitted+" admitted":"")+" · not saved");
             },"New world failed · previous world kept");
         });
+    }
+
+    private void showStarterWorlds() {
+        if(storagePending||destroyed||!foreground||studioOpen)return;
+        new AlertDialog.Builder(this).setTitle("Starter worlds")
+                .setItems(new String[]{"Harbor Pact","Wildsong"},(d,which)->{
+                    if(which==0)showHarborPact();
+                    else if(which==1)showWildsong();
+                }).setNegativeButton("Cancel",null).show();
+    }
+
+    private void showWildsong() {
+        if(storagePending||destroyed||!foreground||studioOpen)return;
+        new AlertDialog.Builder(this).setTitle("Wildsong")
+                .setMessage("Open a paused 64 × 64 living ring map. Use Play to watch the ecosystem move and change. Hunting depends on what happens in the world. Your current session is replaced; saved checkpoints stay untouched.")
+                .setPositiveButton("Start paused",(d,which)->queueStorage(()->{
+                    final int admitted=newWorld(nativeHost,4507L,7,false,64);
+                    if(admitted<0)throw new IOException("Wildsong rejected");
+                    activeSlot=null;
+                    ++worldRevision;
+                    announce("Wildsong · paused · not saved · Play to watch the ecosystem");
+                },"Wildsong failed · previous world kept"))
+                .setNegativeButton("Cancel",null).show();
     }
 
     private void showHarborPact() {

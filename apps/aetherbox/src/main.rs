@@ -318,8 +318,12 @@ fn command(
         c
     };
     match args {
-        ["HARBOR_PACT"] => {
-            let (prepared, world) = aetherbox::harbor_pact::prepare()?;
+        [kind @ ("HARBOR_PACT" | "WILDSONG")] => {
+            let (label, (prepared, world)) = if *kind == "HARBOR_PACT" {
+                ("Harbor Pact", aetherbox::harbor_pact::prepare()?)
+            } else {
+                ("Wildsong", aetherbox::wildsong::prepare()?)
+            };
             *state = world;
             *journal = prepared;
             *camera = None;
@@ -327,7 +331,7 @@ fn command(
             *watch = aetherbox::observatory::Observatory::new();
             *ui = aetherbox::presentation::WorldUi::default();
             ui.set_paused(true);
-            return Ok(format!("OK Harbor Pact · tick {} · paused\n", state.tick()).into_bytes());
+            return Ok(format!("OK {label} · tick {} · paused\n", state.tick()).into_bytes());
         }
         ["ATLAS"] => {
             if studio.is_none() {

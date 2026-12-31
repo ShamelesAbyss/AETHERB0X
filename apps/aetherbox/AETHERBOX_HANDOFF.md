@@ -402,3 +402,11 @@ and does not deal damage. Unstruck animals, other populations and town
 workers are not moved. Original Starfall remains terrain-only; its
 terrain and terrain receipt remain byte-identical when the new power reuses that
 same crater logic. The opt-in journal action replays exactly.
+
+New → Starter worlds also offers Wildsong. This paused 64×64 Ring World
+has five live animals (stags, a stalker, and shoals) and two field
+specimens in their native painted habitats. It uses only public journal
+actions and opens at tick zero; no hunting, birth, or movement is scripted.
+The native scenario test observes real movement, including a shoal in
+water, while an independently reopened world matches every subsequent
+tick. Starting either scenario never replaces a previously saved slot.

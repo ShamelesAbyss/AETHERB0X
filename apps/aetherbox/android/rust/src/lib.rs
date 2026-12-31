@@ -159,11 +159,16 @@ pub extern "C" fn ab_android_create_sized(
     seed: u64, preset: u32, ecology: bool, side: u32,
 ) -> *mut Host {
     boundary(ptr::null_mut(), || {
-        // App-private picker shortcut; never a Preset or a portable ABJ code.
-        if preset == 6 {
-            use aetherbox::harbor_pact::{prepare,SEED,SIDE};
-            if seed != SEED || side != u32::from(SIDE) || ecology { return ptr::null_mut(); }
-            let Ok((journal,mut world))=prepare() else { return ptr::null_mut(); };
+        // App-private picker shortcuts, never Preset or portable ABJ codes.
+        if (6..=7).contains(&preset) {
+            use aetherbox::{harbor_pact,wildsong};
+            if ecology { return ptr::null_mut(); }
+            let candidate=match preset {
+                6 if seed==harbor_pact::SEED && side==u32::from(harbor_pact::SIDE) => harbor_pact::prepare().ok(),
+                7 if seed==wildsong::SEED && side==u32::from(wildsong::SIDE) => wildsong::prepare().ok(),
+                _=>None,
+            };
+            let Some((journal,mut world))=candidate else {return ptr::null_mut();};
             let Ok(atlas)=StudioAtlas::bake(world.seed()) else { return ptr::null_mut(); };
             let _=world.take_sound_events();
             let mut ui=WorldUi::default();
@@ -841,6 +846,31 @@ mod tests {
             assert_eq!(own(other).unwrap().journal.encode(),before);
             ab_android_destroy(scenario);
             ab_android_destroy(other);
+        }
+    }
+
+    #[test]
+    fn wildsong_selector_opens_live_ring_with_original_wire_preset() {
+        let previous=ab_android_create(7,3,false);
+        assert!(!previous.is_null());
+        unsafe {
+            let prior=own(previous).unwrap().journal.encode();
+            assert!(ab_android_create_sized(4507,7,true,64).is_null());
+            assert!(ab_android_create_sized(3,7,false,64).is_null());
+            assert!(ab_android_create_sized(4507,7,false,32).is_null());
+            let result=ab_android_create_sized(4507,7,false,64);
+            assert!(!result.is_null());
+            let host=own(result).unwrap();
+            let save=host.journal.encode();
+            assert_eq!(save[14],Preset::Ring as u8);
+            assert_eq!(host.world.tick(),0);
+            assert_eq!(host.world.bestiary().individuals().len(),5);
+            assert_eq!(host.world.field().unwrap().individuals().len(),2);
+            let (_,cold)=Journal::reopen(&save).unwrap();
+            assert_eq!(cold.canonical_bytes().unwrap(),host.world.canonical_bytes().unwrap());
+            assert_eq!(own(previous).unwrap().journal.encode(),prior);
+            ab_android_destroy(result);
+            ab_android_destroy(previous);
         }
     }
 

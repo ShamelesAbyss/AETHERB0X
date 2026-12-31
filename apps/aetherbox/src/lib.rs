@@ -68,6 +68,7 @@ pub mod trait_cards;
 pub mod view;
 pub mod voyage_wakes;
 pub mod waves;
+pub mod wildsong;
 pub mod world_fx;
 pub mod worldforge_bridge;
 

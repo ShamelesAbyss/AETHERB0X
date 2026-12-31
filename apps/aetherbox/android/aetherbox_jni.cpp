@@ -201,7 +201,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL APP(snapshot)(JNIEnv* env,jclass,jlong k
 
 extern "C" JNIEXPORT jint JNICALL APP(newWorld)(JNIEnv*,jclass,jlong key,jlong seed,jint preset,jboolean ecology,jint side) {
     auto* h=host(key);
-    if (!h || h->gallery_pose>=0 || h->fallback_renderer || preset<0 || preset>6) return -1;
+    if (!h || h->gallery_pose>=0 || h->fallback_renderer || preset<0 || preset>7) return -1;
     try {
         std::unique_ptr<AppWorld,decltype(&ab_android_destroy)> candidate(
             ab_android_create_sized(static_cast<uint64_t>(seed),static_cast<uint32_t>(preset),
