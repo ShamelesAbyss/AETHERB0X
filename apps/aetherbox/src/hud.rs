@@ -950,6 +950,7 @@ fn entries(category: Category, paused: bool, scene_page_ready: bool) -> Vec<Entr
                     Target::Command(HudCommand::ToggleCivicExpansion),
                     "Civic expansion",
                 ),
+                (Select(Action::Naval(VoyagePurpose::Siege)), "Naval siege"),
             ])
             .collect(),
         Category::Ages => Age::ALL
@@ -2009,6 +2010,7 @@ impl Hud {
             Naval(VoyagePurpose::Migration) => "Migration",
             Naval(VoyagePurpose::Raid) => "Raid",
             Naval(VoyagePurpose::Supply) => "Supply voyage",
+            Naval(VoyagePurpose::Siege) => "Naval siege",
             Caravan => "Land caravan",
             BuildFootbridge(BridgeAxis::EastWest) => "Bridge E-W",
             BuildFootbridge(BridgeAxis::NorthSouth) => "Bridge N-S",
@@ -2693,6 +2695,7 @@ impl Hud {
                         VoyagePurpose::Migration => world.launch_voyage(origin, destination)?,
                         VoyagePurpose::Raid => world.launch_raid(origin, destination)?,
                         VoyagePurpose::Supply => world.launch_supply(origin, destination)?,
+                        VoyagePurpose::Siege => world.launch_siege(origin, destination)?,
                     }
                     self.finish_naval();
                     ActionResult::NavalLaunched(purpose)
@@ -3134,8 +3137,10 @@ mod tests {
     #[test]
     fn compact_dock_releases_map_and_retains_selected_tool_on_both_fold_surfaces() {
         for pane in [[320, 440], [1080, 2320], [2152, 2076]] {
-            let mut hud = Hud::default();
-            hud.selected = Action::Siltweave;
+            let mut hud = Hud {
+                selected: Action::Siltweave,
+                ..Default::default()
+            };
             let full = hud.layout(pane).unwrap();
             hud.set_dock_expanded(false);
             assert_eq!(hud.selected(), Action::Siltweave);

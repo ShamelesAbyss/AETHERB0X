@@ -798,21 +798,66 @@ fn phased_overlays(state: &World, progress: f32) -> Vec<crate::studio_view::Stud
         });
         if let Some(chain) = &boss.chain {
             for (i, (&x, &y)) in chain.seg_x.iter().zip(&chain.seg_y).enumerate().skip(1) {
+                let broken = boss
+                    .parts
+                    .iter()
+                    .any(|p| p.segment_index == Some(i) && p.broken);
+                let scale = (0.76 - i as f32 * 0.055).max(0.42);
+                let tint = if broken {
+                    [0.36, 0.31, 0.29, 0.90]
+                } else if i % 2 == 0 {
+                    [0.78, 0.64, 0.46, 1.0]
+                } else {
+                    [0.58, 0.51, 0.44, 1.0]
+                };
                 overlays.push(StudioOverlay {
                     frame: F::Stone,
                     motion: None,
                     moving: false,
                     phase: 0,
                     feet: [x, y + 0.35],
-                    size_tiles: 0.68,
+                    size_tiles: scale,
                     facing_left: false,
-                    tint: [0.69, 0.61, 0.51, 1.0],
+                    tint,
                     stable_id: (8u64 << 60) | (u64::from(boss.id) << 8) | i as u64,
+                });
+            }
+        }
+        // Display-only markers for articulated wings / exposed core / broken armor.
+        for p in &boss.parts {
+            if p.kind == eidolith::boss_engine::BossPartKind::ShieldWing && !p.broken {
+                overlays.push(StudioOverlay {
+                    frame: F::CalamityGlint,
+                    motion: None,
+                    moving: false,
+                    phase: 0,
+                    feet: [p.world_x, p.world_y + 0.25],
+                    size_tiles: 0.55,
+                    facing_left: p.offset_x < 0.0,
+                    tint: [1.0, 0.56, 0.28, 0.92],
+                    stable_id: (9u64 << 60) | (u64::from(boss.id) << 8) | u64::from(p.id),
                 });
             }
         }
     }
     for shot in state.calamities().projectiles() {
+        let speed = (shot.vx * shot.vx + shot.vy * shot.vy).sqrt();
+        if speed > 0.2 {
+            // Short display-only swept tracer derived from live velocity.
+            let tx = shot.x - (shot.vx / speed) * 0.42;
+            let ty = shot.y - (shot.vy / speed) * 0.42;
+            overlays.push(StudioOverlay {
+                frame: F::CalamityGlint,
+                motion: None,
+                moving: false,
+                phase: 0,
+                feet: [tx, ty],
+                size_tiles: (shot.radius * 1.9).clamp(0.24, 0.52),
+                facing_left: shot.vx < 0.0,
+                tint: [1.0, 0.72, 0.34, 0.58],
+                stable_id: (11u64 << 60) | u64::from(shot.handle.index),
+            });
+        }
         overlays.push(StudioOverlay {
             frame: F::CalamityGlint,
             motion: None,
@@ -1553,6 +1598,10 @@ impl WorldUi {
                                 destination,
                             },
                             VoyagePurpose::Supply => Command::Supply {
+                                origin,
+                                destination,
+                            },
+                            VoyagePurpose::Siege => Command::NavalSiege {
                                 origin,
                                 destination,
                             },

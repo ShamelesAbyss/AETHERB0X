@@ -1,4 +1,4 @@
-//! ABJ1/ABJ2/ABJ3/ABJ4/ABJ5/ABJ6/ABJ7 bounded replay saves. Serialization contains world-space accepted
+//! ABJ1/ABJ2/ABJ3/ABJ4/ABJ5/ABJ6/ABJ7/ABJ8 bounded replay saves. Serialization contains world-space accepted
 //! commands, not view state, engine pointers, queued audio or widget actions.
 use crate::{
     bestiary::{BestiaryError, Kind},
@@ -205,6 +205,10 @@ pub enum Command {
         value_permille: u16,
     },
     Raid {
+        origin: u32,
+        destination: u32,
+    },
+    NavalSiege {
         origin: u32,
         destination: u32,
     },
@@ -446,7 +450,7 @@ impl Journal {
         out
     }
 
-    /// Reads a complete bounded ABJ1/ABJ2/ABJ3/ABJ4/ABJ5/ABJ6/ABJ7 history through the existing
+    /// Reads a complete bounded ABJ1–ABJ8 history through the existing
     /// canonical decoder. Does not start a World, execute a tick, authorize
     /// snapshot activation, or substitute for behavioral replay validation.
     pub(crate) fn describe(bytes: &[u8]) -> Result<JournalDescriptor, JournalError> {
@@ -490,7 +494,7 @@ impl Journal {
 
     fn decode(bytes: &[u8]) -> Result<Self, JournalError> {
         if !(HEADER + CHECKSUM..=MAX_BYTES).contains(&bytes.len())
-            || !matches!(&bytes[..4], b"ABJ1" | b"ABJ2" | b"ABJ3" | b"ABJ4" | b"ABJ5" | b"ABJ6" | b"ABJ7")
+            || !matches!(&bytes[..4], b"ABJ1" | b"ABJ2" | b"ABJ3" | b"ABJ4" | b"ABJ5" | b"ABJ6" | b"ABJ7" | b"ABJ8")
             || bytes[15] != 0
         {
             return Err(JournalError::Envelope);
@@ -579,7 +583,12 @@ impl Journal {
 // The highest feature marker must be present. In particular, deleting the
 // order later in a realm cannot downgrade its accepted command history.
 fn journal_magic(entries: &[Entry], imports: usize) -> &'static [u8; 4] {
-    if entries.iter().any(|e| matches!(e.command, Command::Siltweave(_))) {
+    if entries
+        .iter()
+        .any(|e| matches!(e.command, Command::NavalSiege { .. }))
+    {
+        b"ABJ8"
+    } else if entries.iter().any(|e| matches!(e.command, Command::Siltweave(_))) {
         b"ABJ7"
     } else if entries.iter().any(|e| matches!(e.command, Command::SetCivicExpansion(_))) {
         b"ABJ6"
@@ -868,6 +877,10 @@ fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
             origin,
             destination,
         }
+        | Command::NavalSiege {
+            origin,
+            destination,
+        }
         | Command::Voyage {
             origin,
             destination,
@@ -1073,6 +1086,13 @@ fn apply(w: &mut World, e: Entry) -> Result<Receipt, JournalError> {
             destination,
         } => {
             w.launch_raid(origin, destination)?;
+            Receipt::Voyage
+        }
+        Command::NavalSiege {
+            origin,
+            destination,
+        } => {
+            w.launch_siege(origin, destination)?;
             Receipt::Voyage
         }
         Command::Voyage {
@@ -1484,6 +1504,14 @@ fn encode_entry(e: Entry) -> [u8; RECORD] {
             out[20..24].copy_from_slice(&destination.to_le_bytes());
             (24, 0, 0)
         }
+        Command::NavalSiege {
+            origin,
+            destination,
+        } => {
+            out[16..20].copy_from_slice(&origin.to_le_bytes());
+            out[20..24].copy_from_slice(&destination.to_le_bytes());
+            (51, 0, 0)
+        }
         Command::Voyage {
             origin,
             destination,
@@ -1647,6 +1675,10 @@ fn decode_entry(bytes: &[u8]) -> Result<Entry, JournalError> {
             destination: u32_at(bytes, 20),
         },
         24 => Command::Raid {
+            origin: u32_at(bytes, 16),
+            destination: u32_at(bytes, 20),
+        },
+        51 => Command::NavalSiege {
             origin: u32_at(bytes, 16),
             destination: u32_at(bytes, 20),
         },

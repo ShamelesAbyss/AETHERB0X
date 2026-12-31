@@ -281,14 +281,19 @@ impl TimelineEvent {
             Self::Maritime(e) => match (e.purpose, e.kind) {
                 (VoyagePurpose::Migration, MaritimeKind::Launched) => "voyage_launched",
                 (VoyagePurpose::Raid, MaritimeKind::Launched) => "raid_launched",
+                (VoyagePurpose::Siege, MaritimeKind::Launched) => "siege_launched",
                 (VoyagePurpose::Migration, MaritimeKind::Blocked) => "voyage_blocked",
                 (VoyagePurpose::Raid, MaritimeKind::Blocked) => "raid_blocked",
+                (VoyagePurpose::Siege, MaritimeKind::Blocked) => "siege_blocked",
                 (VoyagePurpose::Migration, MaritimeKind::TurningBack) => "voyage_turning_back",
                 (VoyagePurpose::Raid, MaritimeKind::TurningBack) => "raid_turning_back",
+                (VoyagePurpose::Siege, MaritimeKind::TurningBack) => "siege_turning_back",
                 (VoyagePurpose::Migration, MaritimeKind::Arrived) => "voyage_arrived",
                 (VoyagePurpose::Raid, MaritimeKind::Arrived) => "raid_arrived",
+                (VoyagePurpose::Siege, MaritimeKind::Arrived) => "siege_arrived",
                 (VoyagePurpose::Migration, MaritimeKind::Returned) => "voyage_returned",
                 (VoyagePurpose::Raid, MaritimeKind::Returned) => "raid_returned",
+                (VoyagePurpose::Siege, MaritimeKind::Returned) => "siege_returned",
                 (VoyagePurpose::Supply, MaritimeKind::Launched) => "supply_launched",
                 (VoyagePurpose::Supply, MaritimeKind::Blocked) => "supply_blocked",
                 (VoyagePurpose::Supply, MaritimeKind::TurningBack) => "supply_turning_back",
@@ -296,6 +301,8 @@ impl TimelineEvent {
                 (VoyagePurpose::Supply, MaritimeKind::Returned) => "supply_returned",
                 (_, MaritimeKind::Delivered) => "supply_delivered",
                 (_, MaritimeKind::Reclaimed) => "supply_reclaimed",
+                (_, MaritimeKind::FortBreached) => "siege_fort_breached",
+                (_, MaritimeKind::Lost) => "voyage_lost",
             },
             Self::Calamity(e) => match e.kind {
                 ReceiptKind::Summoned => "calamity_summoned",
@@ -306,6 +313,7 @@ impl TimelineEvent {
                 ReceiptKind::PartBroken { .. } => "calamity_part_broken",
                 ReceiptKind::Ward { .. } => "calamity_ward",
                 ReceiptKind::TerrainContact { .. } => "projectile_terrain_contact",
+                ReceiptKind::DefenderHit { .. } => "calamity_defender_hit",
                 ReceiptKind::Defeated => "calamity_defeated",
             },
             Self::Extinction(..) => "local_extinction",
@@ -443,6 +451,15 @@ impl TimelineEvent {
                             projectile as u8
                         );
                     }
+                    ReceiptKind::DefenderHit {
+                        worker_id,
+                        damage_tenths,
+                    } => {
+                        let _ = write!(
+                            out,
+                            ",\"worker\":{worker_id},\"damage_tenths\":{damage_tenths}"
+                        );
+                    }
                     ReceiptKind::Summoned | ReceiptKind::Defeated => {}
                 }
             }
@@ -499,11 +516,29 @@ impl TimelineEvent {
                 }
             }
             Self::Civic(e) => {
-                let _ = write!(
-                    out,
-                    " | town {} | other {} | value {}",
-                    e.town, e.other, e.value
-                );
+                if e.kind == EventKind::War {
+                    if let Some(cause) = crate::civilizations::DisputeCause::from_code(e.value) {
+                        let _ = write!(
+                            out,
+                            " | town {} | other {} | cause {}",
+                            e.town,
+                            e.other,
+                            cause.label()
+                        );
+                    } else {
+                        let _ = write!(
+                            out,
+                            " | town {} | other {} | value {}",
+                            e.town, e.other, e.value
+                        );
+                    }
+                } else {
+                    let _ = write!(
+                        out,
+                        " | town {} | other {} | value {}",
+                        e.town, e.other, e.value
+                    );
+                }
             }
             Self::Tornado(e) => {
                 let _ = write!(

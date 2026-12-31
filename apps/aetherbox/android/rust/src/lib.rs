@@ -211,12 +211,13 @@ pub extern "C" fn ab_android_create_sized(
 ) -> *mut Host {
     boundary(ptr::null_mut(), || {
         // App-private picker shortcuts, never Preset or portable ABJ codes.
-        if (6..=7).contains(&preset) {
-            use aetherbox::{harbor_pact,wildsong};
+        if (6..=8).contains(&preset) {
+            use aetherbox::{harbor_pact,three_hearths,wildsong};
             if ecology { return ptr::null_mut(); }
             let candidate=match preset {
                 6 if seed==harbor_pact::SEED && side==u32::from(harbor_pact::SIDE) => harbor_pact::prepare().ok(),
                 7 if seed==wildsong::SEED && side==u32::from(wildsong::SIDE) => wildsong::prepare().ok(),
+                8 if seed==three_hearths::SEED && side==u32::from(three_hearths::SIDE) => three_hearths::prepare().ok(),
                 _=>None,
             };
             let Some((journal,mut world))=candidate else {return ptr::null_mut();};
@@ -578,8 +579,14 @@ fn append_worker(
 ) {
     let brain = civ.neural_snapshot(worker.id);
     let intent = brain.as_ref().and_then(|b| b.proposed_action).and_then(proposed_job);
+    let culture = civ
+        .towns()
+        .iter()
+        .find(|t| t.id == worker.town)
+        .map_or(aetherbox::civilizations::Culture::Dawnfolk, |t| t.culture);
+    let name = aetherbox::civilizations::worker_name(worker.id, culture);
     let _ = write!(out,
-        "\nWorker #{} · Town #{}\nHealth: {}  ·  Actual job: {:?}\n",
+        "\nWorker #{} · {name} · Town #{}\nHealth: {}  ·  Actual job: {:?}\n",
         worker.id, worker.town, worker.hp, worker.job);
     if let Some(intent) = intent {
         let _ = writeln!(out, "CORTEX proposed intent: {intent:?}");
@@ -717,9 +724,44 @@ fn inspection_subject(world:&World, anchor_x:u16, anchor_y:u16, watched:Option<I
     if let Some(town) = civ.towns().iter().filter(|t| t.residents > 0)
         .find(|t| Some(t.id) == owned || (t.x == x && t.y == y))
     {
-        let tier = world.industry().tier(town.id).title(town.culture);
-        let _=write!(out,"\nTown {:?} #{}\nResidents: {}  ·  Houses: {}\nReserves: food {}, wood {}, stone {}\nWorkshop: {}  ·  Hunger: {} ticks\n",
+        let workshop_tier = world.industry().tier(town.id);
+        let tier = workshop_tier.title(town.culture);
+        let stage = civ
+            .town_stage(town.id, workshop_tier)
+            .map_or("Camp", |s| s.label());
+        let (hw, hs) = town.culture.house_recipe_for(town.houses);
+        let fort_label = if civ.is_fortified(town.id) {
+            format!("Fortified (HP {}/{})", civ.fort_hp(town.id), aetherbox::civilizations::FORT_MAX_HP)
+        } else {
+            "Unfortified".into()
+        };
+        let _=write!(out,"\nTown {:?} #{} · {stage}\nResidents: {}  ·  Houses: {} (next: {hw}w/{hs}s)\nReserves: food {}, wood {}, stone {}\nWorkshop: {}  ·  Hunger: {} ticks\nDefense: {fort_label}\n",
             town.culture,town.id,town.residents,town.houses,town.food,town.wood,town.stone,tier,town.hungry_ticks);
+        if let Some(leader) = civ.leader(town.id) {
+            let lname = aetherbox::civilizations::worker_name(leader.worker_id, town.culture);
+            let tenure = world.tick().saturating_sub(leader.since_tick);
+            let _=writeln!(out,"Leader: {lname} (#{}) · {tenure} ticks", leader.worker_id);
+        }
+        if let Some(site) = civ.construction(town.id) {
+            let _=writeln!(out,"Building house #{}: {} ({}/{}) · paid {}w/{}s",
+                site.target_houses, site.stage().label(), site.progress, site.required, site.wood_paid, site.stone_paid);
+        }
+        let recent_decisions: Vec<_> = civ.leader_decisions(town.id).rev().take(3).collect();
+        if !recent_decisions.is_empty() {
+            let _=writeln!(out,"Decisions:");
+            for d in recent_decisions {
+                let _=writeln!(out,"  tick {} · {} (actor #{})", d.tick, d.kind.label(), d.actor_id);
+            }
+        }
+        for other in civ.towns().iter().filter(|t| t.id != town.id && t.residents > 0) {
+            if let Some(rel) = civ.relation(town.id, other.id) {
+                let cause = civ.dispute_cause(town.id, other.id)
+                    .map_or(String::new(), |c| format!(" ({})", c.label()));
+                let accord = civ.accord(town.id, other.id)
+                    .map(|a| format!("{a:?}")).unwrap_or_default();
+                let _=writeln!(out,"Relation #{}: {rel:?}{cause} · {accord}", other.id);
+            }
+        }
         let gear = world.industry().equipment(town.id);
         if gear != aetherbox::industry::Equipment::default() {
             let _=writeln!(out,"Gathering multiplier: food {}%, wood {}%, stone {}% · Carry +{}",
@@ -744,7 +786,7 @@ fn inspection_subject(world:&World, anchor_x:u16, anchor_y:u16, watched:Option<I
         {
             use aetherbox::civilizations::{VoyageError, VoyagePurpose::*};
             let _=writeln!(out,"Voyage check to nearest town #{}", target.id);
-            for (name, purpose) in [("Migration", Migration), ("Raid", Raid), ("Supply", Supply)] {
+            for (name, purpose) in [("Migration", Migration), ("Raid", Raid), ("Supply", Supply), ("Siege", Siege)] {
                 let p = world.voyage_preview(town.id,target.id,purpose);
                 if p.blocker == Some(VoyageError::Supplies) {
                     let _=writeln!(out,"{name}: need {} more wood and {} more food in reserve",
@@ -2668,6 +2710,39 @@ mod tests {
             ab_android_destroy(reopened);
             ab_android_destroy(candidate);
             ab_android_destroy(incumbent);
+        }
+    }
+
+    #[test]
+    fn three_hearths_selector_and_enriched_town_inspector_match_replay() {
+        let host = ab_android_create_sized(7433, 8, false, 64);
+        assert!(!host.is_null());
+        unsafe {
+            assert!(ab_android_create_sized(1, 8, false, 64).is_null());
+            assert!(ab_android_create_sized(7433, 8, true, 64).is_null());
+            assert!(ab_android_create_sized(7433, 8, false, 32).is_null());
+            let inner = own(host).unwrap();
+            assert_eq!(inner.world.seed(), 7433);
+            assert_eq!(inner.world.side(), 64);
+            assert_eq!(inner.world.civilizations().towns().len(), 3);
+            assert_eq!(inner.world.calamities().encounters().len(), 1);
+            let report = inspection(&inner.world, 20, 32).unwrap();
+            assert!(report.contains("Town Verdant #1"));
+            assert!(report.contains("Camp"));
+            assert!(report.contains("Leader:"));
+            assert!(report.contains("Defense:"));
+            assert!(report.contains("Siege:"));
+            let n = ab_android_save(host, ptr::null_mut(), 0);
+            let mut saved = vec![0; n];
+            assert_eq!(ab_android_save(host, saved.as_mut_ptr(), n), n);
+            let reopened = ab_android_reopen(saved.as_ptr(), n);
+            assert!(!reopened.is_null());
+            assert_eq!(
+                own(reopened).unwrap().world.canonical_bytes().unwrap(),
+                own(host).unwrap().world.canonical_bytes().unwrap()
+            );
+            ab_android_destroy(reopened);
+            ab_android_destroy(host);
         }
     }
 

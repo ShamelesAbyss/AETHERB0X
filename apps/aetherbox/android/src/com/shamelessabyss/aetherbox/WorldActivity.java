@@ -1227,10 +1227,25 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private void showStarterWorlds() {
         if(storagePending||destroyed||!foreground||studioOpen)return;
         new AlertDialog.Builder(this).setTitle("Starter worlds")
-                .setItems(new String[]{"Harbor Pact","Wildsong"},(d,which)->{
+                .setItems(new String[]{"Harbor Pact","Wildsong","Three Hearths"},(d,which)->{
                     if(which==0)showHarborPact();
                     else if(which==1)showWildsong();
+                    else if(which==2)showThreeHearths();
                 }).setNegativeButton("Cancel",null).show();
+    }
+
+    private void showThreeHearths() {
+        if(storagePending||destroyed||!foreground||studioOpen)return;
+        new AlertDialog.Builder(this).setTitle("Three Hearths")
+                .setMessage("Open a paused 64 × 64 three-settlement scenario (seed 7433): Verdant timber harbor, Stonekin highland quarry, and Emberborn coastal bastion across a navigable strait with an active Flintskitter calamity. Tap towns to inspect stages, leaders, decisions, and siege readiness. Saved checkpoints stay untouched.")
+                .setPositiveButton("Start paused",(d,which)->queueStorage(()->{
+                    final int admitted=newWorld(nativeHost,7433L,8,false,64);
+                    if(admitted<0)throw new IOException("Three Hearths rejected");
+                    activeSlot=null;
+                    ++worldRevision;
+                    announce("Three Hearths · paused · Seed 7433 · inspect towns or press Play");
+                },"Three Hearths failed · previous world kept"))
+                .setNegativeButton("Cancel",null).show();
     }
 
     private void showWildsong() {

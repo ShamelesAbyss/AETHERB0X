@@ -816,6 +816,7 @@ fn command(
                 "migration" => VoyagePurpose::Migration,
                 "raid" => VoyagePurpose::Raid,
                 "supply" => VoyagePurpose::Supply,
+                "siege" => VoyagePurpose::Siege,
                 _ => return Err("unknown voyage purpose".into()),
             };
             let preview = state.voyage_preview(origin.parse()?, destination.parse()?, purpose);

@@ -108,7 +108,27 @@ pub enum ReceiptKind {
         x: i32,
         y: i32,
     },
+    DefenderHit {
+        worker_id: u32,
+        damage_tenths: u16,
+    },
     Defeated,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DefenderHit {
+    pub boss_id: u32,
+    pub worker_id: u32,
+    pub damage: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DefenderTarget {
+    pub worker_id: u32,
+    pub town: u32,
+    pub x: f32,
+    pub y: f32,
+    pub radius: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -619,8 +639,20 @@ impl Calamities {
     }
 
     pub fn step(&mut self, tick: u64, terrain: impl Fn(u16, u16) -> Option<EntropyCell>) {
+        let _ = self.step_with_defenders(tick, terrain, &[]);
+    }
+
+    /// Step all active calamities and swept projectiles against real terrain
+    /// and live settlement defenders. Returns actual projectile-to-defender hits
+    /// resolved by EIDOLITH's swept CCD projectile solver.
+    pub fn step_with_defenders(
+        &mut self,
+        tick: u64,
+        terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
+        defenders: &[DefenderTarget],
+    ) -> Vec<DefenderHit> {
         if tick <= self.tick {
-            return;
+            return Vec::new();
         }
         self.tick = tick;
         let mut events = Vec::new();
@@ -663,38 +695,127 @@ impl Calamities {
         for (event, x, y) in events {
             self.register_boss_event(event, x, y);
         }
+        let targets: Vec<eidolith::projectiles::ProjectileTarget2D> = defenders
+            .iter()
+            .map(|d| eidolith::projectiles::ProjectileTarget2D {
+                id: d.worker_id,
+                faction: 2,
+                x: d.x,
+                y: d.y,
+                half_w: d.radius,
+                half_h: d.radius,
+                shield_active: false,
+                parry_active: false,
+                shield_dir_x: 0.0,
+                shield_dir_y: 0.0,
+                shield_half_arc_cos: 0.0,
+                melee_deflect_active: false,
+                alive: true,
+            })
+            .collect();
         self.shot_pool.step(
             FIXED_DT,
             &RealmTerrain {
                 side: self.side,
                 source: &terrain,
             },
-            &[],
+            &targets,
         );
         let ceiling = i32::from(self.side);
-        let contacts: Vec<_> = self
-            .shot_pool
-            .events
-            .iter()
-            .filter_map(|event| match *event {
+        let mut hits = Vec::new();
+        let mut contact_receipts = Vec::new();
+        for event in &self.shot_pool.events {
+            match *event {
                 ProjectileEvent::HitTerrain {
                     kind,
                     tile_x,
                     tile_y,
                     ..
                 } if (0..ceiling).contains(&tile_x) && (0..ceiling).contains(&tile_y) => {
-                    Some(ReceiptKind::TerrainContact {
-                        projectile: kind,
-                        x: tile_x,
-                        y: tile_y,
-                    })
+                    contact_receipts.push((
+                        0,
+                        ReceiptKind::TerrainContact {
+                            projectile: kind,
+                            x: tile_x,
+                            y: tile_y,
+                        },
+                    ));
                 }
-                _ => None,
-            })
-            .collect();
-        for hit in contacts {
-            self.remember(0, hit);
+                ProjectileEvent::HitTarget {
+                    owner_id,
+                    target_id,
+                    damage,
+                    ..
+                } => {
+                    let dealt = damage.max(1.0).round().min(100.0) as u16;
+                    hits.push(DefenderHit {
+                        boss_id: owner_id,
+                        worker_id: target_id,
+                        damage: dealt,
+                    });
+                    contact_receipts.push((
+                        owner_id,
+                        ReceiptKind::DefenderHit {
+                            worker_id: target_id,
+                            damage_tenths: dealt.saturating_mul(10),
+                        },
+                    ));
+                }
+                _ => {}
+            }
         }
+        for (boss, hit) in contact_receipts {
+            self.remember(boss, hit);
+        }
+        hits
+    }
+
+    /// Resolve a native defender counter-volley against the closest live
+    /// calamity part within range. Uses EIDOLITH's BossActor2D::damage_part.
+    pub fn defender_strike(
+        &mut self,
+        worker_x: u16,
+        worker_y: u16,
+        attack: u16,
+        range: u32,
+    ) -> Option<(u32, f32)> {
+        let (wx, wy) = (f32::from(worker_x) + 0.5, f32::from(worker_y) + 0.5);
+        let range_sq = (range as f32).powi(2);
+        let encounter = self.encounters.iter_mut().find(|e| {
+            e.boss.action_state != BossActionState::Defeated
+                && e.last_ward != Some(self.tick)
+                && (e.boss.x - wx).powi(2) + (e.boss.y - wy).powi(2) <= range_sq
+        })?;
+        let part_id = encounter
+            .boss
+            .parts
+            .iter()
+            .filter(|p| !p.broken)
+            .min_by(|a, b| {
+                let da = (a.world_x - wx).powi(2) + (a.world_y - wy).powi(2);
+                let db = (b.world_x - wx).powi(2) + (b.world_y - wy).powi(2);
+                da.total_cmp(&db).then(a.id.cmp(&b.id))
+            })?
+            .id;
+        let boss_id = encounter.boss.id;
+        encounter.last_ward = Some(self.tick);
+        let dealt = encounter.boss.damage_part(part_id, f32::from(attack));
+        if encounter.boss.action_state == BossActionState::Defeated {
+            encounter.drive = None;
+            encounter.drive_result = None;
+        }
+        let events = std::mem::take(&mut encounter.boss.events);
+        self.remember(
+            boss_id,
+            ReceiptKind::Ward {
+                part: part_id,
+                damage_tenths: (dealt * 10.0).round() as u16,
+            },
+        );
+        for event in events {
+            self.register_boss_event(event, wx, wy);
+        }
+        Some((boss_id, dealt))
     }
 
     fn register_boss_event(&mut self, event: BossEvent, target_x: f32, target_y: f32) {
@@ -872,6 +993,14 @@ impl Calamities {
                     mix(projectile as u64);
                     mix(x as u64);
                     mix(y as u64);
+                }
+                ReceiptKind::DefenderHit {
+                    worker_id,
+                    damage_tenths,
+                } => {
+                    mix(9);
+                    mix(worker_id.into());
+                    mix(damage_tenths.into());
                 }
                 ReceiptKind::Defeated => mix(8),
             }

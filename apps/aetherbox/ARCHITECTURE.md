@@ -15,6 +15,19 @@ Base: EIDOLITH v0.8.0 ETHELIA, e35589df9d6f43b42ec987c7b088bde65bf0afd4. The rel
 | Minds/war/physics | `eidolith::{cortex,mnemosyne,hyperion,synapse,combat,projectiles,boss_engine,kinetics_v2}` | Existing kernels, not a turnkey politics/kingdom/naval simulation or a top-down disaster system. The sandbox will compose game rules, not claim integration from imports alone. |
 | Audio and diagnostics | `eidolith_prometheus::{sonora,argus,daedalus}`, `eidolith_ethelia::{bio_sonora,png_fast}`, `eidolith::{resonance_acoustics,oracle}` | Bakes and provenance-typed telemetry; cue only real replay events. Separate audio/graphics nondeterminism from authoritative state. Not implemented in the first checkpoint. |
 
+## Milestone 3 EIDOLITH Hook Audit (Pinned `e35589df`)
+
+Proven engine hooks reused directly in `apps/aetherbox/`:
+- `eidolith::cortex` + `mnemosyne` + `synapse` + `hyperion`: per-worker frozen neural inference, episodic fire/flood caution memory, deterministic chunk tie-breaking, and flight-record telemetry.
+- `eidolith::combat::{Combatant, CombatEventBuffer, apply_strike_to_combatant}`: melee contact strikes, naval siege harbor combat exchanges (attacker vs. fort defender & counter-strike), and swept-projectile defender damage.
+- `eidolith::boss_engine::{BossActor2D, BossPart, BossPartKind, BossRigKind, SegmentedChainRig}`: articulated `Flintskitter` 7-segment chain rig and `Cindercoil` swinging shield wings, destructible parts, phase transitions, and attack telegraph/opening timing.
+- `eidolith::projectiles::{ProjectileWorld2D, ProjectileTarget2D, spawn_formation}`: swept CCD projectiles against both solid `RealmTerrain` columns and live defending workers (`step_with_defenders`).
+
+Missing engine hooks documented honestly (handled in opt-in app rules without modifying `engine/`):
+- `BossActor2D` provides no direct top-down velocity override or faction-aware target selection; steering uses `drive_spline` anchor modulation and `AETHERB0X` passes explicit defender coordinates.
+- `boss_engine` / `combat` include no built-in naval siege, fortification HP, diplomacy, construction-stage, or trade-route simulation; those rules live in `apps/aetherbox/src/civilizations.rs`.
+- `ProjectileWorld2D` does not mutate terrain directly; it emits `TerrainReactionRequest` records that `World::advance()` applies to `ENTROPY`.
+
 Other workspace components: `eidolith-horizon` is transactional region storage, `eidolith-ffi` owns C11/C++17/JNI contracts, `eidolith-cosmogenesis-3d` is prototype-only and excluded from stock Android 2D. The existing C++ client and probes are not sandbox dependencies. Keep native and shipping engine targets unchanged, including `HAS_3D_SYMBOLS=0`, `HAS_PROMETHEUS_SYMBOLS=0`, `HAS_ETHELIA_SYMBOLS=0` on the existing Android archive.
 
 Milestone 1 qualification: locked offline builds and Clippy; seeded bounded canonical inputs; paired independent 1,000-tick replays compared by complete bytes and external SHA-256 (not merely an engine aggregate hash); meaningful mutation, bounds and camera tests; existing engine regression gates. CPU rendering/packet checks are not Vulkan presentation. Mark unavailable GPU/Android evidence rather than claiming a pass.

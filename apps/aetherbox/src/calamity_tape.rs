@@ -175,30 +175,57 @@ impl CalamityTape {
         Ok(hit)
     }
     pub fn step(&mut self, tick: u64, terrain: impl Fn(u16, u16) -> Option<EntropyCell>) {
+        let _ = self.step_with_defenders(tick, terrain, &[]);
+    }
+
+    pub fn step_with_defenders(
+        &mut self,
+        tick: u64,
+        terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
+        defenders: &[crate::calamities::DefenderTarget],
+    ) -> Vec<crate::calamities::DefenderHit> {
         if tick <= self.tick {
-            return;
+            return Vec::new();
         }
         self.tick = tick;
         if self.valid && self.frames == 0 {
-            // No successful summon yet: no actors, allocated projectiles,
-            // released slots or receipts. One jump to latest tick is exact.
-            self.scene.step(tick, terrain);
-            self.baseline = tick;
-            return;
+            let hits = self.scene.step_with_defenders(tick, terrain, defenders);
+            if !hits.is_empty() {
+                self.invalidate();
+            } else {
+                self.baseline = tick;
+            }
+            return hits;
         }
         if !self.valid {
-            self.scene.step(tick, terrain);
-            return;
+            return self.scene.step_with_defenders(tick, terrain, defenders);
         }
         let cap = Capture::default();
-        self.scene.step(tick, |x, y| cap.observe(x, y, &terrain));
+        let hits = self
+            .scene
+            .step_with_defenders(tick, |x, y| cap.observe(x, y, &terrain), defenders);
         let mut f = vec![4];
         num(&mut f, tick.to_le_bytes());
-        if cap.finish(&mut f) {
+        if hits.is_empty() && cap.finish(&mut f) {
             self.push(f);
         } else {
             self.invalidate();
         }
+        hits
+    }
+
+    pub fn defender_strike(
+        &mut self,
+        worker_x: u16,
+        worker_y: u16,
+        attack: u16,
+        range: u32,
+    ) -> Option<(u32, f32)> {
+        let out = self.scene.defender_strike(worker_x, worker_y, attack, range);
+        if out.is_some() {
+            self.invalidate();
+        }
+        out
     }
     pub fn encode(&self) -> Result<Vec<u8>, TapeError> {
         if !self.valid {

@@ -82,6 +82,7 @@ pub mod studio;
 pub mod studio_species_page;
 pub mod studio_view;
 pub mod terrain;
+pub mod three_hearths;
 pub mod siltweave;
 pub mod tide_call;
 pub mod tornado_art;
@@ -1898,6 +1899,15 @@ impl World {
             .map_err(WorldError::VoyageRejected)
     }
 
+    pub fn launch_siege(&mut self, origin: u32, destination: u32) -> Result<(), WorldError> {
+        let surface = &self.surface;
+        self.civilizations
+            .launch_siege(origin, destination, |x, y| {
+                surface.get_cell(i32::from(x), i32::from(y))
+            })
+            .map_err(WorldError::VoyageRejected)
+    }
+
     pub fn edit_trait(&mut self, id: u64, slot: u8, value_permille: u16) -> Result<(), WorldError> {
         self.bestiary
             .edit_trait(id, slot, value_permille)
@@ -2270,14 +2280,86 @@ impl World {
                         civ.try_debit_industry(id, stores)
                     })
                 {
+                    let leader = civ.leader(town.id).map_or(0, |l| l.worker_id);
+                    civ.record_decision(
+                        town.id,
+                        0,
+                        civilizations::CivicDecisionKind::CompletedWorkshop,
+                        leader,
+                        u32::from(receipt.tier as u8),
+                    );
                     self.craft_receipts.push(receipt);
                     self.note_sound(town.x, soundscape::EventKind::Terrain);
                 }
             }
         }
+        let defenders: Vec<calamities::DefenderTarget> = self
+            .civilizations
+            .workers()
+            .iter()
+            .filter(|w| {
+                w.hp > 0
+                    && !self.civilizations.worker_away(w.id)
+                    && (w.job == civilizations::Job::Patrol || self.civilizations.is_fortified(w.town))
+            })
+            .map(|w| calamities::DefenderTarget {
+                worker_id: w.id,
+                town: w.town,
+                x: f32::from(w.x) + 0.5,
+                y: f32::from(w.y) + 0.5,
+                radius: 0.42,
+            })
+            .collect();
         let surface = &self.surface;
-        self.calamities
-            .step(tick, |x, y| surface.get_cell(i32::from(x), i32::from(y)));
+        let defender_hits = self.calamities.step_with_defenders(
+            tick,
+            |x, y| surface.get_cell(i32::from(x), i32::from(y)),
+            &defenders,
+        );
+        for hit in defender_hits {
+            if self
+                .civilizations
+                .apply_calamity_hit(hit.worker_id, hit.damage, hit.boss_id)
+            {
+                self.note_sound(0, soundscape::EventKind::Conflict);
+            }
+        }
+        if tick % 4 == 0 && !self.calamities().encounters().is_empty() {
+            let counter_volley = self.civilizations.workers().iter().find_map(|w| {
+                if w.hp == 0 || self.civilizations.worker_away(w.id) {
+                    return None;
+                }
+                let fortified = self.civilizations.is_fortified(w.town);
+                if !fortified && w.job != civilizations::Job::Patrol {
+                    return None;
+                }
+                let attack = self
+                    .civilizations
+                    .towns()
+                    .iter()
+                    .find(|t| t.id == w.town)?
+                    .culture
+                    .traits()
+                    .attack;
+                let range = if fortified { 10 } else { 5 };
+                Some((w.x, w.y, attack, range))
+            });
+            if let Some((wx, wy, attack, range)) = counter_volley {
+                if let Some((boss_id, dealt)) =
+                    self.calamities.defender_strike(wx, wy, attack, range)
+                {
+                    if dealt > 0.0 {
+                        self.record_fx(
+                            [wx, wy],
+                            world_fx::FxKind::Shock,
+                            1,
+                            Some(u64::from(boss_id)),
+                        );
+                        self.note_sound(wx, soundscape::EventKind::Conflict);
+                    }
+                }
+            }
+        }
         // Ignition requests come from the engine's projectile outcome or expiry,
         // not from a guessed render position. Limit max per authoritative tick.
         let effects: Vec<_> = self

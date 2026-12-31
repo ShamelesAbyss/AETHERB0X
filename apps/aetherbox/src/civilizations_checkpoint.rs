@@ -184,7 +184,23 @@ impl Civilizations {
     pub(super) fn encode_civic_substrate(&self) -> Result<Vec<u8>> {
         // There is no staged typed migrant owner/witness. Even the detached
         // caravan substrate path must not hide a paid civic migration.
-        if self.has_migration_history() {
+        if self.has_migration_history()
+            || self.construction.iter().any(Option::is_some)
+            || self
+                .fortified
+                .iter()
+                .zip(&self.fort_hp)
+                .any(|(&fort, &hp)| hp != if fort { FORT_MAX_HP } else { 0 })
+            || self
+                .voyages
+                .iter()
+                .any(|v| v.purpose == VoyagePurpose::Siege)
+            || self
+                .maritime_events
+                .iter()
+                .any(|e| e.purpose == VoyagePurpose::Siege
+                    || matches!(e.kind, MaritimeKind::FortBreached | MaritimeKind::Lost))
+        {
             return Err(UnsupportedHistory);
         }
         let dense = self.checkpoint_dense();
@@ -378,6 +394,7 @@ impl Civilizations {
                 return Err(Invalid);
             }
             out.fortified[i] = r.boolean()?;
+            out.fort_hp[i] = if out.fortified[i] { FORT_MAX_HP } else { 0 };
             let worker_id = r.worker(MAX_WORKERS, true)?;
             let since_tick = r.tick(tick)?;
             if worker_id == 0 && since_tick != 0 {

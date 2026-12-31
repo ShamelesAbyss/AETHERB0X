@@ -93,7 +93,209 @@ impl Culture {
             },
         }
     }
+    /// Culture-specific paid wood and stone recipe for constructing the next house.
+    /// Camp -> Hamlet uses the baseline (12, 8) recipe so existing starter
+    /// fixtures keep exact resource timing; later upgrades specialize by culture.
+    pub const fn house_recipe(self) -> (u16, u16) {
+        self.house_recipe_for(2)
+    }
+
+    pub const fn house_recipe_for(self, current_houses: u8) -> (u16, u16) {
+        if current_houses <= 1 {
+            return (12, 8);
+        }
+        match self {
+            Self::Dawnfolk => (12, 8),
+            Self::Stonekin => (8, 14),
+            Self::Verdant => (16, 6),
+            Self::Emberborn => (10, 12),
+            Self::Mycelial => (12, 6),
+        }
+    }
 }
+
+/// Deterministic actor name derived strictly from authoritative worker ID and
+/// culture. Because no separate string buffer is stored, names survive
+/// save/reopen and replay identically across towns, voyages, and Chronicle.
+pub fn worker_name(id: u32, culture: Culture) -> String {
+    const FIRST: [[&str; 12]; 5] = [
+        [
+            "Alden", "Bram", "Cora", "Daren", "Elise", "Fenn", "Garrin", "Hana", "Ivar", "Jora",
+            "Kael", "Lina",
+        ],
+        [
+            "Boric", "Dagna", "Erik", "Fald", "Grun", "Hilda", "Krag", "Maren", "Orin", "Ragna",
+            "Thorn", "Ulf",
+        ],
+        [
+            "Aerin", "Brial", "Caelen", "Dria", "Elan", "Faen", "Lira", "Mylo", "Nera", "Oren",
+            "Syla", "Taren",
+        ],
+        [
+            "Ashk", "Brak", "Cind", "Durn", "Emra", "Fyrn", "Ghor", "Kraz", "Malk", "Pyra",
+            "Rusk", "Varn",
+        ],
+        [
+            "Capel", "Dusk", "Glowe", "Hyph", "Lumi", "Morel", "Nimb", "Pell", "Quin", "Spora",
+            "Umbr", "Vael",
+        ],
+    ];
+    const LAST: [[&str; 12]; 5] = [
+        [
+            "Sunward", "Millwright", "Alder", "Barrow", "Tiller", "Brighton", "Fairfield", "Oakhart",
+            "Read", "Vane", "Warden", "Hearth",
+        ],
+        [
+            "Deepcut", "Irondelve", "Slate", "Quarryman", "Flint", "Bolder", "Anvil", "Mason",
+            "Granite", "Cairn", "Pick", "Ridge",
+        ],
+        [
+            "Mossbough", "Greenleaf", "Briar", "Fern", "Willow", "Thicket", "Canopy", "Root",
+            "Reed", "Dew", "Bark", "Glade",
+        ],
+        [
+            "Cinder", "Basalt", "Forger", "Kiln", "Soot", "Ember", "Slag", "Pyre", "Obsidian",
+            "Crag", "Tongs", "Coal",
+        ],
+        [
+            "Veil", "Lantern", "Mycel", "Spore", "Hollow", "Mist", "Grove", "Gleam", "Shroud",
+            "Shelf", "Moss", "Dewdrop",
+        ],
+    ];
+    let c = culture as usize;
+    let first = FIRST[c][(id as usize) % 12];
+    let last = LAST[c][((id as usize) / 12 + c) % 12];
+    format!("{first} {last}")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SettlementStage {
+    Camp = 0,
+    Hamlet = 1,
+    Town = 2,
+    Stronghold = 3,
+}
+impl SettlementStage {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Camp => "Camp",
+            Self::Hamlet => "Hamlet",
+            Self::Town => "Town",
+            Self::Stronghold => "Stronghold",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum BuildStage {
+    Foundation = 0,
+    Framing = 1,
+    Finishing = 2,
+}
+impl BuildStage {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Foundation => "Foundation",
+            Self::Framing => "Framing",
+            Self::Finishing => "Finishing",
+        }
+    }
+}
+
+/// Active construction project paid for up front from real town reserves.
+/// Workers at/near the town center advance progress until completion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConstructionSite {
+    pub target_houses: u8,
+    pub progress: u8,
+    pub required: u8,
+    pub wood_paid: u16,
+    pub stone_paid: u16,
+}
+impl ConstructionSite {
+    pub const REQUIRED_WORK: u8 = 3;
+    pub const fn stage(self) -> BuildStage {
+        match self.progress {
+            0 => BuildStage::Foundation,
+            1 => BuildStage::Framing,
+            _ => BuildStage::Finishing,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum DisputeCause {
+    SupplyShortage = 1,
+    ContestedBorder = 2,
+    RaidRetaliation = 3,
+}
+impl DisputeCause {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::SupplyShortage => "supply shortage",
+            Self::ContestedBorder => "contested border",
+            Self::RaidRetaliation => "raid retaliation",
+        }
+    }
+    pub const fn from_code(code: u32) -> Option<Self> {
+        match code {
+            1 => Some(Self::SupplyShortage),
+            2 => Some(Self::ContestedBorder),
+            3 => Some(Self::RaidRetaliation),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum CivicDecisionKind {
+    CommissionedBuild = 1,
+    CompletedHouse = 2,
+    CompletedWorkshop = 3,
+    FortifiedHarbor = 4,
+    DispatchedCaravan = 5,
+    DispatchedVoyage = 6,
+    DispatchedSiege = 7,
+    DeclaredDispute = 8,
+    SignedAlliance = 9,
+    SignedTruce = 10,
+    FortBreached = 11,
+    RationedStores = 12,
+}
+impl CivicDecisionKind {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::CommissionedBuild => "commissioned build",
+            Self::CompletedHouse => "completed house",
+            Self::CompletedWorkshop => "completed workshop",
+            Self::FortifiedHarbor => "fortified harbor",
+            Self::DispatchedCaravan => "dispatched caravan",
+            Self::DispatchedVoyage => "dispatched voyage",
+            Self::DispatchedSiege => "dispatched siege",
+            Self::DeclaredDispute => "declared dispute",
+            Self::SignedAlliance => "signed alliance",
+            Self::SignedTruce => "signed truce",
+            Self::FortBreached => "fort breached",
+            Self::RationedStores => "rationed stores",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CivicDecision {
+    pub tick: u64,
+    pub town: u32,
+    pub other: u32,
+    pub kind: CivicDecisionKind,
+    pub actor_id: u32,
+    pub value: u32,
+}
+
+const MAX_DECISIONS: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -162,6 +364,7 @@ pub struct Event {
 
 pub const FORT_WOOD_COST: u16 = 12;
 pub const FORT_STONE_COST: u16 = 16;
+pub const FORT_MAX_HP: u16 = 100;
 const FORT_REACH: u32 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -267,6 +470,9 @@ type BridgePermissions<'a> = (
 pub const VOYAGE_WOOD: u16 = 6;
 pub const VOYAGE_FOOD: u16 = 4;
 pub const SUPPLY_FOOD: u16 = 12;
+pub const SIEGE_WOOD: u16 = 8;
+pub const SIEGE_STONE: u16 = 4;
+pub const SIEGE_FOOD: u16 = 4;
 const MAX_VOYAGES: usize = 3;
 const MAX_MARITIME_EVENTS: usize = 48;
 const MAX_SEA_STEPS: u8 = 32;
@@ -312,10 +518,35 @@ pub enum VoyagePurpose {
     Migration,
     Raid,
     Supply,
+    Siege,
 }
 impl VoyagePurpose {
+    fn wood_cost(self) -> u16 {
+        if self == Self::Siege {
+            SIEGE_WOOD
+        } else {
+            VOYAGE_WOOD
+        }
+    }
+
+    fn stone_cost(self) -> u16 {
+        if self == Self::Siege {
+            SIEGE_STONE
+        } else {
+            0
+        }
+    }
+
+    fn food_cost(self) -> u16 {
+        if self == Self::Siege {
+            SIEGE_FOOD
+        } else {
+            VOYAGE_FOOD + self.cargo_food()
+        }
+    }
+
     fn food_required(self, residents: u8) -> u16 {
-        u16::from(residents) * 2 + VOYAGE_FOOD + self.cargo_food()
+        u16::from(residents) * 2 + self.food_cost()
     }
 
     fn cargo_food(self) -> u16 {
@@ -357,6 +588,8 @@ pub enum MaritimeKind {
     Returned,
     Delivered,
     Reclaimed,
+    FortBreached,
+    Lost,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MaritimeEvent {
@@ -491,14 +724,18 @@ pub struct Civilizations {
     next_id: u32,
     towns: Vec<Town>,
     fortified: [bool; MAX_TOWNS],
+    fort_hp: [u16; MAX_TOWNS],
+    construction: [Option<ConstructionSite>; MAX_TOWNS],
     leaders: [Option<CivicLeader>; MAX_TOWNS],
     leadership_events: VecDeque<LeadershipEvent>,
+    decisions: VecDeque<CivicDecision>,
     workers: Vec<Worker>,
     events: VecDeque<Event>,
     relations: [[Relation; MAX_TOWNS]; MAX_TOWNS],
     accords: [[Accord; MAX_TOWNS]; MAX_TOWNS],
     last_decrees: [[Option<u64>; MAX_TOWNS]; MAX_TOWNS],
     grievances: [[u16; MAX_TOWNS]; MAX_TOWNS],
+    dispute_causes: [[Option<DisputeCause>; MAX_TOWNS]; MAX_TOWNS],
     accord_events: VecDeque<AccordEvent>,
     templates: [Option<TemplateHandle>; 5],
     cortex: CortexRuntime,
@@ -725,14 +962,18 @@ impl Civilizations {
             next_id: 1,
             towns: Vec::new(),
             fortified: [false; MAX_TOWNS],
+            fort_hp: [0; MAX_TOWNS],
+            construction: [None; MAX_TOWNS],
             leaders: [None; MAX_TOWNS],
             leadership_events: VecDeque::new(),
+            decisions: VecDeque::new(),
             workers: Vec::new(),
             events: VecDeque::new(),
             relations: [[Relation::Neutral; MAX_TOWNS]; MAX_TOWNS],
             accords: [[Accord::None; MAX_TOWNS]; MAX_TOWNS],
             last_decrees: [[None; MAX_TOWNS]; MAX_TOWNS],
             grievances: [[0; MAX_TOWNS]; MAX_TOWNS],
+            dispute_causes: [[None; MAX_TOWNS]; MAX_TOWNS],
             accord_events: VecDeque::new(),
             templates,
             cortex,
@@ -860,6 +1101,126 @@ impl Civilizations {
         self.index(town).is_some_and(|index| self.fortified[index])
     }
 
+    pub fn fort_hp(&self, town: u32) -> u16 {
+        self.index(town).map_or(0, |index| self.fort_hp[index])
+    }
+
+    pub fn town_stage(
+        &self,
+        town: u32,
+        workshop: crate::industry::WorkshopTier,
+    ) -> Option<SettlementStage> {
+        let index = self.index(town)?;
+        let t = self.towns[index];
+        if t.residents == 0 {
+            return None;
+        }
+        Some(if self.fortified[index] && t.houses >= 3 {
+            SettlementStage::Stronghold
+        } else if t.houses >= 3 || (t.houses >= 2 && workshop >= crate::industry::WorkshopTier::Stonewright) {
+            SettlementStage::Town
+        } else if t.houses >= 2 {
+            SettlementStage::Hamlet
+        } else {
+            SettlementStage::Camp
+        })
+    }
+
+    pub fn construction(&self, town: u32) -> Option<ConstructionSite> {
+        self.construction[self.index(town)?]
+    }
+
+    pub fn dispute_cause(&self, a: u32, b: u32) -> Option<DisputeCause> {
+        let (a, b) = (self.index(a)?, self.index(b)?);
+        (a != b).then_some(self.dispute_causes[a][b]).flatten()
+    }
+
+    pub fn decisions(&self) -> impl DoubleEndedIterator<Item = &CivicDecision> {
+        self.decisions.iter()
+    }
+
+    pub fn leader_decisions(&self, town: u32) -> impl DoubleEndedIterator<Item = &CivicDecision> {
+        self.decisions.iter().filter(move |d| d.town == town || d.other == town)
+    }
+
+    pub(crate) fn record_decision(
+        &mut self,
+        town: u32,
+        other: u32,
+        kind: CivicDecisionKind,
+        actor_id: u32,
+        value: u32,
+    ) {
+        if self.decisions.len() == MAX_DECISIONS {
+            self.decisions.pop_front();
+        }
+        self.decisions.push_back(CivicDecision {
+            tick: self.tick,
+            town,
+            other,
+            kind,
+            actor_id,
+            value,
+        });
+    }
+
+    /// Apply real swept-projectile combat damage from an active calamity to a
+    /// live settlement worker. Returns true if the worker existed and took damage.
+    pub fn apply_calamity_hit(&mut self, worker_id: u32, damage: u16, boss_id: u32) -> bool {
+        if damage == 0 {
+            return false;
+        }
+        let Some(slot) = self
+            .workers
+            .iter()
+            .position(|w| w.id == worker_id && w.hp > 0 && !self.worker_away(w.id))
+        else {
+            return false;
+        };
+        let target = self.workers[slot];
+        let mut defender = Combatant::new(
+            target.id,
+            target.town as u8,
+            f32::from(target.x),
+            f32::from(target.y),
+            100.0,
+        );
+        defender.hp = f32::from(target.hp);
+        let mut events = CombatEventBuffer::new(8);
+        let _ = apply_strike_to_combatant(
+            boss_id,
+            f32::from(damage),
+            0.0,
+            Element::Fire,
+            false,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            None,
+            CriticalContext {
+                seed: self.seed,
+                tick: self.tick,
+                weak_point: false,
+                backstab: false,
+                counter_attack: false,
+                airborne_or_mounted: false,
+            },
+            &mut defender,
+            &mut events,
+            self.tick,
+        );
+        let after = defender.hp.max(0.0).round() as u16;
+        let dealt = target.hp.saturating_sub(after);
+        if dealt == 0 {
+            return false;
+        }
+        self.workers[slot].hp = after;
+        self.remember(target.town, 0, EventKind::Strike, u32::from(dealt));
+        self.remove_lost();
+        true
+    }
+
     /// Pay native settlement supplies once. A living, on-site resident
     /// must be present; no stock is reserved or spent on a rejected command.
     pub fn build_fort(
@@ -894,6 +1255,9 @@ impl Civilizations {
         self.towns[index].wood -= FORT_WOOD_COST;
         self.towns[index].stone -= FORT_STONE_COST;
         self.fortified[index] = true;
+        self.fort_hp[index] = FORT_MAX_HP;
+        let leader = self.leader(town).map_or(0, |l| l.worker_id);
+        self.record_decision(town, 0, CivicDecisionKind::FortifiedHarbor, leader, u32::from(FORT_MAX_HP));
         Ok(())
     }
 
@@ -1244,8 +1608,28 @@ impl Civilizations {
         if self.relations[a][b] == Relation::War {
             self.relations[a][b] = Relation::Neutral;
             self.relations[b][a] = Relation::Neutral;
+            self.dispute_causes[a][b] = None;
+            self.dispute_causes[b][a] = None;
         }
         self.accord_receipt(self.towns[a].id, self.towns[b].id, event, value);
+        let leader = self.leader(self.towns[a].id).map_or(0, |l| l.worker_id);
+        match event {
+            AccordEventKind::AllianceDecreed => self.record_decision(
+                self.towns[a].id,
+                self.towns[b].id,
+                CivicDecisionKind::SignedAlliance,
+                leader,
+                0,
+            ),
+            AccordEventKind::TruceDecreed => self.record_decision(
+                self.towns[a].id,
+                self.towns[b].id,
+                CivicDecisionKind::SignedTruce,
+                leader,
+                value as u32,
+            ),
+            _ => {}
+        }
         Ok(())
     }
 
@@ -1347,6 +1731,23 @@ impl Civilizations {
         )
     }
 
+    /// Launch a paid naval siege against a hostile settlement over a real sea lane.
+    /// Uses real wood, stone, and food, carries an existing resident, damages
+    /// fortifications and defenders via native combat, and lawfully returns or falls.
+    pub fn launch_siege(
+        &mut self,
+        origin_town: u32,
+        destination_town: u32,
+        terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
+    ) -> Result<(), VoyageError> {
+        self.launch_tidecraft(
+            origin_town,
+            destination_town,
+            VoyagePurpose::Siege,
+            terrain,
+        )
+    }
+
     pub fn voyage_preview(
         &self,
         origin_town: u32,
@@ -1354,7 +1755,7 @@ impl Civilizations {
         purpose: VoyagePurpose,
         terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
     ) -> VoyagePreview {
-        let food_cost = VOYAGE_FOOD + purpose.cargo_food();
+        let food_cost = purpose.food_cost();
         let food_required = self
             .index(origin_town)
             .map(|i| purpose.food_required(self.towns[i].residents));
@@ -1369,7 +1770,7 @@ impl Civilizations {
             };
         VoyagePreview {
             blocker,
-            wood_cost: VOYAGE_WOOD,
+            wood_cost: purpose.wood_cost(),
             food_cost,
             food_required,
             passenger,
@@ -1396,7 +1797,9 @@ impl Civilizations {
         {
             return Err(VoyageError::IncompatibleTowns);
         }
-        if purpose == VoyagePurpose::Raid && self.relations[from][to] != Relation::War {
+        if matches!(purpose, VoyagePurpose::Raid | VoyagePurpose::Siege)
+            && self.relations[from][to] != Relation::War
+        {
             return Err(VoyageError::NotAtWar);
         }
         if purpose == VoyagePurpose::Supply && self.accords[from][to] != Accord::Alliance {
@@ -1416,7 +1819,10 @@ impl Civilizations {
         if purpose == VoyagePurpose::Migration && landing.residents >= landing.houses * 4 {
             return Err(VoyageError::NoBed);
         }
-        if origin.wood < VOYAGE_WOOD || origin.food < purpose.food_required(origin.residents) {
+        if origin.wood < purpose.wood_cost()
+            || origin.stone < purpose.stone_cost()
+            || origin.food < purpose.food_required(origin.residents)
+        {
             return Err(VoyageError::Supplies);
         }
         let traits = origin.culture.traits();
@@ -1475,8 +1881,9 @@ impl Civilizations {
         let worker = &mut self.workers[worker];
         worker.job = Job::Rest;
         let passenger = worker.id;
-        self.towns[from].wood -= VOYAGE_WOOD;
-        self.towns[from].food -= VOYAGE_FOOD + cargo_food;
+        self.towns[from].wood -= purpose.wood_cost();
+        self.towns[from].stone -= purpose.stone_cost();
+        self.towns[from].food -= purpose.food_cost();
         let voyage = Voyage {
             purpose,
             cargo_food,
@@ -1490,6 +1897,15 @@ impl Civilizations {
             blocked: 0,
         };
         self.maritime_receipt(&voyage, MaritimeKind::Launched, cargo_food);
+        if purpose == VoyagePurpose::Siege {
+            self.record_decision(
+                origin_town,
+                destination_town,
+                CivicDecisionKind::DispatchedSiege,
+                passenger,
+                u32::from(SIEGE_WOOD + SIEGE_STONE),
+            );
+        }
         self.voyages.push(voyage);
         Ok(())
     }
@@ -1713,7 +2129,7 @@ impl Civilizations {
             let alliance = self.accords[from][to] == Accord::Alliance;
             if v.phase == VoyagePhase::Outbound
                 && match v.purpose {
-                    VoyagePurpose::Raid => {
+                    VoyagePurpose::Raid | VoyagePurpose::Siege => {
                         self.relations[from][to] != Relation::War || !live_partner
                     }
                     VoyagePurpose::Supply => !alliance || !live_partner,
@@ -1770,7 +2186,9 @@ impl Civilizations {
                 VoyagePurpose::Migration => {
                     live_partner && self.towns[to].residents < self.towns[to].houses * 4
                 }
-                VoyagePurpose::Raid => live_partner && self.relations[from][to] == Relation::War,
+                VoyagePurpose::Raid | VoyagePurpose::Siege => {
+                    live_partner && self.relations[from][to] == Relation::War
+                }
                 VoyagePurpose::Supply => {
                     live_partner && alliance && self.towns[to].food <= MAX_STOCK - v.cargo_food
                 }
@@ -1802,6 +2220,137 @@ impl Civilizations {
                     v.cargo_food = 0;
                     v.phase = VoyagePhase::Returning;
                     self.voyages.push(v);
+                    continue;
+                }
+                if v.purpose == VoyagePurpose::Siege {
+                    let attacker = self.workers[worker];
+                    let attacker_traits = self.towns[from].culture.traits();
+                    let dest_tile = (self.towns[to].x, self.towns[to].y);
+                    let had_fort = self.fortified[to];
+                    let siege_damage = attacker_traits.attack.saturating_mul(2).saturating_add(34);
+                    if had_fort {
+                        let before_hp = self.fort_hp[to];
+                        let after_hp = before_hp.saturating_sub(siege_damage);
+                        self.fort_hp[to] = after_hp;
+                        let dealt = before_hp.saturating_sub(after_hp);
+                        self.remember(v.origin, v.destination, EventKind::Strike, u32::from(dealt));
+                        self.grievances[to][from] = self.grievances[to][from]
+                            .saturating_add(dealt.min(24))
+                            .min(MAX_GRIEVANCE);
+                        if after_hp == 0 {
+                            self.fortified[to] = false;
+                            self.maritime_receipt(&v, MaritimeKind::FortBreached, 0);
+                            self.record_decision(
+                                v.origin,
+                                v.destination,
+                                CivicDecisionKind::FortBreached,
+                                attacker.id,
+                                u32::from(dealt),
+                            );
+                        }
+                    }
+                    // Lawful combat exchange with an actual defending resident at/near harbor.
+                    if let Some(def_idx) = self.workers.iter().position(|w| {
+                        w.town == v.destination
+                            && w.hp > 0
+                            && !self.worker_away(w.id)
+                            && distance((w.x, w.y), dest_tile) <= 2
+                    }) {
+                        let defender = self.workers[def_idx];
+                        let mut def_actor = Combatant::new(
+                            defender.id,
+                            defender.town as u8,
+                            f32::from(defender.x),
+                            f32::from(defender.y),
+                            100.0,
+                        );
+                        def_actor.hp = f32::from(defender.hp);
+                        let mut events = CombatEventBuffer::new(8);
+                        let fort_cover = if had_fort && self.fortified[to] {
+                            0.65
+                        } else {
+                            1.0
+                        };
+                        let _ = apply_strike_to_combatant(
+                            attacker.id,
+                            f32::from(attacker_traits.attack.saturating_mul(2)) * fort_cover,
+                            0.0,
+                            Element::Physical,
+                            false,
+                            0.0,
+                            1.0,
+                            0.0,
+                            0.0,
+                            None,
+                            CriticalContext {
+                                seed: self.seed,
+                                tick: self.tick,
+                                weak_point: false,
+                                backstab: false,
+                                counter_attack: false,
+                                airborne_or_mounted: false,
+                            },
+                            &mut def_actor,
+                            &mut events,
+                            self.tick,
+                        );
+                        self.workers[def_idx].hp = def_actor.hp.max(0.0).round() as u16;
+                        let def_taken = defender.hp.saturating_sub(self.workers[def_idx].hp);
+                        if def_taken > 0 {
+                            self.remember(
+                                v.origin,
+                                v.destination,
+                                EventKind::Strike,
+                                u32::from(def_taken),
+                            );
+                        }
+                        if self.workers[def_idx].hp > 0 {
+                            let def_attack = self.towns[to].culture.traits().attack;
+                            let mut atk_actor = Combatant::new(
+                                attacker.id,
+                                attacker.town as u8,
+                                f32::from(v.position.0),
+                                f32::from(v.position.1),
+                                100.0,
+                            );
+                            atk_actor.hp = f32::from(attacker.hp);
+                            let mut def_events = CombatEventBuffer::new(8);
+                            let counter_mult = if had_fort { 2.0 } else { 1.25 };
+                            let _ = apply_strike_to_combatant(
+                                defender.id,
+                                f32::from(def_attack) * counter_mult,
+                                0.0,
+                                Element::Physical,
+                                false,
+                                0.0,
+                                1.0,
+                                0.0,
+                                0.0,
+                                None,
+                                CriticalContext {
+                                    seed: self.seed,
+                                    tick: self.tick,
+                                    weak_point: false,
+                                    backstab: false,
+                                    counter_attack: true,
+                                    airborne_or_mounted: false,
+                                },
+                                &mut atk_actor,
+                                &mut def_events,
+                                self.tick,
+                            );
+                            self.workers[worker].hp = atk_actor.hp.max(0.0).round() as u16;
+                        }
+                    }
+                    self.maritime_receipt(&v, MaritimeKind::Arrived, siege_damage);
+                    if self.workers[worker].hp == 0 {
+                        // Lawful loss: no replacement or refund. remove_lost() cleans up.
+                        self.maritime_receipt(&v, MaritimeKind::Lost, 0);
+                    } else {
+                        // Surviving participant sails lawfully back to the origin dock.
+                        v.phase = VoyagePhase::Returning;
+                        self.voyages.push(v);
+                    }
                     continue;
                 }
                 if v.purpose == VoyagePurpose::Migration {
@@ -2122,6 +2671,7 @@ impl Civilizations {
             }
         }
         self.step_voyages(&terrain);
+        self.step_construction(&terrain);
         if tick % 8 == 0 {
             self.diplomacy(&terrain);
             self.feed_and_expand(&terrain);
@@ -2177,6 +2727,49 @@ impl Civilizations {
         self.flight_history.push(observation);
     }
 
+    fn step_construction(&mut self, terrain: &impl Fn(u16, u16) -> Option<EntropyCell>) {
+        for i in 0..self.towns.len() {
+            let Some(mut site) = self.construction[i] else {
+                continue;
+            };
+            let t = self.towns[i];
+            if t.residents == 0 {
+                self.construction[i] = None;
+                continue;
+            }
+            if !terrain(t.x, t.y).is_some_and(|c| safe(&c, t.culture.traits())) {
+                continue;
+            }
+            let builder = self.workers.iter().find(|w| {
+                w.town == t.id
+                    && w.hp > 0
+                    && !self.worker_away(w.id)
+                    && distance((w.x, w.y), (t.x, t.y)) <= u32::from(t.radius)
+            });
+            let Some(builder_id) = builder.map(|w| w.id) else {
+                continue;
+            };
+            site.progress = site.progress.saturating_add(1);
+            if site.progress >= site.required {
+                self.construction[i] = None;
+                if self.towns[i].houses < 4 {
+                    self.towns[i].houses = self.towns[i].houses.max(site.target_houses);
+                    self.towns[i].radius = self.towns[i].radius.saturating_add(1);
+                    self.remember(t.id, 0, EventKind::House, u32::from(self.towns[i].houses));
+                    self.record_decision(
+                        t.id,
+                        0,
+                        CivicDecisionKind::CompletedHouse,
+                        builder_id,
+                        u32::from(self.towns[i].houses),
+                    );
+                }
+            } else {
+                self.construction[i] = Some(site);
+            }
+        }
+    }
+
     fn diplomacy(&mut self, terrain: &impl Fn(u16, u16) -> Option<EntropyCell>) {
         for a in 0..self.towns.len() {
             for b in a + 1..self.towns.len() {
@@ -2184,21 +2777,63 @@ impl Civilizations {
                 if l.residents == 0 || r.residents == 0 || distance((l.x, l.y), (r.x, r.y)) > 14 {
                     continue;
                 }
+                let accord = self.accords[a][b];
+                // Real contested border pressure: unallied patrolling workers
+                // trespassing inside a rival's territory accumulate grievance.
+                if accord == Accord::None
+                    && l.culture != r.culture
+                    && distance((l.x, l.y), (r.x, r.y)) <= u32::from(l.radius + r.radius + 1)
+                {
+                    let a_encroach = self.workers.iter().any(|w| {
+                        w.town == l.id
+                            && w.hp > 0
+                            && w.job == Job::Patrol
+                            && !self.worker_away(w.id)
+                            && distance((w.x, w.y), (r.x, r.y)) <= u32::from(r.radius)
+                    });
+                    let b_encroach = self.workers.iter().any(|w| {
+                        w.town == r.id
+                            && w.hp > 0
+                            && w.job == Job::Patrol
+                            && !self.worker_away(w.id)
+                            && distance((w.x, w.y), (l.x, l.y)) <= u32::from(l.radius)
+                    });
+                    if a_encroach {
+                        self.grievances[b][a] = self.grievances[b][a].saturating_add(4).min(MAX_GRIEVANCE);
+                    }
+                    if b_encroach {
+                        self.grievances[a][b] = self.grievances[a][b].saturating_add(4).min(MAX_GRIEVANCE);
+                    }
+                }
                 let resources = |t: Town| t.food >= u16::from(t.residents) * 4;
                 let war = self.relations[a][b] == Relation::War;
-                let accord = self.accords[a][b];
                 let tension = |own: Town, other: Town, grievance: u16| {
                     let p = own.culture.territorial_pressure();
                     let contact = distance((own.x, own.y), (other.x, other.y))
                         <= u32::from(own.radius + other.radius + p.outer_contact);
-                    contact
-                        && (grievance >= p.grievance_trigger
-                            || (own.hungry_ticks >= p.hunger_trigger
-                                && own.culture != other.culture))
+                    if !contact {
+                        return None;
+                    }
+                    if own.hungry_ticks >= p.hunger_trigger && own.culture != other.culture {
+                        Some(DisputeCause::SupplyShortage)
+                    } else if grievance >= p.grievance_trigger {
+                        let recent_strike = self.events.iter().rev().any(|e| {
+                            e.kind == EventKind::Strike
+                                && ((e.town == own.id && e.other == other.id)
+                                    || (e.town == other.id && e.other == own.id))
+                        });
+                        Some(if recent_strike {
+                            DisputeCause::RaidRetaliation
+                        } else {
+                            DisputeCause::ContestedBorder
+                        })
+                    } else {
+                        None
+                    }
                 };
-                let clash =
-                    tension(l, r, self.grievances[a][b]) || tension(r, l, self.grievances[b][a]);
-                let next = if accord == Accord::None && clash {
+                let clash = tension(l, r, self.grievances[a][b])
+                    .or_else(|| tension(r, l, self.grievances[b][a]));
+                let next = if accord == Accord::None && clash.is_some() {
                     Relation::War
                 } else if resources(l) && resources(r) {
                     Relation::Trade
@@ -2211,9 +2846,22 @@ impl Civilizations {
                     self.relations[a][b] = next;
                     self.relations[b][a] = next;
                     if next == Relation::War {
-                        self.remember(l.id, r.id, EventKind::War, 0);
+                        let cause = clash.unwrap_or(DisputeCause::ContestedBorder);
+                        self.dispute_causes[a][b] = Some(cause);
+                        self.dispute_causes[b][a] = Some(cause);
+                        self.remember(l.id, r.id, EventKind::War, cause as u32);
+                        let leader = self.leader(l.id).map_or(0, |ld| ld.worker_id);
+                        self.record_decision(
+                            l.id,
+                            r.id,
+                            CivicDecisionKind::DeclaredDispute,
+                            leader,
+                            cause as u32,
+                        );
                     }
                     if war && next != Relation::War {
+                        self.dispute_causes[a][b] = None;
+                        self.dispute_causes[b][a] = None;
                         self.remember(l.id, r.id, EventKind::Truce, 0);
                     }
                 }
@@ -2287,12 +2935,45 @@ impl Civilizations {
             if !terrain(t.x, t.y).is_some_and(|c| safe(&c, t.culture.traits())) {
                 continue;
             }
-            if t.houses < 4 && t.wood >= 12 && t.stone >= 8 && t.residents >= t.houses * 4 - 1 {
-                self.towns[i].wood -= 12;
-                self.towns[i].stone -= 8;
-                self.towns[i].houses += 1;
-                self.towns[i].radius += 1;
-                self.remember(t.id, 0, EventKind::House, u32::from(self.towns[i].houses));
+            let (need_wood, need_stone) = t.culture.house_recipe_for(t.houses);
+            if t.houses < 4
+                && self.construction[i].is_none()
+                && t.wood >= need_wood
+                && t.stone >= need_stone
+                && t.residents >= t.houses * 4 - 1
+            {
+                self.towns[i].wood -= need_wood;
+                self.towns[i].stone -= need_stone;
+                if t.houses == 1 {
+                    self.towns[i].houses += 1;
+                    self.towns[i].radius = self.towns[i].radius.saturating_add(1);
+                    self.remember(t.id, 0, EventKind::House, u32::from(self.towns[i].houses));
+                    let leader = self.leader(t.id).map_or(0, |l| l.worker_id);
+                    self.record_decision(
+                        t.id,
+                        0,
+                        CivicDecisionKind::CompletedHouse,
+                        leader,
+                        u32::from(self.towns[i].houses),
+                    );
+                } else {
+                    let target_houses = t.houses + 1;
+                    self.construction[i] = Some(ConstructionSite {
+                        target_houses,
+                        progress: 0,
+                        required: ConstructionSite::REQUIRED_WORK,
+                        wood_paid: need_wood,
+                        stone_paid: need_stone,
+                    });
+                    let leader = self.leader(t.id).map_or(0, |l| l.worker_id);
+                    self.record_decision(
+                        t.id,
+                        0,
+                        CivicDecisionKind::CommissionedBuild,
+                        leader,
+                        u32::from(target_houses),
+                    );
+                }
             }
             if t.residents + reserved < self.towns[i].houses * 4
                 && self.towns[i].food >= population * 4 + 8
@@ -2422,6 +3103,19 @@ impl Civilizations {
             if fortified {
                 mix(0x464f5254);
                 mix(i as u64);
+                if self.fort_hp[i] != FORT_MAX_HP {
+                    mix(u64::from(self.fort_hp[i]));
+                }
+            }
+        }
+        for (i, site) in self.construction.iter().enumerate() {
+            if let Some(site) = site {
+                mix(0x434f4e53);
+                mix(i as u64);
+                mix(u64::from(site.target_houses));
+                mix(u64::from(site.progress));
+                mix(u64::from(site.wood_paid));
+                mix(u64::from(site.stone_paid));
             }
         }
         for (i, leader) in self.leaders.iter().enumerate() {
@@ -3684,6 +4378,99 @@ mod tests {
         assert!(civ
             .events()
             .any(|event| event.kind == EventKind::Strike && event.value == 8));
+    }
+
+    #[test]
+    fn naval_siege_breaches_fort_returns_survivor_and_loses_weak_raider() {
+        let map = |x: u16, y: u16| {
+            let mut c = meadow(x, y)?;
+            if (11..=15).contains(&x) && y == 16 {
+                c.water_mu = 400;
+            }
+            Some(c)
+        };
+        let mut civ = Civilizations::new(77, 32);
+        assert_eq!(civ.found(Culture::Emberborn, 10, 16, map), Some(1));
+        assert_eq!(civ.found(Culture::Verdant, 16, 16, map), Some(2));
+        // Town 2 fortifies legitimately; Town 1 stocks siege supplies in unit fixture.
+        civ.towns[1].wood = FORT_WOOD_COST;
+        civ.towns[1].stone = FORT_STONE_COST;
+        civ.build_fort(2, map).unwrap();
+        assert_eq!(civ.fort_hp(2), FORT_MAX_HP);
+        civ.towns[0].wood = SIEGE_WOOD * 2;
+        civ.towns[0].stone = SIEGE_STONE * 2;
+        civ.towns[0].food = 80;
+        civ.towns[1].food = 80;
+        civ.grievances[0][1] = 80;
+        civ.grievances[1][0] = 80;
+        civ.relations[0][1] = Relation::War;
+        civ.relations[1][0] = Relation::War;
+
+        // First siege damages the fort and surviving crew sails home.
+        civ.launch_siege(1, 2, map).unwrap();
+        assert_eq!(civ.towns[0].wood, SIEGE_WOOD);
+        assert_eq!(civ.towns[0].stone, SIEGE_STONE);
+        let crew = civ.voyages[0].passenger;
+        for tick in 1..=12 {
+            civ.step(tick, map);
+        }
+        assert!(civ.fort_hp(2) < FORT_MAX_HP);
+        assert!(civ.maritime_events().any(|e| e.purpose == VoyagePurpose::Siege
+            && e.passenger == crew
+            && e.kind == MaritimeKind::Returned));
+
+        // Second siege launches with a valid worker (hp >= 70) who is then worn down
+        // before landing; the defender's lawful counter-strike finishes the raider and
+        // breaches the fort with zero replacement or refund.
+        civ.workers.iter_mut().filter(|w| w.town == 1).for_each(|w| {
+            w.x = 10;
+            w.y = 16;
+            w.hp = 70;
+        });
+        civ.towns[0].food = 80;
+        civ.towns[1].food = 80;
+        civ.grievances[0][1] = 80;
+        civ.grievances[1][0] = 80;
+        civ.relations[0][1] = Relation::War;
+        civ.relations[1][0] = Relation::War;
+        civ.fort_hp[1] = 20;
+        civ.launch_siege(1, 2, map).unwrap();
+        let lost_crew = civ.voyages[0].passenger;
+        civ.workers
+            .iter_mut()
+            .find(|w| w.id == lost_crew)
+            .unwrap()
+            .hp = 6;
+        let residents_after_launch = civ.towns[0].residents;
+        let births_before = civ
+            .events()
+            .filter(|e| e.town == 1 && e.kind == EventKind::Birth)
+            .count();
+        for tick in 13..=24 {
+            civ.step(tick, map);
+        }
+        let births_during = civ
+            .events()
+            .filter(|e| e.town == 1 && e.kind == EventKind::Birth)
+            .count()
+            - births_before;
+        assert!(!civ.is_fortified(2));
+        assert_eq!(civ.fort_hp(2), 0);
+        assert!(civ.maritime_events().any(|e| e.purpose == VoyagePurpose::Siege
+            && e.kind == MaritimeKind::FortBreached));
+        assert!(civ.maritime_events().any(|e| e.purpose == VoyagePurpose::Siege
+            && e.passenger == lost_crew
+            && e.kind == MaritimeKind::Lost));
+        assert!(!civ.workers().iter().any(|w| w.id == lost_crew));
+        assert!(civ
+            .events()
+            .any(|e| e.town == 1 && e.kind == EventKind::Lost && e.value == lost_crew));
+        assert_eq!(
+            usize::from(civ.towns[0].residents),
+            usize::from(residents_after_launch) + births_during - 1
+        );
+        assert_eq!(civ.towns[0].wood, 0);
+        assert_eq!(civ.towns[0].stone, 0);
     }
 }
 
