@@ -210,6 +210,7 @@ pub enum Action {
     HarvestCrop,
     Naval(VoyagePurpose),
     Caravan,
+    Uplift,
     RecallCaravan,
     Diplomacy(Decree),
     Summon(CalamityKind),
@@ -361,6 +362,7 @@ pub enum ActionResult {
     Tide(TideReceipt),
     Skyfront(u32),
     Settlement(u32),
+    Chartered(u32),
     Settlers(u64),
     Fortified(u32),
     CropPlanted(u64),
@@ -397,6 +399,19 @@ pub fn creature_target(world: &World, x: u16, y: u16) -> Option<u64> {
         .bestiary()
         .individuals()
         .filter(|e| e.health > 0 && (e.x, e.y) == (x, y))
+        .map(|e| e.id)
+        .min()
+}
+
+/// Pick an eligible founder on the exact tapped tile, not the oldest
+/// unrelated actor occupying it. World remains authoritative for charter rules.
+pub fn uplift_target(world: &World, x: u16, y: u16) -> Option<u64> {
+    let cell = world.cell(x, y)?;
+    let bestiary = world.bestiary();
+    bestiary
+        .individuals()
+        .filter(|e| (e.x, e.y) == (x, y))
+        .filter(|e| bestiary.can_uplift(e.id, x, y, cell).is_ok())
         .map(|e| e.id)
         .min()
 }
@@ -714,6 +729,7 @@ fn entries(category: Category, paused: bool, scene_page_ready: bool) -> Vec<Entr
                 (Select(Action::Naval(VoyagePurpose::Raid)), "Raid"),
                 (Select(Action::Naval(VoyagePurpose::Supply)), "Supply"),
                 (Select(Action::Caravan), "Land caravan"),
+                (Select(Action::Uplift), "Found Lantern Kin"),
                 (Select(Action::RecallCaravan), "Recall caravan"),
                 (Select(Action::Diplomacy(Decree::Truce)), "Truce"),
                 (Select(Action::Diplomacy(Decree::Alliance)), "Alliance"),
@@ -1045,6 +1061,7 @@ impl Hud {
             Naval(VoyagePurpose::Raid) => "Raid",
             Naval(VoyagePurpose::Supply) => "Supply voyage",
             Caravan => "Land caravan",
+            Uplift => "Found Lantern Kin",
             RecallCaravan => "Recall caravan",
             Diplomacy(Decree::Truce) => "Truce",
             Diplomacy(Decree::Alliance) => "Alliance",
@@ -1067,6 +1084,7 @@ impl Hud {
         let hint = match self.selected {
             Naval(_) | Caravan if self.naval_origin.is_some() => "Tap destination town",
             Caravan => "Tap trade origin",
+            Uplift => "Tap a healthy adult Lantern Mycelith",
             RecallCaravan => "Tap outbound caravan",
             Naval(_) => "Tap origin town",
             Diplomacy(_) if self.diplomacy_origin.is_some() => "Tap second town",
@@ -1479,6 +1497,12 @@ impl Hud {
                 }
                 NavalTap::Inactive | NavalTap::MissingTown => ActionResult::Rejected,
             },
+            Action::Uplift => {
+                let Some(id) = uplift_target(world, x, y) else {
+                    return Ok(ActionResult::Rejected);
+                };
+                ActionResult::Chartered(world.uplift(id, x, y)?)
+            }
             Action::Caravan => match self.caravan_tap(world, x, y) {
                 CaravanTap::Origin(id) => ActionResult::CaravanOrigin(id),
                 CaravanTap::Destination {
@@ -3343,6 +3367,88 @@ mod tests {
             assert_eq!(actor.tile(), (16, 16));
             assert_eq!(field.individuals().count(), 1);
         }
+    }
+
+    #[test]
+    fn town_menu_uplifts_only_a_ready_native_founder_on_its_current_tile() {
+        let pane = [420, 390];
+        let mut hud = Hud {
+            category: Category::Towns,
+            ..Hud::default()
+        };
+        for _ in 0..8 {
+            let layout = hud.layout(pane).unwrap();
+            if let Some(b) = layout
+                .buttons
+                .iter()
+                .find(|b| matches!(b.target, Target::Select(Action::Uplift)))
+            {
+                assert_eq!(
+                    hud.tap(pane, b.rect.x.into(), b.rect.y.into()),
+                    HudHit::Consumed
+                );
+                break;
+            }
+            hit(
+                TargetMatching(|t| matches!(t, Target::Next)),
+                &mut hud,
+                pane,
+            );
+        }
+        assert_eq!(hud.selected(), Action::Uplift);
+        assert!(hud.active_heading().contains("adult Lantern Mycelith"));
+        let mut world = World::new(501, Preset::BoxWorld, 32).unwrap();
+        let land = EntropyCell {
+            material: EntropyMaterial::Soil,
+            vegetation_mu: 420,
+            soil_moisture_mu: 700,
+            ..Default::default()
+        };
+        world.surface.set_cell(5, 5, land).unwrap();
+        let id = world.spawn(Kind::LanternMycelith, 5, 5).unwrap();
+        assert_eq!(
+            hud.dispatch(&mut world, 5, 5).unwrap(),
+            ActionResult::Rejected
+        );
+        let temp_d10 = (world
+            .bestiary()
+            .get(id)
+            .unwrap()
+            .organism()
+            .thermal_optimum_c
+            * 10.0)
+            .round() as i16;
+        for y in 0..32 {
+            for x in 0..32 {
+                world
+                    .surface
+                    .set_cell(x, y, EntropyCell { temp_d10, ..land })
+                    .unwrap();
+            }
+        }
+        for _ in 0..24 {
+            world.advance().unwrap();
+        }
+        let actor = world.bestiary().get(id).unwrap();
+        let (x, y) = (actor.x, actor.y);
+        assert_eq!(uplift_target(&world, x, y), Some(id));
+        assert_eq!(
+            hud.dispatch(&mut world, (x + 1) % 32, y).unwrap(),
+            ActionResult::Rejected
+        );
+        let registry = world.bestiary().encode();
+        assert!(matches!(
+            hud.dispatch(&mut world, x, y).unwrap(),
+            ActionResult::Chartered(_)
+        ));
+        assert_eq!(world.civilizations().towns()[0].culture, Culture::Mycelial);
+        assert_eq!(world.bestiary().encode(), registry);
+        let state = world.canonical_bytes().unwrap();
+        assert!(matches!(
+            hud.dispatch(&mut world, x, y),
+            Err(WorldError::CharterRejected)
+        ));
+        assert_eq!(world.canonical_bytes().unwrap(), state);
     }
 
     #[test]

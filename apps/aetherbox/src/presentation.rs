@@ -1183,6 +1183,12 @@ impl WorldUi {
                 }
             }
             Action::SpawnExotic(recipe) => Command::SpawnExotic { recipe, x, y },
+            Action::Uplift => {
+                let Some(id) = crate::hud::uplift_target(state, x, y) else {
+                    return Ok(Tap::Outside);
+                };
+                Command::Uplift { id, x, y }
+            }
             Action::Rune(rule, stamp) => {
                 let Some((origin, size)) = crate::hud::rune_window(state.side(), x, y) else {
                     return Ok(Tap::Outside);
