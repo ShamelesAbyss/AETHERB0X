@@ -1265,6 +1265,16 @@ impl World {
         }
     }
 
+    pub fn voyage_preview(
+        &self,
+        origin: u32,
+        destination: u32,
+        purpose: civilizations::VoyagePurpose,
+    ) -> civilizations::VoyagePreview {
+        self.civilizations
+            .voyage_preview(origin, destination, purpose, |x, y| self.cell(x, y))
+    }
+
     pub fn launch_voyage(&mut self, origin: u32, destination: u32) -> Result<(), WorldError> {
         let surface = &self.surface;
         self.civilizations

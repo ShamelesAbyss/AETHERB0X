@@ -355,3 +355,16 @@ still has fifty-one authored engine pairings. The jelly's two native moving
 frames vary in actual opacity silhouette; its simulation stays on adjacent
 legal ground rather than jumping gaps. Existing Towns diplomacy remains
 on its former pages; Found Lantern Kin follows the existing tools.
+
+Town inspection now includes read-only migration, raid, and supply checks
+against the nearest live town. The checks share the actual launch validator
+and report the first real blocker, reserve-inclusive shortages, or selected
+crew and route length without spending. Desktop diagnostics can query an
+explicit pair with `VOYAGE_PREVIEW origin destination migration|raid|supply`
+instead of assuming that the nearest town is the intended destination.
+
+Boats now leave a bounded V of foam along their most recent real crossing
+between two navigable wet cells; no foam appears on land contact, arrival,
+or ice. A paid native supply trip delivered twelve food and returned the
+same crew. Actual offscreen Vulkan changed 175 pixels when ablating only
+the eight wake quads, with no changes outside those bounds or to the save.

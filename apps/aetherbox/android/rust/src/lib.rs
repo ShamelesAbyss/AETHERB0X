@@ -528,6 +528,25 @@ fn inspection(world:&World, x:u16, y:u16) -> Option<String> {
                 let _=writeln!(out,"Workshop progression complete");
             }
         }
+        if let Some(target) = civ.towns().iter().filter(|t| t.id != town.id && t.residents > 0)
+            .min_by_key(|t| (u32::from(t.x.abs_diff(town.x)) + u32::from(t.y.abs_diff(town.y)), t.id))
+        {
+            use aetherbox::civilizations::{VoyageError, VoyagePurpose::*};
+            let _=writeln!(out,"Voyage check to nearest town #{}", target.id);
+            for (name, purpose) in [("Migration", Migration), ("Raid", Raid), ("Supply", Supply)] {
+                let p = world.voyage_preview(town.id,target.id,purpose);
+                if p.blocker == Some(VoyageError::Supplies) {
+                    let _=writeln!(out,"{name}: need {} more wood and {} more food in reserve",
+                        p.wood_cost.saturating_sub(town.wood),
+                        p.food_required.unwrap_or(p.food_cost).saturating_sub(town.food));
+                } else if let Some(reason) = p.blocker {
+                    let _=writeln!(out,"{name}: {}", reason.label());
+                } else if let (Some(crew),Some(edges)) = (p.passenger,p.route_edges) {
+                    let _=writeln!(out,"{name}: ready · crew #{crew} · {edges} steps · Costs {} wood, {} food",
+                        p.wood_cost,p.food_cost);
+                }
+            }
+        }
     }
     if let Some(worker)=civ.workers().iter().filter(|w|w.x==x&&w.y==y&&w.hp>0).min_by_key(|w|w.id) {
         append_worker(&mut out,civ,worker);
@@ -1091,6 +1110,22 @@ mod tests {
             ab_android_destroy(owner);
             ab_android_destroy(colony);
         }
+    }
+
+    #[test]
+    fn android_port_inspector_reports_actual_neighbor_preflight_without_spending() {
+        use aetherbox::civilizations::Culture;
+        let mut world=World::new(4507,aetherbox::Preset::BoxWorld,32).unwrap();
+        let coordinates=|| (0..32).flat_map(|y|(0..32).map(move|x|(x,y)));
+        let source=coordinates().find(|&(x,y)|world.found(Culture::Dawnfolk,x,y).is_some()).unwrap();
+        coordinates().find(|&(x,y)|world.found(Culture::Dawnfolk,x,y).is_some()).unwrap();
+        let before=world.canonical_bytes().unwrap();
+        let text=inspection(&world,source.0,source.1).unwrap();
+        assert!(text.contains("Voyage check to nearest town #2"));
+        assert!(text.contains("Migration: need 2 more wood and 0 more food in reserve"));
+        let raid=world.voyage_preview(1,2,aetherbox::civilizations::VoyagePurpose::Raid);
+        assert!(text.contains(&format!("Raid: {}",raid.blocker.unwrap().label())));
+        assert_eq!(world.canonical_bytes().unwrap(),before);
     }
 
     #[test]

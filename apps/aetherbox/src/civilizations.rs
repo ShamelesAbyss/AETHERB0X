@@ -280,6 +280,22 @@ pub enum VoyageError {
     NotAtWar,
     NotAllied,
 }
+impl VoyageError {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::MissingTown => "Settlement missing",
+            Self::IncompatibleTowns => "Settlements cannot make this voyage",
+            Self::Busy => "Port or voyage capacity busy",
+            Self::NoBed => "No bed at destination",
+            Self::Supplies => "Insufficient voyage supplies",
+            Self::Harbor => "Unsafe berth",
+            Self::NoSeaLane => "No navigable sea lane",
+            Self::NoPassenger => "No healthy worker at origin berth",
+            Self::NotAtWar => "Towns are not at war",
+            Self::NotAllied => "Towns are not allied",
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VoyagePhase {
     Outbound,
@@ -291,6 +307,41 @@ pub enum VoyagePurpose {
     Migration,
     Raid,
     Supply,
+}
+impl VoyagePurpose {
+    fn food_required(self, residents: u8) -> u16 {
+        u16::from(residents) * 2 + VOYAGE_FOOD + self.cargo_food()
+    }
+
+    fn cargo_food(self) -> u16 {
+        if self == Self::Supply {
+            SUPPLY_FOOD
+        } else {
+            0
+        }
+    }
+}
+
+/// A read-only launch check for the current terrain and civic state, not a
+/// reservation or a forecast that the route will stay open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VoyagePreview {
+    pub blocker: Option<VoyageError>,
+    pub wood_cost: u16,
+    pub food_cost: u16,
+    /// Includes the food that must remain at the origin after launch.
+    pub food_required: Option<u16>,
+    /// The native validator's chosen worker, when all checks succeed.
+    pub passenger: Option<u32>,
+    pub route_edges: Option<usize>,
+}
+
+struct VoyagePlan {
+    from: usize,
+    worker: usize,
+    start: Tile,
+    route: Vec<Tile>,
+    cargo_food: u16,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MaritimeKind {
@@ -1104,13 +1155,43 @@ impl Civilizations {
         )
     }
 
-    fn launch_tidecraft(
-        &mut self,
+    pub fn voyage_preview(
+        &self,
         origin_town: u32,
         destination_town: u32,
         purpose: VoyagePurpose,
         terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
-    ) -> Result<(), VoyageError> {
+    ) -> VoyagePreview {
+        let food_cost = VOYAGE_FOOD + purpose.cargo_food();
+        let food_required = self
+            .index(origin_town)
+            .map(|i| purpose.food_required(self.towns[i].residents));
+        let (blocker, passenger, route_edges) =
+            match self.plan_voyage(origin_town, destination_town, purpose, &terrain) {
+                Ok(plan) => (
+                    None,
+                    Some(self.workers[plan.worker].id),
+                    Some(plan.route.len().saturating_sub(1)),
+                ),
+                Err(error) => (Some(error), None, None),
+            };
+        VoyagePreview {
+            blocker,
+            wood_cost: VOYAGE_WOOD,
+            food_cost,
+            food_required,
+            passenger,
+            route_edges,
+        }
+    }
+
+    fn plan_voyage(
+        &self,
+        origin_town: u32,
+        destination_town: u32,
+        purpose: VoyagePurpose,
+        terrain: &impl Fn(u16, u16) -> Option<EntropyCell>,
+    ) -> Result<VoyagePlan, VoyageError> {
         let from = self.index(origin_town).ok_or(VoyageError::MissingTown)?;
         let to = self
             .index(destination_town)
@@ -1129,11 +1210,7 @@ impl Civilizations {
         if purpose == VoyagePurpose::Supply && self.accords[from][to] != Accord::Alliance {
             return Err(VoyageError::NotAllied);
         }
-        let cargo_food = if purpose == VoyagePurpose::Supply {
-            SUPPLY_FOOD
-        } else {
-            0
-        };
+        let cargo_food = purpose.cargo_food();
         if self.land_caravans.ports_busy(origin_town, destination_town)
             || self.voyages.len() >= MAX_VOYAGES
             || self.voyages.iter().any(|v| {
@@ -1146,9 +1223,7 @@ impl Civilizations {
         if purpose == VoyagePurpose::Migration && landing.residents >= landing.houses * 4 {
             return Err(VoyageError::NoBed);
         }
-        if origin.wood < VOYAGE_WOOD
-            || origin.food < u16::from(origin.residents) * 2 + VOYAGE_FOOD + cargo_food
-        {
+        if origin.wood < VOYAGE_WOOD || origin.food < purpose.food_required(origin.residents) {
             return Err(VoyageError::Supplies);
         }
         let traits = origin.culture.traits();
@@ -1170,12 +1245,36 @@ impl Civilizations {
         {
             return Err(VoyageError::Harbor);
         }
-        let route = sea_route(self.side, start, goal, &terrain).ok_or(VoyageError::NoSeaLane)?;
+        let route = sea_route(self.side, start, goal, terrain).ok_or(VoyageError::NoSeaLane)?;
         let worker = self
             .workers
-            .iter_mut()
-            .find(|w| w.town == origin_town && (w.x, w.y) == start && w.hp >= 70)
+            .iter()
+            .position(|w| w.town == origin_town && (w.x, w.y) == start && w.hp >= 70)
             .ok_or(VoyageError::NoPassenger)?;
+        Ok(VoyagePlan {
+            from,
+            worker,
+            start,
+            route,
+            cargo_food,
+        })
+    }
+
+    fn launch_tidecraft(
+        &mut self,
+        origin_town: u32,
+        destination_town: u32,
+        purpose: VoyagePurpose,
+        terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
+    ) -> Result<(), VoyageError> {
+        let VoyagePlan {
+            from,
+            worker,
+            start,
+            route,
+            cargo_food,
+        } = self.plan_voyage(origin_town, destination_town, purpose, &terrain)?;
+        let worker = &mut self.workers[worker];
         worker.job = Job::Rest;
         let passenger = worker.id;
         self.towns[from].wood -= VOYAGE_WOOD;
@@ -2715,6 +2814,56 @@ mod tests {
             c.maritime_events().last().unwrap().kind,
             MaritimeKind::Arrived
         );
+    }
+
+    #[test]
+    fn voyage_preview_uses_first_native_blocker_and_exact_debit_without_mutation() {
+        let (mut c, mut ground) = harbor_fixture();
+        let original = ground.get_cell(12, 10).unwrap();
+        ground
+            .set_cell(
+                12,
+                10,
+                EntropyCell {
+                    water_mu: 640,
+                    ..original
+                },
+            )
+            .unwrap();
+        let previous_food = c.towns[0].food;
+        c.towns[0].food = 0;
+        let read = |x: u16, y: u16| ground.get_cell(x.into(), y.into());
+        let before = c.state_hash();
+        let low = c.voyage_preview(1, 2, VoyagePurpose::Migration, read);
+        assert_eq!(low.blocker, Some(VoyageError::Supplies));
+        assert_eq!(
+            low.food_required,
+            Some(u16::from(c.towns[0].residents) * 2 + VOYAGE_FOOD)
+        );
+        assert_eq!(low.passenger, None);
+        assert_eq!(c.launch_voyage(1, 2, read), Err(VoyageError::Supplies));
+        assert_eq!(c.state_hash(), before);
+        c.towns[0].food = previous_food;
+        let before = c.state_hash();
+        let flooded = c.voyage_preview(1, 2, VoyagePurpose::Migration, read);
+        assert_eq!(flooded.blocker, Some(VoyageError::Harbor));
+        assert_eq!(c.launch_voyage(1, 2, read), Err(VoyageError::Harbor));
+        assert_eq!(c.state_hash(), before);
+        ground.set_cell(12, 10, original).unwrap();
+        let read = |x: u16, y: u16| ground.get_cell(x.into(), y.into());
+        let ready = c.voyage_preview(1, 2, VoyagePurpose::Migration, read);
+        assert_eq!(ready.blocker, None);
+        assert_eq!(ready.wood_cost, VOYAGE_WOOD);
+        assert_eq!(ready.food_cost, VOYAGE_FOOD);
+        assert_eq!(ready.route_edges, Some(6));
+        assert_eq!(c.state_hash(), before);
+        let old = c.towns[0];
+        c.launch_voyage(1, 2, read).unwrap();
+        let voyage = &c.voyages()[0];
+        assert_eq!(Some(voyage.passenger), ready.passenger);
+        assert_eq!(Some(voyage.route.len() - 1), ready.route_edges);
+        assert_eq!(old.wood - c.towns[0].wood, ready.wood_cost);
+        assert_eq!(old.food - c.towns[0].food, ready.food_cost);
     }
 
     #[test]

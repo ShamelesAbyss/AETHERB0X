@@ -722,6 +722,17 @@ fn command(
                 },
             )?;
         }
+        ["VOYAGE_PREVIEW", origin, destination, purpose] => {
+            use aetherbox::civilizations::VoyagePurpose;
+            let purpose = match *purpose {
+                "migration" => VoyagePurpose::Migration,
+                "raid" => VoyagePurpose::Raid,
+                "supply" => VoyagePurpose::Supply,
+                _ => return Err("unknown voyage purpose".into()),
+            };
+            let preview = state.voyage_preview(origin.parse()?, destination.parse()?, purpose);
+            return Ok(format!("OK {preview:?}\n").into_bytes());
+        }
         ["VOYAGE", origin, destination] => {
             journal.commit(
                 state,
