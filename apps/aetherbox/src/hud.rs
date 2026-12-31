@@ -4478,18 +4478,20 @@ mod tests {
             ..Default::default()
         };
         let listed = entries(Category::Towns, true, false);
+        // New optional orders are appended; the three existing bridges must
+        // stay consecutive and immediately before the new controls.
+        let tail = &listed[listed.len() - 5..];
         assert!(matches!(
-            listed[listed.len() - 3].0,
+            tail[0].0,
             Target::Select(Action::BuildFootbridge(BridgeAxis::EastWest))
         ));
         assert!(matches!(
-            listed[listed.len() - 2].0,
+            tail[1].0,
             Target::Select(Action::BuildFootbridge(BridgeAxis::NorthSouth))
         ));
-        assert!(matches!(
-            listed[listed.len() - 1].0,
-            Target::Select(Action::BridgeCaravan)
-        ));
+        assert!(matches!(tail[2].0, Target::Select(Action::BridgeCaravan)));
+        assert!(matches!(tail[3].0, Target::Select(Action::AssignFarmhand)));
+        assert!(matches!(tail[4].0, Target::Select(Action::ClearFarmhand)));
         let initial_wood = w.civilizations().towns()[0].wood;
         assert_eq!(
             hud.footbridge_spec(&w, wet.0, wet.1),
