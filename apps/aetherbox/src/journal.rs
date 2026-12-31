@@ -1,4 +1,4 @@
-//! ABJ1/ABJ2/ABJ3/ABJ4/ABJ5/ABJ6 bounded replay saves. Serialization contains world-space accepted
+//! ABJ1/ABJ2/ABJ3/ABJ4/ABJ5/ABJ6/ABJ7 bounded replay saves. Serialization contains world-space accepted
 //! commands, not view state, engine pointers, queued audio or widget actions.
 use crate::{
     bestiary::{BestiaryError, Kind},
@@ -41,6 +41,7 @@ pub enum Command {
     },
     RecallMigrant(u32),
     SetCivicExpansion(bool),
+    Siltweave(crate::siltweave::SiltweaveSpec),
     Wardglint(crate::wardglint::Request),
     Tornado(crate::tornadoes::StormSpec),
     StarfallScatter {
@@ -228,6 +229,7 @@ pub enum Receipt {
     MigrantLaunched(u32),
     MigrantRecallRequested(u32),
     CivicExpansionSet(bool),
+    SiltweaveSettled(crate::siltweave::SiltweaveReceipt),
     Wardglint(crate::wardglint::Plan),
     Tornado(u32),
     StarfallScattered(crate::StarfallScatterReceipt),
@@ -282,6 +284,7 @@ pub enum JournalError {
     InvalidRecord,
     World(WorldError),
     Bestiary(BestiaryError),
+    Siltweave(crate::siltweave::SiltweaveError),
 }
 
 impl std::fmt::Display for JournalError {
@@ -443,7 +446,7 @@ impl Journal {
         out
     }
 
-    /// Reads a complete bounded ABJ1/ABJ2/ABJ3/ABJ4/ABJ5/ABJ6 history through the existing
+    /// Reads a complete bounded ABJ1/ABJ2/ABJ3/ABJ4/ABJ5/ABJ6/ABJ7 history through the existing
     /// canonical decoder. Does not start a World, execute a tick, authorize
     /// snapshot activation, or substitute for behavioral replay validation.
     pub(crate) fn describe(bytes: &[u8]) -> Result<JournalDescriptor, JournalError> {
@@ -487,7 +490,7 @@ impl Journal {
 
     fn decode(bytes: &[u8]) -> Result<Self, JournalError> {
         if !(HEADER + CHECKSUM..=MAX_BYTES).contains(&bytes.len())
-            || !matches!(&bytes[..4], b"ABJ1" | b"ABJ2" | b"ABJ3" | b"ABJ4" | b"ABJ5" | b"ABJ6")
+            || !matches!(&bytes[..4], b"ABJ1" | b"ABJ2" | b"ABJ3" | b"ABJ4" | b"ABJ5" | b"ABJ6" | b"ABJ7")
             || bytes[15] != 0
         {
             return Err(JournalError::Envelope);
@@ -576,7 +579,9 @@ impl Journal {
 // The highest feature marker must be present. In particular, deleting the
 // order later in a realm cannot downgrade its accepted command history.
 fn journal_magic(entries: &[Entry], imports: usize) -> &'static [u8; 4] {
-    if entries.iter().any(|e| matches!(e.command, Command::SetCivicExpansion(_))) {
+    if entries.iter().any(|e| matches!(e.command, Command::Siltweave(_))) {
+        b"ABJ7"
+    } else if entries.iter().any(|e| matches!(e.command, Command::SetCivicExpansion(_))) {
         b"ABJ6"
     } else if entries.iter().any(|e| {
         matches!(e.command, Command::LaunchMigrant { .. } | Command::RecallMigrant(_))
@@ -617,6 +622,12 @@ fn check_budget(side: u16, tick: u64) -> Result<(), JournalError> {
 
 fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
     let (x, y) = match c {
+        Command::Siltweave(spec) => {
+            if spec.radius > crate::siltweave::MAX_RADIUS {
+                return Err(JournalError::InvalidRecord);
+            }
+            (spec.x, spec.y)
+        }
         Command::SetCivicExpansion(_) => return Ok(()),
         Command::LaunchMigrant { source, worker, x, y } => {
             if source == 0 || worker == 0 {
@@ -907,6 +918,9 @@ fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
 fn apply(w: &mut World, e: Entry) -> Result<Receipt, JournalError> {
     let tick = e.tick;
     Ok(match e.command {
+        Command::Siltweave(spec) => {
+            Receipt::SiltweaveSettled(w.cast_siltweave(spec).map_err(JournalError::Siltweave)?)
+        }
         Command::SetCivicExpansion(enabled) => {
             if w.civic_expansion() == enabled {
                 return Err(JournalError::CommandRejected);
@@ -1191,6 +1205,11 @@ fn encode_entry(e: Entry) -> [u8; RECORD] {
     let mut out = [0u8; RECORD];
     out[..8].copy_from_slice(&e.tick.to_le_bytes());
     let (kind, x, y) = match e.command {
+        Command::Siltweave(spec) => {
+            out[13] = spec.radius;
+            out[14] = encode_enum(&INTENSITIES, spec.intensity);
+            (50, spec.x, spec.y)
+        }
         Command::SetCivicExpansion(enabled) => {
             out[13] = u8::from(enabled);
             (49, 0, 0)
@@ -1573,6 +1592,12 @@ fn decode_entry(bytes: &[u8]) -> Result<Entry, JournalError> {
             y,
         },
         48 => Command::RecallMigrant(u32_at(bytes, 16)),
+        50 => Command::Siltweave(crate::siltweave::SiltweaveSpec {
+            x,
+            y,
+            radius: bytes[13],
+            intensity: decode_enum(&INTENSITIES, bytes[14])?,
+        }),
         49 => Command::SetCivicExpansion(match bytes[13] {
             0 => false,
             1 => true,
@@ -2648,6 +2673,50 @@ mod tests {
         assert_eq!(&v6[HEADER..v5.len() - CHECKSUM], &v5[HEADER..v5.len() - CHECKSUM]);
         assert_eq!(Journal::decode(&v6).unwrap().encode(), v6);
         assert!(Journal::reopen(&v6).is_err(), "wire cannot authorize native orders");
+
+        j.entries.push(Entry { tick: 0, command: Command::Siltweave(crate::siltweave::SiltweaveSpec {
+            x: 8, y: 8, radius: 1, intensity: Intensity::Grand,
+        }) });
+        let v7 = j.encode();
+        assert_eq!(&v7[..4], b"ABJ7");
+        assert_eq!(&v7[HEADER..v6.len() - CHECKSUM], &v6[HEADER..v6.len() - CHECKSUM]);
+        assert_eq!(Journal::decode(&v7).unwrap().encode(), v7);
+        assert!(Journal::reopen(&v7).is_err(), "wire cannot authorize native orders");
+    }
+
+    #[test]
+    fn siltweave_abj7_structural_flags_and_native_no_transfer_do_not_upgrade_old_world() {
+        let mut j = Journal::new(4507, Preset::BoxWorld, 32).unwrap();
+        let mut w = World::new(4507, Preset::BoxWorld, 32).unwrap();
+        let original = j.encode();
+        let original_state = w.canonical_bytes().unwrap();
+        let spec = crate::siltweave::SiltweaveSpec { x: 8, y: 8, radius: 1, intensity: Intensity::Grand };
+        assert!(matches!(j.commit(&mut w, Command::Siltweave(spec)),
+            Err(JournalError::Siltweave(crate::siltweave::SiltweaveError::NoTransfer))));
+        assert_eq!(j.encode(), original);
+        assert_eq!(w.canonical_bytes().unwrap(), original_state);
+
+        // Wire-structured but not authorized by the native world above.
+        j.entries.push(Entry { tick: 0, command: Command::Siltweave(spec) });
+        let fixture = j.encode();
+        assert_eq!(&fixture[..4], b"ABJ7");
+        assert_eq!(Journal::decode(&fixture).unwrap().encode(), fixture);
+        assert!(Journal::reopen(&fixture).is_err());
+        for (offset, value) in [
+            (HEADER + 8, 255), (HEADER + 9, 32), (HEADER + 11, 32),
+            (HEADER + 13, 4), (HEADER + 14, 3), (HEADER + 15, 1), (HEADER + 16, 1),
+            (3, b'1'), (3, b'2'), (3, b'3'), (3, b'4'), (3, b'5'), (3, b'6'), (3, b'8'),
+        ] {
+            let mut bad = fixture.clone();
+            bad[offset] = value;
+            repair_crc(&mut bad);
+            assert!(Journal::decode(&bad).is_err(), "offset {offset}, value {value}");
+        }
+        assert!(Journal::decode(&fixture[..fixture.len() - 1]).is_err());
+        let mut spurious = original;
+        spurious[3] = b'7';
+        repair_crc(&mut spurious);
+        assert!(Journal::decode(&spurious).is_err());
     }
 
     #[test]

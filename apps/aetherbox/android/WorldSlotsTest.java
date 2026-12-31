@@ -75,7 +75,21 @@ public final class WorldSlotsTest {
                 ==WorldSlots.CheckpointStatus.RECOVERY;
         assert WorldSlots.checkpointStatus(v6WithCard,v6WithCard.length-1)
                 ==WorldSlots.CheckpointStatus.RECOVERY;
-        byte[] unsupported=v6.clone();unsupported[3]='7';
+        // ABJ7 shelf shape preflight; only native replay can authorize a cast.
+        byte[] v7=v6.clone();v7[3]='7';v7[28+8]=50;v7[28+14]=2;
+        byte[] v7WithCard=v6WithCard.clone();v7WithCard[3]='7';v7WithCard[28+8]=50;
+        for (byte[] fixture : new byte[][] {v7,v7WithCard}) {
+            Files.write(reopened.path(beta).toPath(),fixture);
+            assert reopened.list().stream().anyMatch(e->e.id.equals(beta)&&!e.recover);
+            assert !WorldSlots.canUseLocalCache(fixture);
+            assert Arrays.equals(Files.readAllBytes(reopened.path(beta).toPath()),fixture);
+        }
+        byte[] emptyV7=header(11L,3);emptyV7[3]='7';
+        assert WorldSlots.checkpointStatus(emptyV7,emptyV7.length)
+                ==WorldSlots.CheckpointStatus.RECOVERY;
+        assert WorldSlots.checkpointStatus(v7WithCard,v7WithCard.length-1)
+                ==WorldSlots.CheckpointStatus.RECOVERY;
+        byte[] unsupported=v7.clone();unsupported[3]='8';
         Files.write(reopened.path(beta).toPath(),unsupported);
         assert reopened.list().stream().anyMatch(e->e.id.equals(beta)
                 &&e.status==WorldSlots.CheckpointStatus.NEWER_FORMAT&&e.recover);
@@ -94,7 +108,7 @@ public final class WorldSlotsTest {
         for(String arg:args){
             Path nativeOutput=Path.of(arg);
             byte[] fromNative=Files.readAllBytes(nativeOutput);
-            assert fromNative[3]=='3'||fromNative[3]=='4'||fromNative[3]=='5'||fromNative[3]=='6';
+            assert fromNative[3]=='3'||fromNative[3]=='4'||fromNative[3]=='5'||fromNative[3]=='6'||fromNative[3]=='7';
             Files.write(reopened.path(beta).toPath(),fromNative);
             assert reopened.list().stream().anyMatch(e->e.id.equals(beta)&&!e.recover);
             byte[] retained=Files.readAllBytes(reopened.path(beta).toPath());

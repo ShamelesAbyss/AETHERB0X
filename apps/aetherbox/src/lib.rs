@@ -60,6 +60,21 @@ pub mod staged_realm_identity;
 #[cfg(test)]
 mod staged_farmhands;
 #[cfg(test)]
+mod migrant_test_support {
+    use crate::{
+        civilizations::{Culture, EventKind},
+        journal::{Command, Journal, Receipt},
+        Preset, Tool, World,
+    };
+
+    pub(crate) mod fixture {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/support/migrant_fixture.rs"
+        ));
+    }
+}
+#[cfg(test)]
 mod staged_civic_policy;
 pub mod staged_world_checkpoint;
 pub mod staged_world_install;
@@ -67,6 +82,7 @@ pub mod studio;
 pub mod studio_species_page;
 pub mod studio_view;
 pub mod terrain;
+pub mod siltweave;
 pub mod tide_call;
 pub mod tornado_art;
 pub mod tornadoes;

@@ -164,15 +164,10 @@ impl CivicPolicy {
 
 #[cfg(test)]
 use crate::{
-    civilizations::{Culture, EventKind},
-    journal::{Command, Journal, Receipt},
+    journal::{Command, Journal},
+    migrant_test_support::fixture,
     Preset, Tool,
 };
-// Shared real-stock ABJ setup used by the already-qualified native council
-// scenarios. Its child fixture resolves migrant_tools.rs in the same folder.
-#[cfg(test)]
-#[path = "../tests/support/migrant_fixture.rs"]
-mod fixture;
 
 #[cfg(test)]
 mod tests {

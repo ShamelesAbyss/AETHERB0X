@@ -45,6 +45,18 @@ Before delivery, execute a clean integrated build, verify the intended platform 
 
 ## Interactive host checkpoints
 
+**Weather → Siltweave** settles suspended sediment from shallow water onto
+adjacent dry soil or sand. It never adds water, sculpts terrain, or creates
+sediment. The Size control sets a circular radius up to three tiles, and
+Force limits the amount moved from each source. If the area has no suitable
+bank or no suspended sediment, the tool changes nothing. Zoom in with terrain
+relief enabled to see the deposit along the water's edge.
+
+Only a successful cast introduces the app-local ABJ7 journal format. Earlier
+journals remain unchanged; an older app shows ABJ7 journals as newer rather
+than attempting to load or replace them. The engine and other applications
+do not use this format.
+
 The Towns menu uses two-tap orders for navigation and diplomacy. Tap a
 populated origin, then a different live settlement. Cancel by changing tools.
 A rejected order preserves the selection for retry and never debits the origin.

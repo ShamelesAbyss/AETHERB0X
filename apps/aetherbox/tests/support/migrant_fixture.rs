@@ -5,7 +5,7 @@ use eidolith::entropy::EntropyMaterial;
 const SIDE: u16 = 32;
 #[path = "migrant_tools.rs"]
 mod tools;
-pub(super) use tools::{edit, HOME, SITE};
+pub(crate) use tools::{edit, HOME, SITE};
 const STOCK_DEADLINE: u64 = 72;
 
 fn prepare_corridor(j: &mut Journal, w: &mut World) {
@@ -46,7 +46,7 @@ fn at_home_candidate(w: &World) -> Option<u32> {
         .min()
 }
 
-pub(super) fn prepared() -> (Journal, World, u32) {
+pub(crate) fn prepared() -> (Journal, World, u32) {
     for seed in [2, 3, 4507] {
         let mut w = World::new(seed, Preset::BoxWorld, SIDE).unwrap();
         let mut j = Journal::new(seed, Preset::BoxWorld, SIDE).unwrap();

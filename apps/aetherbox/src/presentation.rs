@@ -1406,6 +1406,23 @@ impl WorldUi {
             Action::Tornado(spin) => Command::Tornado(self.hud.tornado_spec(x, y, spin)),
             Action::Skyfront(kind) => Command::Skyfront(self.hud.skyfront_spec(x, y, kind)),
             Action::TideCall => Command::Tide(self.hud.tide_spec(x, y)),
+            Action::Siltweave => {
+                use crate::journal::{JournalError, Receipt};
+                use crate::siltweave::SiltweaveError;
+                return match journal
+                    .commit(state, Command::Siltweave(self.hud.siltweave_spec(x, y)))
+                {
+                    Ok(Receipt::SiltweaveSettled(report)) => {
+                        self.hud.set_silt_status(Ok(report));
+                        Ok(Tap::Action(Receipt::SiltweaveSettled(report)))
+                    }
+                    Err(JournalError::Siltweave(SiltweaveError::NoTransfer)) => {
+                        self.hud.set_silt_status(Err(()));
+                        Ok(Tap::Consumed)
+                    }
+                    other => other.map(Tap::Action),
+                };
+            }
             Action::Aethermire => Command::Aethermire { x, y },
             Action::ShepherdPull => Command::ShepherdPull { x, y },
             Action::RuneOfChance => Command::RuneOfChance { x, y },
@@ -2368,17 +2385,11 @@ mod farmhand_hud_tests {
 mod migrate_hud_tests {
     use super::*;
     use crate::{
-        civilizations::{Culture, EventKind, MigrationPhase},
+        civilizations::{Culture, MigrationPhase},
         journal::{Command, Journal, Receipt},
-        Preset, Tool,
+        migrant_test_support::fixture,
+        Preset,
     };
-
-    mod fixture {
-        include!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/support/migrant_fixture.rs"
-        ));
-    }
 
     #[test]
     fn civic_expansion_is_explicit_off_by_default_and_round_trips_from_compact_hud() {
@@ -2696,4 +2707,50 @@ mod migrate_hud_tests {
         assert_eq!(journal.encode(), before);
         assert_eq!(world.canonical_bytes().unwrap(), canonical);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn siltweave_weather_hud_reports_no_transfer_on_dry_native_terrain() {
+    use crate::{journal::Journal, Preset};
+    let (seed, preset, side) = (9, Preset::BoxWorld, 32);
+    let mut world = World::new(seed, preset, side).unwrap();
+    let mut journal = Journal::new(seed, preset, side).unwrap();
+    let camera = Camera::fit(side, [320, 440]);
+    let pane = [320, 440];
+    let mut ui = WorldUi::default();
+    let before = journal.encode();
+    let old_state = world.canonical_bytes().unwrap();
+    for menu in [true, false] {
+        let mut reached = false;
+        for _ in 0..12 {
+            let (point, wanted) = ui.hud.silt_test_control(pane, menu);
+            assert_eq!(
+                ui.tap(&mut world, &mut journal, camera, pane, point)
+                    .unwrap(),
+                Tap::Consumed
+            );
+            if wanted {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "compact Weather menu paging");
+    }
+    assert_eq!(ui.hud.siltweave_spec(16, 12).radius, 1);
+    let [x, y] = camera.origin(pane);
+    let tile = [x + 16.5 * camera.pitch(), y + 12.5 * camera.pitch()];
+    assert_eq!(world.cell(16, 12).unwrap().water_mu, 0);
+    assert_eq!(
+        ui.tap(&mut world, &mut journal, camera, pane, tile)
+            .unwrap(),
+        Tap::Consumed
+    );
+    assert_eq!(
+        ui.hud.silt_test_status(pane).as_deref(),
+        Some("Silt: No deposit")
+    );
+    assert_eq!(&before[..4], b"ABJ1");
+    assert_eq!(journal.encode(), before);
+    assert_eq!(world.canonical_bytes().unwrap(), old_state);
 }

@@ -222,6 +222,7 @@ pub enum Action {
     RuneOfChance,
     Aethermire,
     TideCall,
+    Siltweave,
     Skyfront(FrontKind),
     Tornado(Spin),
     Found(Culture),
@@ -649,6 +650,7 @@ pub struct Hud {
     farmhand_town: Option<u32>,
     farmhand_status: Option<FarmhandStatus>,
     farmhand_notice: Option<&'static str>,
+    silt_status: Option<Result<crate::siltweave::SiltweaveReceipt, ()>>,
     migrant: Option<MigrantStage>,
     migrant_notice: Option<&'static str>,
     migrant_display: Option<MigrantDisplay>,
@@ -679,6 +681,7 @@ impl Default for Hud {
             farmhand_town: None,
             farmhand_status: None,
             farmhand_notice: None,
+            silt_status: None,
             migrant: None,
             migrant_notice: None,
             migrant_display: None,
@@ -857,6 +860,7 @@ fn entries(category: Category, paused: bool, scene_page_ready: bool) -> Vec<Entr
                 Select(Action::Tornado(Spin::CounterClockwise)),
                 "Tornado CCW",
             ),
+            (Select(Action::Siltweave), "Siltweave"),
         ],
         Category::Life => vec![
             power(Power::SeedBlessing, "Seed bless"),
@@ -1164,6 +1168,62 @@ impl Hud {
             half_width,
             steps,
         }
+    }
+
+    pub(crate) fn siltweave_spec(self, x: u16, y: u16) -> crate::siltweave::SiltweaveSpec {
+        let (radius, intensity) = self.brush().map_or((1, Intensity::Steady), |brush| {
+            (
+                brush.radius.min(crate::siltweave::MAX_RADIUS),
+                brush.intensity,
+            )
+        });
+        crate::siltweave::SiltweaveSpec {
+            x,
+            y,
+            radius,
+            intensity,
+        }
+    }
+
+    pub(crate) fn set_silt_status(
+        &mut self,
+        status: Result<crate::siltweave::SiltweaveReceipt, ()>,
+    ) {
+        self.silt_status = Some(status);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn silt_test_control(self, pane: [u16; 2], menu: bool) -> ([f32; 2], bool) {
+        let layout = self.layout(pane).unwrap();
+        let wanted = layout.buttons.iter().find(|b| match b.target {
+            Target::Category(Category::Weather) => menu,
+            Target::Select(Action::Siltweave) => !menu,
+            _ => false,
+        });
+        let button = wanted
+            .or_else(|| {
+                layout
+                    .buttons
+                    .iter()
+                    .find(|b| matches!(b.target, Target::Next))
+            })
+            .expect("weather control or actual pager");
+        (
+            [
+                f32::from(button.rect.x) + 1.0,
+                f32::from(button.rect.y) + 1.0,
+            ],
+            wanted.is_some(),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn silt_test_status(self, pane: [u16; 2]) -> Option<String> {
+        self.layout(pane)?
+            .buttons
+            .into_iter()
+            .find(|b| matches!(b.target, Target::Select(Action::Siltweave)))
+            .map(|b| b.text)
     }
 
     pub fn naval_origin(self) -> Option<u32> {
@@ -1917,6 +1977,7 @@ impl Hud {
             RuneOfChance => "Rune of chance",
             Aethermire => "Aethermire",
             TideCall => "Tide call",
+            Siltweave => "Siltweave",
             Skyfront(FrontKind::Rain) => "Rain front",
             Skyfront(FrontKind::Snow) => "Snow front",
             Tornado(Spin::Clockwise) => "Tornado clockwise",
@@ -2035,6 +2096,22 @@ impl Hud {
                 return format!("Migrant #{} · worker #{} · {}", m.lease, m.worker, m.phase);
             }
         }
+        if self.selected == Siltweave {
+            return match self.silt_status {
+                Some(Ok(receipt)) => format!(
+                    "Silt {} mu · {} sources / {} banks",
+                    receipt.settled_mu, receipt.source_tiles, receipt.bank_tiles
+                ),
+                Some(Err(())) => "No shallow silt with an eligible bank".into(),
+                None => {
+                    let spec = self.siltweave_spec(0, 0);
+                    format!(
+                        "Siltweave: Tap shallows · disk {} · {:?}",
+                        spec.radius, spec.intensity
+                    )
+                }
+            };
+        }
         let hint = match self.selected {
             Naval(_) | Caravan if self.naval_origin.is_some() => "Tap destination town",
             Caravan => "Tap trade origin",
@@ -2053,6 +2130,7 @@ impl Hud {
             Ward | ReleaseControl => "Tap boss part",
             Drive => "Tap Flintskitter to steer",
             TideCall => "Aim then tap existing water",
+            Siltweave => "Tap shallow silt",
             Skyfront(_) | Tornado(_) => "Aim then tap to start",
             SendSettlers(_) => "Travels before founding",
             Fortify => "Tap an owned town",
@@ -2222,6 +2300,14 @@ impl Hud {
                         }
                         .into()
                     }
+                    Target::Select(Action::Siltweave) => match self.silt_status {
+                        Some(Ok(report)) => format!("Silt {} mu", report.settled_mu),
+                        Some(Err(())) => "Silt: No deposit".into(),
+                        None if self.selected == Action::Siltweave => {
+                            format!("Silt r{}", self.siltweave_spec(0, 0).radius)
+                        }
+                        None => label.into(),
+                    },
                     Target::TraitValue => format!("Trait {}%", self.trait_value_permille / 10),
                     _ => label.into(),
                 };
@@ -2325,6 +2411,9 @@ impl Hud {
         };
         match b.target {
             Target::Category(cat) => {
+                if self.category != cat {
+                    self.silt_status = None;
+                }
                 if self.migrant_mode() {
                     self.cancel_migrant();
                     self.selected = Action::Inspect;
@@ -2355,6 +2444,7 @@ impl Hud {
                 self.page = 0;
             }
             Target::Select(action) => {
+                self.silt_status = None;
                 self.cancel_migrant();
                 self.farmhand_feedback(None, None);
                 self.cancel_wardglint();
@@ -2409,6 +2499,7 @@ impl Hud {
                 };
             }
             Target::Radius => {
+                self.silt_status = None;
                 let mut brush = self.brush_setting();
                 brush.radius = self.brush.map_or(2, |old| (old.radius + 1) % 7);
                 if brush.radius == 0 {
@@ -2419,6 +2510,7 @@ impl Hud {
                 self.brush = Some(brush);
             }
             Target::Intensity => {
+                self.silt_status = None;
                 let mut brush = self.brush_setting();
                 brush.intensity = match self.brush.map(|b| b.intensity) {
                     None | Some(Intensity::Grand) => Intensity::Gentle,
@@ -2538,6 +2630,7 @@ impl Hud {
             Action::RuneOfChance => ActionResult::Chance(godcraft::rune_of_chance(world, x, y)?),
             Action::Aethermire => ActionResult::Aethermire(world.cast_mire(x, y)?),
             Action::TideCall => ActionResult::Tide(world.cast_tide(self.tide_spec(x, y))?),
+            Action::Siltweave => ActionResult::Rejected, // portable journal owns this command
             Action::Tornado(spin) => {
                 ActionResult::Tornado(world.cast_tornado(self.tornado_spec(x, y, spin))?)
             }

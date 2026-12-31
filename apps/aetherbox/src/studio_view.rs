@@ -270,6 +270,99 @@ fn terrain_gradient(
     std::array::from_fn(|i| (color[i] + other[i]) * 0.5)
 }
 
+// Only an exposed settled deposit next to actual shallow water paints a
+// silt lip; suspended sediment and general-purpose terrain tint are inert.
+const MAX_SILT_QUADS: usize = 64;
+const SILT_MIN_PITCH: f32 = 12.0;
+
+fn silt_bank(
+    grid: &TerrainGrid,
+    tile: [u16; 2],
+    c: EntropyCell,
+    bounds: [f32; 4],
+    pane: [u16; 2],
+    out: &mut Vec<LumenQuadInstance>,
+) {
+    use eidolith::entropy::EntropyMaterial::{Sand, Soil};
+    let [x, y] = tile;
+    if out.len() >= MAX_SILT_QUADS
+        || grid.stride != 1
+        || c.deposited_sediment_mu == 0
+        || c.water_mu != 0
+        || !matches!(c.material, Soil | Sand)
+        || c.burning
+        || c.is_pillar
+        || c.ice_mu != 0
+        || c.lava_mu != 0
+    {
+        return;
+    }
+    // Select one physical edge, favoring the closest live shallow surface
+    // in elevation; the array order breaks ties independently of camera pan.
+    let Some(face) = [(0, -1), (-1, 0), (1, 0), (0, 1)]
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, (dx, dy))| {
+            let (_, _, n) = grid.at(x, y, dx, dy)?;
+            let rise = i64::from(c.elevation_cm) - i64::from(n.elevation_cm);
+            ((0..=32).contains(&rise)
+                && (1..=300).contains(&n.water_mu)
+                && !n.burning
+                && !n.is_pillar
+                && n.ice_mu == 0
+                && n.lava_mu == 0)
+                .then_some((rise, i))
+        })
+        .min()
+        .map(|(_, face)| face)
+    else {
+        return;
+    };
+    let [px, py, ex, ey] = bounds;
+    let mass = c.deposited_sediment_mu.min(96) as f32 / 96.0;
+    let width = 0.065 + mass * 0.14;
+    let alpha = 0.23 + mass * 0.28;
+    let [r, g, b] = if c.material == Sand {
+        [0.54, 0.38, 0.23]
+    } else {
+        [0.58, 0.42, 0.27]
+    };
+    let chip = if (x ^ y) & 1 == 0 {
+        [0.24, 0.70]
+    } else {
+        [0.35, 0.78]
+    };
+    for (l, h, from, to, opacity) in [
+        (0.11, 0.89, 0.02, width, alpha),
+        (chip[0], chip[1], width * 0.78, width + 0.06, alpha * 0.51),
+    ] {
+        if out.len() >= MAX_SILT_QUADS {
+            break;
+        }
+        let [u0, v0, u1, v1] = match face {
+            0 => [l, from, h, to],
+            1 => [from, l, to, h],
+            2 => [1. - to, l, 1. - from, h],
+            _ => [l, 1. - to, h, 1. - from],
+        };
+        if let Some(mut q) = (Drawing {
+            bounds: [
+                px + (ex - px) * u0,
+                py + (ey - py) * v0,
+                px + (ex - px) * u1,
+                py + (ey - py) * v1,
+            ],
+            uv: [0., 0., 1., 1.],
+            color: [r, g, b, opacity],
+        })
+        .clipped(pane)
+        {
+            q.flags = 0;
+            out.push(q);
+        }
+    }
+}
+
 /// Draw solid legacy terrain below the texture LOD or if the studio is absent.
 /// At native detail actual cells choose material and measured vegetation; caller
 /// overlays get priority over ambient trees. Packet order remains terrain first,
@@ -340,6 +433,7 @@ pub(crate) fn build_studio_frame_with_relief(
     let grid = TerrainGrid::new(side, stride, [left, top, right, bottom], &mut get);
     let mut ground = Vec::new();
     let mut flora = Vec::new();
+    let mut silt = Vec::new();
     for y in aligned(top, bottom) {
         for x in aligned(left, right) {
             let Some(c) = grid.get(x, y) else {
@@ -351,6 +445,9 @@ pub(crate) fn build_studio_frame_with_relief(
                 origin[0] + f32::from(x.saturating_add(stride).min(side)) * pitch,
                 origin[1] + f32::from(y.saturating_add(stride).min(side)) * pitch,
             ];
+            if detail.relief && pitch >= SILT_MIN_PITCH {
+                silt_bank(&grid, [x, y], c, bounds, pane, &mut silt);
+            }
             let key = StudioFrame::terrain(&c);
             let color = art_shade(&grid, x, y, c);
             let top_color = terrain_gradient(&grid, x, y, c, color, -1);
@@ -413,6 +510,8 @@ pub(crate) fn build_studio_frame_with_relief(
             }
         }
     }
+    silt.truncate((MAX_FRAME_QUADS - OVERLAY_QUOTA).saturating_sub(ground.len()));
+    ground.extend(silt);
     if detail.relief {
         crate::relief_shading::append(
             side,
@@ -581,5 +680,65 @@ mod tests {
         );
         assert!(!plain.is_empty());
         assert!(plain.iter().all(|q| q.flags == 0));
+    }
+}
+
+#[cfg(test)]
+mod native_silt_bank_tests {
+    use super::*;
+    use eidolith::entropy::EntropyMaterial::Sand;
+
+    #[test]
+    fn only_exposed_settled_silt_reaches_bank_quads() {
+        let pane = [512, 512];
+        let camera = Camera::fit(32, pane);
+        let atlas = StudioAtlas::bake(9181).unwrap();
+        let draw = |settled, suspended, bank_water, neighbor_water, ice, enabled| {
+            build_studio_frame_with_relief(
+                32,
+                camera,
+                pane,
+                Some(&atlas),
+                GroundDetail {
+                    relief: enabled,
+                    paths: None,
+                    bridges: &[],
+                },
+                |x, y| {
+                    Some(EntropyCell {
+                        material: Sand,
+                        deposited_sediment_mu: if (x, y) == (16, 16) { settled } else { 0 },
+                        sediment_suspended_mu: if (x, y) == (16, 16) { suspended } else { 0 },
+                        water_mu: match (x, y) {
+                            (16, 16) => bank_water,
+                            (16, 15) => neighbor_water,
+                            _ => 0,
+                        },
+                        ice_mu: if (x, y) == (16, 16) { ice } else { 0 },
+                        ..EntropyCell::default()
+                    })
+                },
+                std::iter::empty(),
+            )
+        };
+        let before = draw(0, 24, 0, 80, 0, true);
+        assert_eq!(before, draw(0, 0, 0, 80, 0, true));
+        let after = draw(24, 0, 0, 80, 0, true);
+        let added: Vec<_> = after.iter().filter(|q| !before.contains(q)).collect();
+        assert_eq!(after.len(), before.len() + 2);
+        assert!(before.iter().all(|q| after.contains(q)));
+        assert_eq!(added.len(), 2);
+        assert!(added.iter().all(|q| q.flags == 0
+            && q.x0 >= 256.0
+            && q.x1 <= 272.0
+            && q.y0 >= 256.0
+            && q.y1 < 261.0));
+        for (bank_water, neighbor_water, ice) in [(24, 80, 0), (0, 0, 0), (0, 80, 1), (0, 350, 0)] {
+            assert_eq!(
+                draw(24, 0, bank_water, neighbor_water, ice, true),
+                draw(0, 0, bank_water, neighbor_water, ice, true)
+            );
+        }
+        assert_eq!(draw(24, 0, 0, 80, 0, false), draw(0, 0, 0, 80, 0, false));
     }
 }
