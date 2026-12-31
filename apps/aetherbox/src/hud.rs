@@ -12,6 +12,7 @@ use crate::{
     journal::Brush,
     powers::{self, Age, BrushShape, Direction, Intensity, Power, PowerInput},
     runic_patterns::{Rule, Stamp},
+    skyfronts::{self, FrontKind, FrontSpec},
     specimen_studio::CatalogEntry,
     tide_call::{TideReceipt, TideSpec, MAX_HALF_WIDTH, MAX_REACH},
     trait_book::TraitSlot,
@@ -34,14 +35,20 @@ pub enum FieldChoice {
     RootedBotanical,
     CrystallineOctopod,
     OceanicPelagic,
+    VerdantCervid,
+    FungalMyceloid,
+    VolcanicCarapace,
 }
 
 impl FieldChoice {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 7] = [
         Self::VerdantHexapod,
         Self::RootedBotanical,
         Self::CrystallineOctopod,
         Self::OceanicPelagic,
+        Self::VerdantCervid,
+        Self::FungalMyceloid,
+        Self::VolcanicCarapace,
     ];
     pub const fn entry(self) -> CatalogEntry {
         let (kingdom, plan) = match self {
@@ -49,6 +56,9 @@ impl FieldChoice {
             Self::RootedBotanical => (KingdomId::VerdantWoodlands, BodyPlan::BotanicalAmbulatory),
             Self::CrystallineOctopod => (KingdomId::CrystallineCaverns, BodyPlan::OctopodArachnid),
             Self::OceanicPelagic => (KingdomId::OceanicAbyssal, BodyPlan::AquaticPelagic),
+            Self::VerdantCervid => (KingdomId::VerdantWoodlands, BodyPlan::CervidQuadruped),
+            Self::FungalMyceloid => (KingdomId::BioluminescentFungal, BodyPlan::MyceloidBiped),
+            Self::VolcanicCarapace => (KingdomId::VolcanicExtreme, BodyPlan::ArmoredCarapace),
         };
         CatalogEntry { kingdom, plan }
     }
@@ -64,6 +74,9 @@ impl FieldChoice {
             Self::RootedBotanical => 2,
             Self::CrystallineOctopod => 3,
             Self::OceanicPelagic => 4,
+            Self::VerdantCervid => 5,
+            Self::FungalMyceloid => 6,
+            Self::VolcanicCarapace => 7,
         };
         let mut n = world_seed
             ^ tick.rotate_left(27)
@@ -80,13 +93,20 @@ impl FieldChoice {
             Self::RootedBotanical => "Rooted sprout",
             Self::CrystallineOctopod => "Crystal octo",
             Self::OceanicPelagic => "Pelagic",
+            Self::VerdantCervid => "Field cervid",
+            Self::FungalMyceloid => "Field myceloid",
+            Self::VolcanicCarapace => "Field carapace",
         }
     }
     const fn hint(self) -> &'static str {
         match self {
-            Self::VerdantHexapod | Self::RootedBotanical => "Tap temperate canopy",
+            Self::VerdantHexapod | Self::RootedBotanical | Self::VerdantCervid => {
+                "Tap temperate canopy"
+            }
             Self::CrystallineOctopod => "Tap mineral shelf",
             Self::OceanicPelagic => "Tap open water",
+            Self::FungalMyceloid => "Tap damp forest floor",
+            Self::VolcanicCarapace => "Tap cooled volcanic ground",
         }
     }
 }
@@ -167,6 +187,7 @@ pub enum Action {
     RuneOfChance,
     Aethermire,
     TideCall,
+    Skyfront(FrontKind),
     Found(Culture),
     SendSettlers(Culture),
     Fortify,
@@ -184,6 +205,7 @@ pub enum Action {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HudCommand {
+    ToggleAgeCycle,
     SetAge(Age),
     Step,
     TogglePause,
@@ -298,6 +320,7 @@ pub enum ActionResult {
     Chance(ChanceReceipt),
     Aethermire(u16),
     Tide(TideReceipt),
+    Skyfront(u32),
     Settlement(u32),
     Settlers(u64),
     Fortified(u32),
@@ -391,7 +414,7 @@ pub fn run_command(world: &mut World, command: HudCommand) -> Result<bool, World
             Ok(true)
         }
         // Continuous scheduling belongs to the input/render host.
-        HudCommand::TogglePause => Ok(false),
+        HudCommand::TogglePause | HudCommand::ToggleAgeCycle => Ok(false),
     }
 }
 
@@ -407,6 +430,7 @@ pub struct Hud {
     diplomacy_origin: Option<u32>,
     paused: bool,
     scene_page_ready: bool,
+    age_cycle_enabled: bool,
     trait_value_permille: u16,
     accessibility_scale_tenths: Option<u8>,
 }
@@ -423,6 +447,7 @@ impl Default for Hud {
             diplomacy_origin: None,
             paused: true,
             scene_page_ready: false,
+            age_cycle_enabled: false,
             trait_value_permille: 500,
             accessibility_scale_tenths: None,
         }
@@ -589,6 +614,8 @@ fn entries(category: Category, paused: bool, scene_page_ready: bool) -> Vec<Entr
             (Select(Action::TideCall), "Tide call"),
             (Select(Action::Gale(Spin::Clockwise)), "Gale CW"),
             (Select(Action::Gale(Spin::CounterClockwise)), "Gale CCW"),
+            (Select(Action::Skyfront(FrontKind::Rain)), "Rain front"),
+            (Select(Action::Skyfront(FrontKind::Snow)), "Snow front"),
         ],
         Category::Life => vec![
             power(Power::SeedBlessing, "Seed bless"),
@@ -665,6 +692,7 @@ fn entries(category: Category, paused: bool, scene_page_ready: bool) -> Vec<Entr
             .chain([
                 (Select(Summon(CalamityKind::Cindercoil)), "Cindercoil"),
                 (Select(Summon(CalamityKind::Flintskitter)), "Flintskitter"),
+                (Target::Command(HudCommand::ToggleAgeCycle), "Auto ages"),
             ])
             .collect(),
         Category::Inspect => vec![
@@ -733,6 +761,14 @@ fn page_capacity([w, h]: [u16; 2]) -> usize {
 }
 
 impl Hud {
+    pub fn set_age_cycle_enabled(&mut self, enabled: bool) {
+        self.age_cycle_enabled = enabled;
+    }
+
+    pub fn age_cycle_enabled(self) -> bool {
+        self.age_cycle_enabled
+    }
+
     pub fn set_scene_page_ready(&mut self, ready: bool) {
         if self.scene_page_ready == ready {
             return;
@@ -799,6 +835,30 @@ impl Hud {
             half_width,
             reach,
             intensity,
+        }
+    }
+
+    /// Aim is cardinal, Size sets the strip width and travel distance.
+    /// Force changes travel distance only, not rain or chill per cell.
+    pub fn skyfront_spec(self, x: u16, y: u16, kind: FrontKind) -> FrontSpec {
+        let (half_width, steps) = self.brush().map_or((1, 6), |brush| {
+            let length = 1 + brush.radius.saturating_mul(match brush.intensity {
+                Intensity::Gentle => 1,
+                Intensity::Steady => 2,
+                Intensity::Grand => 3,
+            });
+            (
+                brush.radius.min(skyfronts::MAX_HALF_WIDTH),
+                length.min(skyfronts::MAX_STEPS),
+            )
+        });
+        FrontSpec {
+            x,
+            y,
+            direction: self.direction,
+            kind,
+            half_width,
+            steps,
         }
     }
 
@@ -916,6 +976,8 @@ impl Hud {
             RuneOfChance => "Rune of chance",
             Aethermire => "Aethermire",
             TideCall => "Tide call",
+            Skyfront(FrontKind::Rain) => "Rain front",
+            Skyfront(FrontKind::Snow) => "Snow front",
             Found(c) => c.name(),
             SendSettlers(c) => settler_label(c),
             Fortify => "Fortify",
@@ -952,6 +1014,7 @@ impl Hud {
             Ward | ReleaseControl => "Tap boss part",
             Drive => "Tap Flintskitter to steer",
             TideCall => "Aim then tap existing water",
+            Skyfront(_) => "Aim then tap to start",
             SendSettlers(_) => "Travels before founding",
             Fortify => "Tap an owned town",
             PlantCrop => "Tap owned soil",
@@ -1065,6 +1128,12 @@ impl Hud {
                         Some(Intensity::Gentle) => "Force gentle",
                         Some(Intensity::Steady) => "Force steady",
                         Some(Intensity::Grand) => "Force grand",
+                    }
+                    .into(),
+                    Target::Command(HudCommand::ToggleAgeCycle) => if self.age_cycle_enabled {
+                        "Auto ages On"
+                    } else {
+                        "Auto ages Off"
                     }
                     .into(),
                     Target::TraitValue => format!("Trait {}%", self.trait_value_permille / 10),
@@ -1293,6 +1362,9 @@ impl Hud {
             Action::RuneOfChance => ActionResult::Chance(godcraft::rune_of_chance(world, x, y)?),
             Action::Aethermire => ActionResult::Aethermire(world.cast_mire(x, y)?),
             Action::TideCall => ActionResult::Tide(world.cast_tide(self.tide_spec(x, y))?),
+            Action::Skyfront(kind) => {
+                ActionResult::Skyfront(world.cast_skyfront(self.skyfront_spec(x, y, kind))?)
+            }
             Action::Found(culture) => world
                 .found(culture, x, y)
                 .map_or(ActionResult::Rejected, ActionResult::Settlement),
@@ -1442,6 +1514,7 @@ impl Hud {
                 Target::Category(cat) => cat == self.category && self.open,
                 Target::Select(action) => action == self.selected,
                 Target::Command(HudCommand::SetAge(a)) => a == age,
+                Target::Command(HudCommand::ToggleAgeCycle) => self.age_cycle_enabled,
                 Target::Shape | Target::Radius | Target::Intensity => self.brush.is_some(),
                 _ => false,
             };
@@ -2845,6 +2918,114 @@ mod tests {
         assert!(party.path().len() > 1);
     }
     #[test]
+    fn moving_weather_choices_share_aim_and_clamp_size_to_native_limits() {
+        let mut hud = Hud {
+            category: Category::Weather,
+            ..Hud::default()
+        };
+        assert_eq!(
+            hud.skyfront_spec(1, 2, FrontKind::Rain),
+            FrontSpec {
+                x: 1,
+                y: 2,
+                direction: Direction::East,
+                kind: FrontKind::Rain,
+                half_width: 1,
+                steps: 6,
+            }
+        );
+        hud.direction = Direction::South;
+        hud.brush = Some(Brush {
+            shape: BrushShape::Ring,
+            radius: 6,
+            intensity: Intensity::Grand,
+        });
+        let spec = hud.skyfront_spec(7, 8, FrontKind::Snow);
+        assert_eq!(
+            (spec.x, spec.y, spec.direction, spec.kind),
+            (7, 8, Direction::South, FrontKind::Snow)
+        );
+        assert_eq!(
+            (spec.half_width, spec.steps),
+            (skyfronts::MAX_HALF_WIDTH, skyfronts::MAX_STEPS)
+        );
+        hud.brush = Some(Brush {
+            shape: BrushShape::Point,
+            radius: 0,
+            intensity: Intensity::Gentle,
+        });
+        let spec = hud.skyfront_spec(7, 8, FrontKind::Rain);
+        assert_eq!((spec.half_width, spec.steps), (0, 1));
+        let pane = [420, 390];
+        let mut live = World::new(313, Preset::BoxWorld, 32).unwrap();
+        for kind in [FrontKind::Rain, FrontKind::Snow] {
+            for _ in 0..8 {
+                let layout = hud.layout(pane).unwrap();
+                if let Some(b) = layout
+                    .buttons
+                    .iter()
+                    .find(|b| matches!(b.target, Target::Select(Action::Skyfront(k)) if k == kind))
+                {
+                    assert_eq!(
+                        hud.tap(pane, b.rect.x.into(), b.rect.y.into()),
+                        HudHit::Consumed
+                    );
+                    break;
+                }
+                hit(
+                    TargetMatching(|t| matches!(t, Target::Next)),
+                    &mut hud,
+                    pane,
+                );
+            }
+            assert_eq!(hud.selected(), Action::Skyfront(kind));
+            let xy = if kind == FrontKind::Rain {
+                (7, 8)
+            } else {
+                (10, 8)
+            };
+            assert!(matches!(
+                hud.dispatch(&mut live, xy.0, xy.1),
+                Ok(ActionResult::Skyfront(_))
+            ));
+        }
+    }
+    #[test]
+    fn auto_age_button_waits_for_authoritative_confirmation() {
+        let mut hud = Hud {
+            category: Category::Ages,
+            ..Hud::default()
+        };
+        let pane = [420, 390];
+        for _ in 0..8 {
+            let layout = hud.layout(pane).unwrap();
+            if let Some(button) = layout
+                .buttons
+                .iter()
+                .find(|b| matches!(b.target, Target::Command(HudCommand::ToggleAgeCycle)))
+            {
+                assert_eq!(button.text, "Auto ages Off");
+                let (x, y) = (button.rect.x.into(), button.rect.y.into());
+                assert_eq!(
+                    hud.tap(pane, x, y),
+                    HudHit::Command(HudCommand::ToggleAgeCycle)
+                );
+                assert!(!hud.age_cycle_enabled());
+                hud.set_age_cycle_enabled(true);
+                assert!(hud.age_cycle_enabled());
+                let layout = hud.layout(pane).unwrap();
+                assert!(layout.buttons.iter().any(|b| b.text == "Auto ages On"));
+                return;
+            }
+            hit(
+                TargetMatching(|t| matches!(t, Target::Next)),
+                &mut hud,
+                pane,
+            );
+        }
+        panic!("auto ages control was unreachable");
+    }
+    #[test]
     fn trait_tools_display_exact_value_and_modify_only_the_touched_live_bestiary_actor() {
         let mut hud = Hud {
             category: Category::Inspect,
@@ -2943,7 +3124,7 @@ mod tests {
                 .iter()
                 .filter(filter)
                 .count(),
-            4
+            7
         );
         let pane = [420, 390];
         for _ in 0..8 {

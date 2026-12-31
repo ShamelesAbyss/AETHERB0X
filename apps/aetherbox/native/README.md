@@ -1,7 +1,7 @@
 # AETHERB0X offscreen LUMEN proof
 This opt-in C++17 CLI consumes the application's ABQ1 packets and draws against pinned
 EIDOLITH LUMEN vertex and fragment SPIR-V. It never builds or links a second simulation,
-never creates a window or swapchain, and cannot establish live frame pacing or panel output.
+does not create a window or swapchain in its offscreen mode, and cannot establish panel output.
 The target is RGBA8 UNORM with alpha blending, identity orientation and zero time/quality.
 The four shader descriptors are valid dummy textures because stage-one packets are solid
 (flags=0). The output is a transfer readback in PPM (RGB). Unlike a CPU screenshot, shader
@@ -74,3 +74,24 @@ This requires successful rendering and readback of the **actual procedural textu
 The same frame is drawn again with every texture selector cleared; zero changed pixels
 fails qualification. The comparison is against the no-texture GPU variant, not a CPU
 image. The run does not create a window or establish WSI acceptance.
+
+## Display-server-free Linux WSI proof
+
+```sh
+env -u DISPLAY -u WAYLAND_DISPLAY /tmp/aetherbox-lumen-proof --headless-wsi \
+  "$(realpath apps/aetherbox/target/debug/aetherbox)" 4507 continents
+```
+
+Requires a Vulkan ICD exposing `VK_EXT_headless_surface`, `VK_KHR_surface`, and
+`VK_KHR_swapchain`, plus a graphics/present queue and compatible blit formats. There
+is no SDL window or display-server connection. The local game child supplies native
+terrain, procedural atlas and quad packets. The renderer acquires an image, submits
+the stock LUMEN draw and blits its RGBA render target to the actual swapchain image,
+then presents with an image-owned semaphore. A readback of that same **source** image
+checks non-flat, changing pixels; this is not swapchain readback or panel scanout.
+
+The proof counts eight accepted presents and recreates the swapchain
+(requested 512×384 then 384×512; check `recreated_extent=yes` for a verified
+resolution change). The success line is `AETHERB0X_HEADLESS_WSI_PASS`; exit code
+77 is unsupported, not a pass. Software Vulkan validation of this path does not
+verify a display compositor, Android, actual refresh rate, or panel output.

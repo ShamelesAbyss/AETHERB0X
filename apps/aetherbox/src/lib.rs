@@ -25,6 +25,7 @@ pub mod runic_patterns;
 pub mod settlement_architecture;
 pub mod settlers;
 pub mod shorecraft;
+pub mod skyfronts;
 pub mod snapshots;
 pub mod soundscape;
 pub mod specimen_gallery;
@@ -77,6 +78,7 @@ pub enum WorldError {
     BiomeRejected(biome_brush::BiomeReject),
     MireRejected(aethermire::MireError),
     TideRejected(tide_call::TideError),
+    SkyfrontRejected(skyfronts::FrontError),
     FieldRejected(field_specimens::FieldError),
     SettlerRejected(settlers::SettlerError),
     CropRejected(crop_plots::CropError),
@@ -166,11 +168,13 @@ pub struct World {
     bestiary: bestiary::Bestiary,
     age: powers::PowerState,
     age_changes: VecDeque<AgeChange>,
+    age_cycle: Option<u64>,
     sounds: VecDeque<soundscape::SoundEvent>,
     next_sound_id: u64,
     civilizations: civilizations::Civilizations,
     previous_animals: BTreeMap<u64, (u16, u16)>,
     previous_exotics: BTreeMap<u32, (u16, u16)>,
+    previous_boats: BTreeMap<u32, (u16, u16)>,
     calamities: calamities::Calamities,
     extinctions: VecDeque<(u64, bestiary::Kind)>,
     charters: BTreeMap<u64, u32>,
@@ -183,6 +187,8 @@ pub struct World {
     exotics: Option<exotics::ExtraFauna>,
     runes: runic_patterns::RunicPatterns,
     mire: aethermire::Aethermire,
+    skyfronts: Option<skyfronts::Skyfronts>,
+    skyfront_receipts: VecDeque<(u64, skyfronts::FrontReceipt)>,
     field: Option<field_specimens::FieldSpecimens>,
     field_previous: BTreeMap<u64, (u16, u16)>,
     settlers: Option<settlers::Settlers>,
@@ -247,11 +253,13 @@ impl World {
             bestiary: bestiary::Bestiary::new(seed, side),
             age: powers::PowerState::default(),
             age_changes: VecDeque::with_capacity(32),
+            age_cycle: None,
             sounds: VecDeque::new(),
             next_sound_id: 1,
             civilizations: civilizations::Civilizations::new(seed, side),
             previous_animals: BTreeMap::new(),
             previous_exotics: BTreeMap::new(),
+            previous_boats: BTreeMap::new(),
             calamities: calamities::Calamities::new(side),
             extinctions: VecDeque::new(),
             charters: BTreeMap::new(),
@@ -264,6 +272,8 @@ impl World {
             exotics: None,
             runes: runic_patterns::RunicPatterns::default(),
             mire: aethermire::Aethermire::new(side).map_err(WorldError::MireRejected)?,
+            skyfronts: None,
+            skyfront_receipts: VecDeque::with_capacity(32),
             field: None,
             field_previous: BTreeMap::new(),
             settlers: None,
@@ -321,6 +331,9 @@ impl World {
         if applied {
             if self.age_changes.len() == 32 {
                 self.age_changes.pop_front();
+            }
+            if let Some(next) = self.age_cycle.as_mut() {
+                *next = tick.saturating_add(96);
             }
             self.age_changes.push_back(AgeChange {
                 tick,
@@ -585,6 +598,44 @@ impl World {
         Ok(())
     }
 
+    pub fn skyfronts(&self) -> Option<&skyfronts::Skyfronts> {
+        self.skyfronts.as_ref()
+    }
+    pub fn skyfront_receipts(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = &(u64, skyfronts::FrontReceipt)> {
+        self.skyfront_receipts.iter()
+    }
+    pub fn cast_skyfront(&mut self, spec: skyfronts::FrontSpec) -> Result<u32, WorldError> {
+        if let Some(fronts) = self.skyfronts.as_mut() {
+            return fronts.cast(spec).map_err(WorldError::SkyfrontRejected);
+        }
+        let mut fronts = skyfronts::Skyfronts::new_at(self.side, self.tick())
+            .map_err(WorldError::SkyfrontRejected)?;
+        let id = fronts.cast(spec).map_err(WorldError::SkyfrontRejected)?;
+        self.skyfronts = Some(fronts);
+        Ok(id)
+    }
+    fn step_skyfronts(&mut self, tick: u64) -> Result<(), WorldError> {
+        let Some(fronts) = self.skyfronts.as_ref() else {
+            return Ok(());
+        };
+        let plan = fronts
+            .plan_step(tick, |x, y| self.cell(x, y))
+            .map_err(WorldError::SkyfrontRejected)?;
+        for ((x, y), cell) in plan.edits {
+            self.surface.set_cell(i32::from(x), i32::from(y), cell)?;
+        }
+        self.skyfronts = Some(plan.next);
+        for r in plan.receipts {
+            if self.skyfront_receipts.len() >= 32 {
+                self.skyfront_receipts.pop_front();
+            }
+            self.skyfront_receipts.push_back((tick, r));
+        }
+        Ok(())
+    }
+
     pub fn cast_tide(
         &mut self,
         spec: tide_call::TideSpec,
@@ -622,6 +673,22 @@ impl World {
 
     pub fn age_changes(&self) -> impl DoubleEndedIterator<Item = &AgeChange> {
         self.age_changes.iter()
+    }
+
+    pub fn age_cycle(&self) -> Option<u64> {
+        self.age_cycle
+    }
+    pub fn set_age_cycle(&mut self, enabled: bool) -> Result<bool, WorldError> {
+        let active = self.age_cycle.is_some();
+        if active == enabled {
+            return Ok(false);
+        }
+        self.age_cycle = if enabled {
+            Some(self.tick().checked_add(96).ok_or(WorldError::InvalidTick)?)
+        } else {
+            None
+        };
+        Ok(true)
     }
 
     pub fn bestiary(&self) -> &bestiary::Bestiary {
@@ -911,6 +978,10 @@ impl World {
     pub fn animal_previous_tile(&self, id: u64) -> Option<(u16, u16)> {
         self.previous_animals.get(&id).copied()
     }
+    pub fn previous_boat_tile(&self, crew: u32) -> Option<(u16, u16)> {
+        self.previous_boats.get(&crew).copied()
+    }
+
     pub fn exotic_previous_tile(&self, id: u32) -> Option<(u16, u16)> {
         self.previous_exotics.get(&id).copied()
     }
@@ -1233,9 +1304,15 @@ impl World {
             self.surface.set_cell(i32::from(x), i32::from(y), cell)?;
         }
         self.mire = plan.next;
+        self.step_skyfronts(next_tick)?;
         self.surface.step_tick(None)?;
         self.clock.step_tick(None)?;
         let tick = self.tick();
+        if self.age_cycle.is_some_and(|due| tick >= due) {
+            let next = powers::Age::ALL[(self.age() as usize + 1) % powers::Age::ALL.len()];
+            self.set_age(tick, next)?;
+        }
+
         let surface = &self.surface;
         if let Some(records) = self.population.as_mut() {
             self.population_report =
@@ -1304,6 +1381,12 @@ impl World {
             self.extinctions.push_back((tick, kind));
         }
         {
+            self.previous_boats = self
+                .civilizations
+                .voyages()
+                .iter()
+                .map(|v| (v.passenger, v.position))
+                .collect();
             let terrain = std::cell::RefCell::new(&mut self.surface);
             let industry = &self.industry;
             self.civilizations.step_measured(
@@ -1484,6 +1567,15 @@ impl World {
                 out.push(r.event as u8);
                 out.extend_from_slice(&r.food.to_le_bytes());
             }
+        }
+        if let Some(tick) = self.age_cycle {
+            out.extend_from_slice(b"CYCL");
+            out.extend_from_slice(&tick.to_le_bytes());
+        }
+        if let Some(fronts) = self.skyfronts.as_ref() {
+            let bytes = fronts.encode();
+            out.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
+            out.extend_from_slice(&bytes);
         }
         Ok(out)
     }

@@ -52,21 +52,37 @@ struct Policy {
 }
 
 fn admit(entry: CatalogEntry, org: &ExpressedOrganism) -> Result<Policy, FieldError> {
-    use BodyPlan::*;
-    use KingdomId::*;
     if org.blueprint.kingdom != entry.kingdom || org.blueprint.plan != entry.plan {
         return Err(FieldError::CardMismatch);
     }
     if !entry.is_preferred() || !org.is_valid || org.locomotion != entry.plan.primary_locomotion() {
         return Err(FieldError::Unsupported);
     }
-    let stage = org.blueprint.stage;
+    policy(entry, org.blueprint.stage, org.locomotion)
+}
+
+pub fn supported_motion(entry: CatalogEntry, stage: DevelopmentalStage) -> Option<FieldMotion> {
+    if !entry.is_preferred() {
+        return None;
+    }
+    policy(entry, stage, entry.plan.primary_locomotion())
+        .ok()
+        .map(|model| model.motion)
+}
+
+fn policy(
+    entry: CatalogEntry,
+    stage: DevelopmentalStage,
+    locomotion: LocomotionMode,
+) -> Result<Policy, FieldError> {
+    use BodyPlan::*;
+    use KingdomId::*;
     if stage != DevelopmentalStage::MatureAdult
         && !(stage == DevelopmentalStage::Dormant && entry.plan == BotanicalAmbulatory)
     {
         return Err(FieldError::Unsupported);
     }
-    let (habitat, motion, cadence) = match (entry.kingdom, entry.plan, org.locomotion) {
+    let (habitat, motion, cadence) = match (entry.kingdom, entry.plan, locomotion) {
         (VerdantWoodlands, HexapodArthropod, LocomotionMode::HexapodTripod) => {
             (BiomeProfile::TemperateCanopy, FieldMotion::Ground, 2)
         }
@@ -84,6 +100,15 @@ fn admit(entry: CatalogEntry, org: &ExpressedOrganism) -> Result<Policy, FieldEr
         }
         (OceanicAbyssal, AquaticPelagic, LocomotionMode::Swim) => {
             (BiomeProfile::OpenWater, FieldMotion::Water, 2)
+        }
+        (VerdantWoodlands, CervidQuadruped, LocomotionMode::QuadrupedTrot) => {
+            (BiomeProfile::TemperateCanopy, FieldMotion::Ground, 2)
+        }
+        (BioluminescentFungal, MyceloidBiped, LocomotionMode::BipedWalk) => {
+            (BiomeProfile::DampForestFloor, FieldMotion::Ground, 3)
+        }
+        (VolcanicExtreme, ArmoredCarapace, LocomotionMode::QuadrupedTrot) => {
+            (BiomeProfile::CooledVolcanic, FieldMotion::Ground, 4)
         }
         _ => return Err(FieldError::Unsupported),
     };
@@ -713,5 +738,113 @@ mod tests {
         assert_eq!(loss.len(), MAX_FIELD_SPECIMENS);
         assert!(loss.iter().all(|&(_, why)| why == FieldLoss::Habitat));
         assert_eq!(f.individuals().len(), 0);
+    }
+
+    #[test]
+    fn new_preferred_ground_forms_walk_matching_live_terrain_and_replay_exact_cards() {
+        let cases = [
+            (
+                entry(KingdomId::VerdantWoodlands, BodyPlan::CervidQuadruped),
+                LocomotionMode::QuadrupedTrot,
+                grove(),
+                EntropyCell {
+                    vegetation_mu: 0,
+                    ..grove()
+                },
+            ),
+            (
+                entry(KingdomId::BioluminescentFungal, BodyPlan::MyceloidBiped),
+                LocomotionMode::BipedWalk,
+                EntropyCell {
+                    soil_moisture_mu: 660,
+                    ..grove()
+                },
+                EntropyCell {
+                    soil_moisture_mu: 549,
+                    ..grove()
+                },
+            ),
+            (
+                entry(KingdomId::VolcanicExtreme, BodyPlan::ArmoredCarapace),
+                LocomotionMode::QuadrupedTrot,
+                EntropyCell {
+                    temp_d10: 320,
+                    material: EntropyMaterial::Stone,
+                    ..grove()
+                },
+                EntropyCell {
+                    temp_d10: 320,
+                    material: EntropyMaterial::Stone,
+                    lava_mu: 1,
+                    ..grove()
+                },
+            ),
+        ];
+        for (specimen, gait, legal, hostile) in cases {
+            assert_eq!(
+                supported_motion(specimen, DevelopmentalStage::MatureAdult),
+                Some(FieldMotion::Ground)
+            );
+            assert_eq!(
+                supported_motion(specimen, DevelopmentalStage::Dormant),
+                None
+            );
+            let mut world = surface();
+            // A three-cell safe line with a cliff on one end and a genuinely
+            // unsuitable cell on all other neighbor tiles.
+            for y in 8..=12 {
+                for x in 6..=12 {
+                    world.set_cell(x, y, hostile).unwrap();
+                }
+            }
+            for x in 8..=10 {
+                world.set_cell(x, 10, legal).unwrap();
+            }
+            world
+                .set_cell(
+                    11,
+                    10,
+                    EntropyCell {
+                        elevation_cm: legal.elevation_cm + 141,
+                        ..legal
+                    },
+                )
+                .unwrap();
+            let terrain = |x, y| world.get_cell(i32::from(x), i32::from(y));
+            let bytes = card(specimen, DevelopmentalStage::MatureAdult);
+            let mut f = FieldSpecimens::new(32, 0).unwrap();
+            let original = f.encode();
+            assert_eq!(
+                f.deploy(specimen, &bytes, 7, 10, terrain, |_, _| false),
+                Err(FieldError::Habitat)
+            );
+            assert_eq!(f.encode(), original);
+            let id = f
+                .deploy(specimen, &bytes, 8, 10, terrain, |_, _| false)
+                .unwrap();
+            let mut saw_move = false;
+            for tick in 1..=8 {
+                let report = f.step(tick, terrain, |_, _| false).unwrap();
+                saw_move |= !report.moves.is_empty();
+            }
+            assert!(saw_move);
+            let mut cold = FieldSpecimens::decode(&f.encode(), 32, 8).unwrap();
+            for tick in 9..=24 {
+                let before = f.get(id).unwrap().tile();
+                assert_eq!(
+                    f.step(tick, terrain, |_, _| false),
+                    cold.step(tick, terrain, |_, _| false)
+                );
+                assert_eq!(f.encode(), cold.encode());
+                let actor = f.get(id).unwrap();
+                assert_eq!(actor.card(), &bytes);
+                assert_eq!(actor.organism().locomotion, gait);
+                let after = actor.tile();
+                assert!((8..=10).contains(&after.0));
+                assert_eq!(after.1, 10);
+                assert!(before.0.abs_diff(after.0) <= 1);
+                assert_eq!(actor.health(), HEALTH);
+            }
+        }
     }
 }

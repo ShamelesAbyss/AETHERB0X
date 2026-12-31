@@ -4,7 +4,7 @@ use aetherbox::{
     journal::{Command, Journal, Receipt},
     presentation::{Tap, WorldUi},
     living_ambience::{self, AmbienceObservation, LivingAmbience},
-    snapshots, soundscape, specimen_gallery,
+    observatory, snapshots, soundscape, specimen_gallery,
     studio_species_page::{SpeciesPose, PAGE_SIDE, TEX_SELECTOR},
     trait_cards::{TraitCard, CARD_BYTES},
     studio::StudioAtlas,
@@ -21,6 +21,9 @@ use std::{
 
 const MAX_QUADS: usize = 16_384;
 const MAX_ATLAS_EDGE: usize = 1024;
+const CHRONICLE_BYTES: usize = 32 * 1024;
+const CHRONICLE_TEXT: u32 = 4;
+const HISTORY_CSV: u32 = 5;
 const MAX_ATLAS_BYTES: usize = MAX_ATLAS_EDGE * MAX_ATLAS_EDGE * 4;
 const CUE_MS: u32 = 360;
 const CUE_SAMPLES: usize = CUE_MS as usize * (soundscape::SAMPLE_RATE as usize / 1_000) * 2;
@@ -261,6 +264,15 @@ pub unsafe extern "C" fn ab_android_prepare_export(p: *mut Host, kind: u32) -> u
                 let card=TraitCard::from_blueprint(&creature.organism().blueprint).ok()?;
                 Some(card.export_eth1().to_vec())
             }),
+            CHRONICLE_TEXT => {
+                let history = observatory::chronicle(&host.world);
+                let body = if history.is_empty() { "No events recorded yet." } else { &history };
+                let text = format!("Seed {}  |  Snapshot tick {}\n\n{}",
+                    host.world.seed(), host.world.tick(), body);
+                (text.len() <= CHRONICLE_BYTES).then(|| text.into_bytes())
+            }
+            HISTORY_CSV => observatory::chronicle_csv(&host.world, CHRONICLE_BYTES)
+                .ok().map(String::into_bytes),
             _ => None,
         }.filter(|bytes| !bytes.is_empty() && bytes.len()<=snapshots::MAX_PNG_BYTES)
          .unwrap_or_default();
@@ -619,6 +631,45 @@ pub unsafe extern "C" fn ab_android_action(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_chronicle_and_history_export_real_receipts_read_only() {
+        use aetherbox::civilizations::Culture;
+        let owner=ab_android_create(4507,0,false);
+        assert!(!owner.is_null());
+        unsafe {
+            let host=own(owner).unwrap();
+            let (x,y)=(0..host.world.side())
+                .flat_map(|x| (0..host.world.side()).map(move |y|(x,y)))
+                .find(|&(x,y)|host.world.cell(x,y).is_some_and(|c|
+                    c.water_mu<=32&&c.lava_mu==0&&c.material.is_solid()&&!c.burning
+                    &&c.temp_d10<=Culture::Dawnfolk.traits().heat_limit)).unwrap();
+            assert!(matches!(host.journal.commit(&mut host.world,
+                Command::Found{x,y,culture:Culture::Dawnfolk}).unwrap(),Receipt::Found(_)));
+            host.journal.advance(&mut host.world).unwrap();
+            let before=host.world.canonical_bytes().unwrap();
+            let journal=host.journal.encode();
+            for kind in [CHRONICLE_TEXT,HISTORY_CSV] {
+                let size=ab_android_prepare_export(owner,kind);
+                assert!((1..=CHRONICLE_BYTES).contains(&size));
+                let mut bytes=vec![0;size];
+                assert_eq!(ab_android_take_export(owner,bytes.as_mut_ptr(),size),size);
+                assert_eq!(ab_android_take_export(owner,bytes.as_mut_ptr(),size),0);
+                let text=String::from_utf8(bytes).unwrap();
+                if kind==CHRONICLE_TEXT {
+                    assert!(text.starts_with("Seed 4507  |  Snapshot tick 1"));
+                    assert!(text.contains("founded | town 1"));
+                } else {
+                    assert!(text.starts_with("tick,source,kind,receipt\n"));
+                    assert!(text.contains(",founded,"));
+                }
+            }
+            let host=own(owner).unwrap();
+            assert_eq!(host.world.canonical_bytes().unwrap(),before);
+            assert_eq!(host.journal.encode(),journal);
+            ab_android_destroy(owner);
+        }
+    }
 
     #[test]
     fn android_ambience_audition_is_bounded_single_use_and_worker_safe() {

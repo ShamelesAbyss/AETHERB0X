@@ -9,17 +9,20 @@ usage() {
   cat <<'USAGE'
 Usage: qualify.sh --out NEW_DIRECTORY [--vulkan-cli EXECUTABLE]
                   [--cargo-target OUTSIDE_CACHE]
-                  [--require-vulkan] [--require-android] [--stop-on-failure]
+                  [--require-vulkan] [--require-headless-wsi]
+                  [--require-android] [--stop-on-failure]
 Outputs must be outside the checkout, in a nonexistent directory.
 Default runs every independent host gate and reports downstream skips.
 --require-vulkan makes an unavailable offscreen backend fatal.
+--require-headless-wsi requires real headless acquire/present and resize.
+  It says nothing about a live display compositor or physical hardware.
 --require-android makes this run insufficient for release; this script cannot
   build, install, test, or qualify a physical Android target.
 --stop-on-failure stops at the first failed gate.
 An offscreen pass is not Vulkan WSI, GPU timing, or mobile/device proof.
 USAGE
 }
-out_arg='' native_arg='' target_arg='' require_vk=0 require_android=0 stop=0
+out_arg='' native_arg='' target_arg='' require_vk=0 require_headless_wsi=0 require_android=0 stop=0
 while (($#)); do
   case "$1" in
     --out|--vulkan-cli|--cargo-target)
@@ -32,6 +35,7 @@ while (($#)); do
       esac
       shift ;;
     --require-vulkan) require_vk=1 ;;
+    --require-headless-wsi) require_headless_wsi=1 ;;
     --require-android) require_android=1 ;;
     --stop-on-failure) stop=1 ;;
     -h|--help) usage; exit 0 ;;
@@ -245,6 +249,23 @@ else
     else fail vulkan_offscreen "driver/proof failure exit=$rc; see logs/vulkan_offscreen.log"; fi
   fi
 fi
+if ((require_headless_wsi)); then
+  if [[ -z "$native_arg" || ! -x "$native_arg" ]] || ((!built)); then
+    fail headless_swapchain 'native proof program and app must be available'
+  elif timeout 90 env -u DISPLAY -u WAYLAND_DISPLAY "$native_arg" --headless-wsi "$cli" 4507 continents       >"$out/logs/headless_swapchain.log" 2>&1; then
+    if grep -Eq '^AETHERB0X_HEADLESS_WSI_PASS accepted=[1-9][0-9]* generations=2 recreated_extent=yes source_changes=[1-9][0-9]* same_extent_source_changes=[1-9][0-9]* display=none android=unmeasured panel=unmeasured$' "$out/logs/headless_swapchain.log"; then
+      pass headless_swapchain 'real acquire/blit/present and recreated extent via a headless Vulkan surface only'
+    else
+      fail headless_swapchain 'native exit zero without complete resize/present/readback receipt'
+    fi
+  else
+    rc=$?
+    fail headless_swapchain "proof unavailable or failed (exit $rc); see logs/headless_swapchain.log"
+  fi
+else
+  skip headless_swapchain 'separate opt-in proof; use --require-headless-wsi'
+fi
+
 if fingerprint_app >"$out/app-input-end.sha256" &&
    cmp -s -- "$out/app-input-start.sha256" "$out/app-input-end.sha256" &&
    git diff --quiet "$BASE" -- . ':(exclude)apps/aetherbox'; then

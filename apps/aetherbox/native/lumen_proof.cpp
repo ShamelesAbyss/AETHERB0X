@@ -175,13 +175,16 @@ int main(int argc, char** argv) try {
     Atlas atlas;
     const char* ppm_path = argc > 2 ? argv[2] : nullptr;
     std::vector<const char*> extensions;
+    bool headless = false;
 #if defined(__linux__)
     std::unique_ptr<LiveWorld> live;
-    if (argc >= 3 && argc <= 5 && std::string(argv[1]) == "--live") {
-        live = std::make_unique<LiveWorld>(argv[2], argc >= 4 ? argv[3] : "4507", true,
+    if (argc >= 3 && argc <= 5 && (std::string(argv[1]) == "--live" || std::string(argv[1]) == "--headless-wsi")) {
+        headless = std::string(argv[1]) == "--headless-wsi";
+        live = std::make_unique<LiveWorld>(argv[2], argc >= 4 ? argv[3] : "4507", !headless,
                                           argc == 5 ? argv[4] : "continents");
         atlas = live->atlas();
-        extensions = live->extensions();
+        extensions = headless ? std::vector<const char*>{VK_KHR_SURFACE_EXTENSION_NAME, VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME}
+                              : live->extensions();
     } else if ((argc == 4 || argc == 5) && (std::string(argv[1]) == "--studio-proof" ||
                                            std::string(argv[1]) == "--ecology-proof")) {
         const bool ecology=std::string(argv[1]) == "--ecology-proof";
@@ -205,6 +208,7 @@ int main(int argc, char** argv) try {
         if (argc != 3 && !(argc == 4 && std::string(argv[3]) == "--validate-only")) {
             std::fprintf(stderr, "usage: aetherbox-lumen-proof <frame.abq1> <output.ppm> [--validate-only]\n"
                                  "       aetherbox-lumen-proof --live <aetherbox-executable> [seed] [preset] (Linux)\n"
+                                 "       aetherbox-lumen-proof --headless-wsi <aetherbox-executable> [seed] [preset] (Linux)\n"
                                  "       aetherbox-lumen-proof --studio-proof <aetherbox-executable> <output.ppm> [seed] (Linux)\n"
                                  "       aetherbox-lumen-proof --ecology-proof <aetherbox-executable> <output.ppm> [seed] (Linux)\n");
             return 2;
@@ -226,6 +230,27 @@ int main(int argc, char** argv) try {
     auto vkCreateInstance = reinterpret_cast<PFN_vkCreateInstance>(getInstProc(nullptr, "vkCreateInstance"));
 
     if (!vkCreateInstance) throw std::runtime_error("vkCreateInstance unavailable");
+    auto supports = [](const auto& listed, const char* wanted) {
+        return std::any_of(listed.begin(), listed.end(), [wanted](const auto& e) {
+            return std::strcmp(e.extensionName, wanted) == 0;
+        });
+    };
+    if (headless) {
+        auto enumerate = reinterpret_cast<PFN_vkEnumerateInstanceExtensionProperties>(
+            getInstProc(nullptr, "vkEnumerateInstanceExtensionProperties"));
+        if (!enumerate) throw std::runtime_error("vkEnumerateInstanceExtensionProperties unavailable");
+        uint32_t count{};
+        VK_REQUIRE(enumerate(nullptr, &count, nullptr));
+        std::vector<VkExtensionProperties> listed(count);
+        VK_REQUIRE(enumerate(nullptr, &count, listed.data()));
+        for (const char* ext : extensions) {
+            if (!supports(listed, ext)) {
+                std::fprintf(stderr, "SKIP: Vulkan instance lacks %s\n", ext);
+                closeVkLib(vkLib);
+                return 77;
+            }
+        }
+    }
     VkApplicationInfo app{};
     app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     app.pApplicationName = "AETHERB0X-LUMEN-OFFSCREEN-PROOF";
@@ -257,15 +282,24 @@ int main(int argc, char** argv) try {
     IPROC(vkGetPhysicalDeviceSurfaceFormatsKHR);
     IPROC(vkGetPhysicalDeviceFormatProperties);
     IPROC(vkDestroySurfaceKHR);
+#if defined(__linux__)
+    IPROC(vkCreateHeadlessSurfaceEXT);
+#endif
+    IPROC(vkEnumerateDeviceExtensionProperties);
     VkSurfaceKHR live_surface{};
 #if defined(__linux__)
-    if (live) live_surface = live->surface(inst);
+    if (headless) {
+        if (!vkCreateHeadlessSurfaceEXT) throw std::runtime_error("Advertised headless surface entry point missing");
+        const VkHeadlessSurfaceCreateInfoEXT ci{VK_STRUCTURE_TYPE_HEADLESS_SURFACE_CREATE_INFO_EXT, nullptr, 0};
+        VK_REQUIRE(vkCreateHeadlessSurfaceEXT(inst, &ci, nullptr, &live_surface));
+    } else if (live) live_surface = live->surface(inst);
 #endif
 
     uint32_t dcount = 0;
     VK_REQUIRE(vkEnumeratePhysicalDevices(inst, &dcount, nullptr));
     if (dcount == 0) {
         std::fprintf(stderr, "SKIP: no Vulkan physical device\n");
+        if (live_surface) vkDestroySurfaceKHR(inst, live_surface, nullptr);
         vkDestroyInstance(inst, nullptr);
         closeVkLib(vkLib);
         return 77;
@@ -275,6 +309,13 @@ int main(int argc, char** argv) try {
     VkPhysicalDevice phys{};
     uint32_t qf = UINT32_MAX;
     for (auto candidate : devs) {
+        if (headless) {
+            uint32_t count{};
+            VK_REQUIRE(vkEnumerateDeviceExtensionProperties(candidate, nullptr, &count, nullptr));
+            std::vector<VkExtensionProperties> listed(count);
+            VK_REQUIRE(vkEnumerateDeviceExtensionProperties(candidate, nullptr, &count, listed.data()));
+            if (!supports(listed, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) continue;
+        }
         uint32_t qfc = 0;
         vkGetPhysicalDeviceQueueFamilyProperties(candidate, &qfc, nullptr);
         std::vector<VkQueueFamilyProperties> qfs(qfc);
@@ -287,6 +328,13 @@ int main(int argc, char** argv) try {
         }
         if (phys) break;
     }
+    if (headless && qf == UINT32_MAX) {
+        std::fprintf(stderr, "SKIP: No graphics+present queue with VK_KHR_swapchain\n");
+        vkDestroySurfaceKHR(inst, live_surface, nullptr);
+        vkDestroyInstance(inst, nullptr);
+        closeVkLib(vkLib);
+        return 77;
+    }
     if (qf == UINT32_MAX) {
         std::fprintf(stderr, "FAIL: no graphics queue\n");
         return 2;
@@ -296,6 +344,20 @@ int main(int argc, char** argv) try {
     vkGetPhysicalDeviceProperties(phys, &props);
     VkPhysicalDeviceMemoryProperties memProps{};
     vkGetPhysicalDeviceMemoryProperties(phys, &memProps);
+    if (headless) {
+        VkSurfaceCapabilitiesKHR caps{};
+        VK_REQUIRE(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(phys, live_surface, &caps));
+        VkFormatProperties rgba{};
+        vkGetPhysicalDeviceFormatProperties(phys, VK_FORMAT_R8G8B8A8_UNORM, &rgba);
+        if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
+            !(rgba.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT)) {
+            std::fprintf(stderr, "SKIP: Headless WSI transfer-dst or RGBA8 blit-src unsupported\n");
+            vkDestroySurfaceKHR(inst, live_surface, nullptr);
+            vkDestroyInstance(inst, nullptr);
+            closeVkLib(vkLib);
+            return 77;
+        }
+    }
     const float prio = 1.0f;
     VkDeviceQueueCreateInfo dqci{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, nullptr, 0, qf, 1, &prio};
     VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, nullptr, 0, 1, &dqci, 0, nullptr, 0, nullptr, nullptr};
@@ -331,6 +393,7 @@ int main(int argc, char** argv) try {
     DPROC(vkCreateSwapchainKHR); DPROC(vkDestroySwapchainKHR); DPROC(vkGetSwapchainImagesKHR);
     DPROC(vkAcquireNextImageKHR); DPROC(vkQueuePresentKHR);
     DPROC(vkCreateSemaphore); DPROC(vkDestroySemaphore);
+    DPROC(vkCreateFence); DPROC(vkWaitForFences); DPROC(vkDestroyFence);
     DPROC(vkQueueSubmit); DPROC(vkQueueWaitIdle); DPROC(vkDeviceWaitIdle); DPROC(vkDestroyDevice);
 
     auto findMem = [&](uint32_t bits, VkMemoryPropertyFlags req) -> uint32_t {
@@ -497,7 +560,7 @@ int main(int argc, char** argv) try {
         VkDeviceSize rbBytes = static_cast<VkDeviceSize>(w) * h * 4;
         VkBuffer rb = VK_NULL_HANDLE; VkDeviceMemory rbMem = VK_NULL_HANDLE;
         VkBufferCreateInfo rbci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, nullptr, 0, rbBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, nullptr};
-        if (!target) {
+        if (!target || headless) {
         VK_REQUIRE(vkCreateBuffer(dev, &rbci, nullptr, &rb));
         vkGetBufferMemoryRequirements(dev, rb, &mr);
         VkMemoryAllocateInfo rbmai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, mr.size, findMem(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)};
@@ -541,7 +604,8 @@ int main(int argc, char** argv) try {
             dst.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
             vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
                 0,0,nullptr,0,nullptr,1,&dst);
-        } else {
+        }
+        if (!target || headless) {
             VkBufferImageCopy bic{0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {w, h, 1}};
             vkCmdCopyImageToBuffer(cmd, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, rb, 1, &bic);
         }
@@ -549,9 +613,18 @@ int main(int argc, char** argv) try {
         const VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
         VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, target ? 1u : 0u, target ? &available : nullptr,
             target ? &waitStage : nullptr, 1, &cmd, target ? 1u : 0u, target ? &rendered : nullptr};
-        VK_REQUIRE(vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE));
-        VK_REQUIRE(vkQueueWaitIdle(queue));
-        if (!target) {
+        if (headless) {
+            VkFence fence{};
+            const VkFenceCreateInfo fc{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, 0};
+            VK_REQUIRE(vkCreateFence(dev, &fc, nullptr, &fence));
+            VK_REQUIRE(vkQueueSubmit(queue, 1, &si, fence));
+            VK_REQUIRE(vkWaitForFences(dev, 1, &fence, VK_TRUE, 5'000'000'000ull));
+            vkDestroyFence(dev, fence, nullptr);
+        } else {
+            VK_REQUIRE(vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE));
+            VK_REQUIRE(vkQueueWaitIdle(queue));
+        }
+        if (!target || headless) {
             rgba_out.resize(static_cast<size_t>(rbBytes));
             void* rbp = nullptr;
             VK_REQUIRE(vkMapMemory(dev, rbMem, 0, rbBytes, 0, &rbp));
@@ -606,11 +679,22 @@ int main(int argc, char** argv) try {
         uint64_t accepted = 0;
         bool dirty = true;
         VkExtent2D last_drawable{};
+        VkExtent2D first_extent{};
+        unsigned generation = 0;
+        unsigned changes = 0;
+        unsigned same_extent_changes = 0;
+        uint64_t last_hash = 0;
+        unsigned attempts = 0;
         while (true) {
-            auto drawable = live->drawable();
+            if (headless && ++attempts > 32)
+                throw std::runtime_error("Headless WSI exhausted bounded attempts");
+            if (headless && accepted >= 8) break;
+            const auto drawable = headless
+                ? (accepted < 4 ? VkExtent2D{512, 384} : VkExtent2D{384, 512})
+                : live->drawable();
             const bool stable_extent = swapchain && drawable.width == last_drawable.width &&
                 drawable.height == last_drawable.height;
-            if (!live->pollInput(stable_extent ? extent.width : 0, stable_extent ? extent.height : 0, dirty)) break;
+            if (!headless && !live->pollInput(stable_extent ? extent.width : 0, stable_extent ? extent.height : 0, dirty)) break;
             if (!drawable.width || !drawable.height) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(16));
                 continue;
@@ -664,6 +748,11 @@ int main(int argc, char** argv) try {
                 destroyImageSemaphores();
                 if (swapchain) vkDestroySwapchainKHR(dev,swapchain,nullptr);
                 swapchain=made;
+                if (headless) {
+                    ++generation;
+                    if (generation == 1) first_extent = extent;
+                    std::printf("AETHERB0X_HEADLESS_CHAIN generation=%u extent=%ux%u\n", generation, extent.width, extent.height);
+                }
                 VK_REQUIRE(vkGetSwapchainImagesKHR(dev,swapchain,&n,nullptr));
                 images.resize(n);
                 VK_REQUIRE(vkGetSwapchainImagesKHR(dev,swapchain,&n,images.data()));
@@ -677,7 +766,12 @@ int main(int argc, char** argv) try {
                 std::this_thread::sleep_for(std::chrono::milliseconds(8));
                 continue;
             }
+            if (headless && live->replyLine("STEP 1") != "OK")
+                throw std::runtime_error("Live native authority step not accepted");
             packet=live->frame(extent.width,extent.height);
+            if (headless && (packet.width != extent.width || packet.height != extent.height ||
+                !std::any_of(packet.quads.begin(),packet.quads.end(),[](const auto& q){ return q.flags == 2u; })))
+                throw std::runtime_error("Missing a matching real textured game frame");
             VkSemaphore available{};
             VK_REQUIRE(vkCreateSemaphore(dev,&sem,nullptr,&available));
             uint32_t index=0;
@@ -693,6 +787,26 @@ int main(int argc, char** argv) try {
                     if (++accepted == 1) std::printf("AETHERB0X_LUMEN_WSI_ACCEPTED device=\"%s\" frame=%ux%u quads=%zu panel=unmeasured\n",
                         props.deviceName,extent.width,extent.height,packet.quads.size());
                     dirty = false;
+                    if (headless) {
+                        if (unused_pixels.size() != size_t(extent.width) * extent.height * 4)
+                            throw std::runtime_error("Missing source render readback for presented blit");
+                        uint64_t hash = 14695981039346656037ull;
+                        for (auto b : unused_pixels) hash = (hash ^ b) * 1099511628211ull;
+                        bool varied = false;
+                        for (size_t i = 4; i < unused_pixels.size(); i += 4) {
+                            if (std::memcmp(unused_pixels.data(), unused_pixels.data()+i, 3)) { varied = true; break; }
+                        }
+                        if (!varied) throw std::runtime_error("Presented source image is flat");
+                        if (last_hash != 0 && last_hash != hash) {
+                            ++changes;
+                            if (accepted != 5) ++same_extent_changes;
+                        }
+                        last_hash = hash;
+                        std::printf("AETHERB0X_HEADLESS_PRESENT generation=%u extent=%ux%u image=%u acquire=%d present=%d quads=%zu source_rgba_fnv64=%016llx\n",
+                            generation,extent.width,extent.height,index,int(acquired),int(result),packet.quads.size(),
+                            static_cast<unsigned long long>(hash));
+                        dirty = true;
+                    }
                 } else if (result != VK_ERROR_OUT_OF_DATE_KHR) VK_REQUIRE(result);
                 if (result != VK_SUCCESS || acquired == VK_SUBOPTIMAL_KHR) last_drawable={};
             } else if (acquired == VK_ERROR_OUT_OF_DATE_KHR) {
@@ -709,6 +823,14 @@ int main(int argc, char** argv) try {
         vkDestroySurfaceKHR(inst,live_surface,nullptr);
         vkDestroyInstance(inst,nullptr);
         closeVkLib(vkLib);
+        if (headless) {
+            if (generation < 2 || same_extent_changes == 0 || accepted != 8)
+                throw std::runtime_error("Expected two real swapchain generations and varying source pixels");
+            std::printf("AETHERB0X_HEADLESS_WSI_PASS accepted=8 generations=%u recreated_extent=%s source_changes=%u same_extent_source_changes=%u display=none android=unmeasured panel=unmeasured\n",
+                generation,first_extent.width != extent.width || first_extent.height != extent.height ? "yes" : "no",
+                changes,same_extent_changes);
+            return 0;
+        }
         std::printf("AETHERB0X live WSI accepts=%llu (not panel FPS)\n", static_cast<unsigned long long>(accepted));
         return accepted ? 0 : 4;
     }

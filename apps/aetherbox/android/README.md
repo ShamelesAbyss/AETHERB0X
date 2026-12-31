@@ -149,3 +149,10 @@ synthesizes original stereo PCM from that value only. No world pointer crosses
 into audio, no effect events are consumed, and redraws never schedule music.
 Mute, app pause, view recreation, Studio entry, and world-storage transitions
 discard pending audition playback. This is not a continuous soundtrack.
+
+### World Chronicle and history CSV
+More → World Chronicle shows the latest 24 actual game receipts in a selectable,
+scrollable snapshot with world seed and tick. Reading it does not pause or advance
+the simulation. More → Export history CSV captures those receipt rows as a separate
+bounded CSV and writes only through the Android destination chooser. Neither is a
+save or a telemetry/performance report.

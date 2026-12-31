@@ -97,8 +97,12 @@ fn world_frame(
         }
     }
     if pressure < 3 {
+        append_boat_wakes(state, camera, pane, progress, &mut frame);
+    }
+    if pressure < 3 {
         append_banners(state, camera, pane, progress, &mut frame);
         append_charters(state, camera, pane, &mut frame);
+        append_clouds(state, camera, pane, &mut frame);
     }
     let light = f32::from(weather.daylight_permille) / 1000.0;
     let lit = 0.52 + 0.48 * light;
@@ -137,6 +141,158 @@ fn world_frame(
         });
     }
     frame
+}
+
+fn append_clouds(state: &World, camera: Camera, pane: [u16; 2], out: &mut Vec<LumenQuadInstance>) {
+    let Some(fronts) = state.skyfronts() else {
+        return;
+    };
+    let pitch = camera.pitch();
+    if pitch < 5.0 || pane.contains(&0) {
+        return;
+    }
+    let origin = camera.origin(pane);
+    let [w, h] = pane.map(f32::from);
+    for front in fronts.fronts() {
+        let (x, y) = front.center;
+        let cx = origin[0] + (f32::from(x) + 0.50) * pitch;
+        let cy = origin[1] + (f32::from(y) + 0.26) * pitch;
+        let span = (pitch * (0.62 + f32::from(front.half_width) * 0.24)).clamp(4.0, 90.0);
+        let height = (pitch * 0.111).clamp(1.1, 13.0);
+        let rain = front.kind == crate::skyfronts::FrontKind::Rain;
+        for i in 0..5 {
+            if out.len() >= crate::view::MAX_FRAME_QUADS {
+                return;
+            }
+            let (px, py, radius, depth, color) = if i < 3 {
+                let i = i as f32;
+                (
+                    cx,
+                    cy + (i - 1.0) * height,
+                    span * (0.9 - (i - 1.0).abs() * 0.22),
+                    height,
+                    if rain {
+                        [0.31, 0.43, 0.56, 0.45]
+                    } else {
+                        [0.65, 0.77, 0.88, 0.58]
+                    },
+                )
+            } else {
+                let q = i as f32 - 3.52;
+                (
+                    cx + q * span,
+                    cy + (1.9 + (state.tick() % 3) as f32 * 0.24) * height,
+                    height * 0.31,
+                    height * if rain { 1.22 } else { 0.33 },
+                    if rain {
+                        [0.51, 0.76, 0.92, 0.53]
+                    } else {
+                        [0.86, 0.92, 1.0, 0.70]
+                    },
+                )
+            };
+            let x0 = (px - radius).max(0.0);
+            let x1 = (px + radius).min(w);
+            let y0 = (py - depth * 0.51).max(0.0);
+            let y1 = (py + depth * 0.51).min(h);
+            if x1 <= x0 || y1 <= y0 {
+                continue;
+            }
+            let [r, g, b, a] = color;
+            out.push(LumenQuadInstance {
+                x0,
+                y0,
+                x1,
+                y1,
+                u0: 0.0,
+                v0: 0.0,
+                u1: 0.0,
+                v1: 0.0,
+                tr: r,
+                tg: g,
+                tb: b,
+                ta: a,
+                br: r * 0.88,
+                bg: g * 0.88,
+                bb: b * 0.88,
+                ba: a * 0.76,
+                flags: 0,
+            });
+        }
+    }
+}
+
+fn append_boat_wakes(
+    state: &World,
+    camera: Camera,
+    pane: [u16; 2],
+    progress: f32,
+    out: &mut Vec<LumenQuadInstance>,
+) {
+    let pitch = camera.pitch();
+    if pitch < 12.0 || pane.contains(&0) {
+        return;
+    }
+    let origin = camera.origin(pane);
+    let [w, h] = pane.map(f32::from);
+    let wet = |(x, y)| {
+        state
+            .cell(x, y)
+            .is_some_and(|c| c.water_mu >= 120 && c.ice_mu == 0 && c.lava_mu == 0)
+    };
+    for boat in state.civilizations().voyages() {
+        let Some((ox, oy)) = state.previous_boat_tile(boat.passenger) else {
+            continue;
+        };
+        let (x, y) = boat.position;
+        if ox.abs_diff(x) + oy.abs_diff(y) != 1 || !wet((ox, oy)) || !wet((x, y)) {
+            continue;
+        }
+        let dx = f32::from(x) - f32::from(ox);
+        let dy = f32::from(y) - f32::from(oy);
+        for n in 0..3 {
+            if out.len() >= crate::view::MAX_FRAME_QUADS {
+                return;
+            }
+            let n = n as f32;
+            let shift = (progress.clamp(0.0, 1.0) - 0.26 - n * 0.16).clamp(-0.15, 0.90);
+            let bx = origin[0] + (f32::from(ox) + 0.50 + dx * shift) * pitch;
+            let by = origin[1] + (f32::from(oy) + 0.65 + dy * shift) * pitch;
+            let spread = (0.07 + n * 0.037) * pitch;
+            let thick = (pitch * 0.033).clamp(1.0, 2.3);
+            let rx = if dy == 0.0 { thick } else { spread };
+            let ry = if dx == 0.0 { thick } else { spread };
+            let (x0, y0, x1, y1) = (
+                (bx - rx).max(0.0),
+                (by - ry).max(0.0),
+                (bx + rx).min(w),
+                (by + ry).min(h),
+            );
+            if x0 >= x1 || y0 >= y1 {
+                continue;
+            }
+            let alpha = 0.33 - 0.07 * n;
+            out.push(LumenQuadInstance {
+                x0,
+                y0,
+                x1,
+                y1,
+                u0: 0.0,
+                v0: 0.0,
+                u1: 0.0,
+                v1: 0.0,
+                tr: 0.48,
+                tg: 0.82,
+                tb: 0.89,
+                ta: alpha,
+                br: 0.30,
+                bg: 0.58,
+                bb: 0.69,
+                ba: alpha * 0.7,
+                flags: 0,
+            });
+        }
+    }
 }
 
 /// A restored live specimen still has an inspectable map marker while the
@@ -558,14 +714,26 @@ fn phased_overlays(state: &World, progress: f32) -> Vec<crate::studio_view::Stud
         );
     }
     for voyage in civ.voyages() {
-        add(
-            F::Boat,
-            voyage.position.0,
-            voyage.position.1,
-            1.25,
-            [1.0; 4],
-            (5u64 << 60) | u64::from(voyage.passenger),
-        );
+        let (x, y) = voyage.position;
+        let (ox, oy) = state.previous_boat_tile(voyage.passenger).unwrap_or((x, y));
+        let progress = if x.abs_diff(ox) + y.abs_diff(oy) <= 1 {
+            progress.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let x = f32::from(ox) + (f32::from(x) - f32::from(ox)) * progress;
+        let y = f32::from(oy) + (f32::from(y) - f32::from(oy)) * progress;
+        overlays.push(StudioOverlay {
+            frame: F::Boat,
+            motion: None,
+            moving: false,
+            phase: 0,
+            feet: [x + 0.5, y + 0.95],
+            size_tiles: 1.25,
+            facing_left: voyage.position.0 < ox,
+            tint: [1.0; 4],
+            stable_id: (5u64 << 60) | u64::from(voyage.passenger),
+        });
     }
     for animal in state.bestiary().individuals() {
         let (frame, motion) = F::bestiary(animal.kind);
@@ -919,7 +1087,9 @@ impl WorldUi {
             crate::view::MAX_FRAME_QUADS.saturating_sub(2000),
             &mut quads,
         );
-        self.hud.build(pane, state.age(), &mut quads);
+        let mut hud = self.hud;
+        hud.set_age_cycle_enabled(state.age_cycle().is_some());
+        hud.build(pane, state.age(), &mut quads);
         quads.truncate(crate::view::MAX_FRAME_QUADS);
         quads
     }
@@ -945,6 +1115,12 @@ impl WorldUi {
             HudHit::Command(HudCommand::TogglePause) => {
                 self.set_paused(!self.paused);
                 return Ok(Tap::Paused(self.paused));
+            }
+            HudHit::Command(HudCommand::ToggleAgeCycle) => {
+                let enabled = state.age_cycle().is_none();
+                let receipt = journal.commit(state, Command::AgeCycle(enabled))?;
+                self.hud.set_age_cycle_enabled(state.age_cycle().is_some());
+                return Ok(Tap::Action(receipt));
             }
             HudHit::Command(HudCommand::SetAge(age)) => {
                 return Ok(Tap::Action(journal.commit(state, Command::Age(age))?))
@@ -1012,6 +1188,7 @@ impl WorldUi {
                 radius: self.hud.gale_radius(),
                 spin,
             },
+            Action::Skyfront(kind) => Command::Skyfront(self.hud.skyfront_spec(x, y, kind)),
             Action::TideCall => Command::Tide(self.hud.tide_spec(x, y)),
             Action::Aethermire => Command::Aethermire { x, y },
             Action::ShepherdPull => Command::ShepherdPull { x, y },

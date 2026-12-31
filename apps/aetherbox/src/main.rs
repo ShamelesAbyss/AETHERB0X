@@ -599,6 +599,22 @@ fn command(
             )
             .into_bytes());
         }
+        ["SKYFRONT", kind, x, y, direction, width, steps] => {
+            let spec = aetherbox::skyfronts::FrontSpec {
+                kind: match *kind {
+                    "rain" => aetherbox::skyfronts::FrontKind::Rain,
+                    "snow" => aetherbox::skyfronts::FrontKind::Snow,
+                    _ => return Err("invalid skyfront".into()),
+                },
+                x: x.parse()?,
+                y: y.parse()?,
+                direction: parse_direction(direction)?,
+                half_width: width.parse()?,
+                steps: steps.parse()?,
+            };
+            let result = journal.commit(state, Command::Skyfront(spec))?;
+            return Ok(format!("OK {result:?}\n").into_bytes());
+        }
         ["TIDE", x, y, direction, width, reach] => {
             let spec = aetherbox::tide_call::TideSpec {
                 x: x.parse()?,
@@ -1052,6 +1068,23 @@ fn command(
         ["PORTRAIT_PNG", id, size] => {
             let image = aetherbox::snapshots::creature_png(state, id.parse()?, size.parse()?)?;
             return Ok(file_packet(b"ABPN", &image));
+        }
+        ["AUTO_AGES", value] => {
+            let enabled = match *value {
+                "on" => true,
+                "off" => false,
+                _ => return Err("expected on or off".into()),
+            };
+            journal.commit(state, Command::AgeCycle(enabled))?;
+        }
+        ["AGE_STATUS"] => {
+            return Ok(format!(
+                "OK age={} next={:?} tick={}\n",
+                state.age().name(),
+                state.age_cycle(),
+                state.tick()
+            )
+            .into_bytes());
         }
         ["HISTORY_CSV"] => {
             return Ok(file_packet(

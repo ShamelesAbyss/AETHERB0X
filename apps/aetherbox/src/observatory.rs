@@ -192,6 +192,7 @@ enum TimelineEvent {
     Accord(AccordEvent),
     Charter(crate::settlers::Receipt, Option<u32>),
     Crop(crate::crop_plots::CropReceipt),
+    Front(u64, crate::skyfronts::FrontReceipt),
 }
 impl TimelineEvent {
     fn tick(self) -> u64 {
@@ -205,6 +206,7 @@ impl TimelineEvent {
             Self::Accord(e) => e.tick,
             Self::Charter(e, _) => e.tick,
             Self::Crop(e) => e.tick,
+            Self::Front(t, _) => t,
         }
     }
     fn source(self) -> &'static str {
@@ -218,6 +220,7 @@ impl TimelineEvent {
             Self::Accord(_) => "diplomacy",
             Self::Charter(..) => "settlers",
             Self::Crop(_) => "crops",
+            Self::Front(..) => "skyfronts",
         }
     }
     fn label(self) -> &'static str {
@@ -232,6 +235,10 @@ impl TimelineEvent {
                 AccordEventKind::AllianceDissolved => "alliance_dissolved",
                 AccordEventKind::TruceExpired => "truce_expired",
                 AccordEventKind::AlliedAid => "allied_aid",
+            },
+            Self::Front(_, e) => match e.kind {
+                crate::skyfronts::FrontKind::Rain => "rain_front_pulse",
+                crate::skyfronts::FrontKind::Snow => "snow_front_pulse",
             },
             Self::Crop(e) => match e.event {
                 crate::crop_plots::CropEvent::Matured => "crop_matured",
@@ -315,6 +322,9 @@ impl TimelineEvent {
                     ",\"town_a\":{},\"town_b\":{},\"value\":{}",
                     e.a, e.b, e.value
                 );
+            }
+            Self::Front(_, e) => {
+                let _=write!(out,",\"front\":{},\"center\":[{},{}],\"affected\":{},\"rain_mu\":{},\"chill_d10\":{},\"finished\":{}",e.id,e.center.0,e.center.1,e.changed_cells,e.rain_mu,e.chilled_d10,e.finished);
             }
             Self::Crop(e) => {
                 let _ = write!(
@@ -424,6 +434,13 @@ impl TimelineEvent {
             Self::Accord(e) => {
                 let _ = write!(out, " | towns {} and {} | value {}", e.a, e.b, e.value);
             }
+            Self::Front(_, e) => {
+                let _ = write!(
+                    out,
+                    " | front {} | tile {},{} | water {} | chill {}",
+                    e.id, e.center.0, e.center.1, e.rain_mu, e.chilled_d10
+                );
+            }
             Self::Crop(e) => {
                 let _ = write!(
                     out,
@@ -476,7 +493,7 @@ impl TimelineEvent {
 // Fixed source order breaks same-tick ties without claiming an unobserved
 // cross-system sequence. Within each source newest inserted receipt wins.
 fn history(world: &World) -> impl Iterator<Item = TimelineEvent> {
-    let mut rows = Vec::with_capacity(HISTORY * 9);
+    let mut rows = Vec::with_capacity(HISTORY * 10);
     let mut append = |rank, iter: &mut dyn Iterator<Item = TimelineEvent>| {
         rows.extend(
             iter.take(HISTORY)
@@ -555,6 +572,14 @@ fn history(world: &World) -> impl Iterator<Item = TimelineEvent> {
             .rev()
             .copied()
             .map(TimelineEvent::Crop),
+    );
+    append(
+        9,
+        &mut world
+            .skyfront_receipts()
+            .rev()
+            .filter(|(_, r)| r.changed_cells > 0 || r.finished)
+            .map(|(tick, r)| TimelineEvent::Front(*tick, *r)),
     );
     rows.sort_unstable_by_key(|(tick, source, index, _)| {
         (std::cmp::Reverse(*tick), *source, *index)
@@ -675,7 +700,7 @@ impl Observatory {
                 e.value
             );
         }
-        out.push_str("],\"timeline_order\":\"newest_tick_then_source_civilization_maritime_calamity_ethelia_bestiary_ages_leadership_diplomacy_settlers_crops\",\"timeline\":[");
+        out.push_str("],\"timeline_order\":\"newest_tick_then_source_civilization_maritime_calamity_ethelia_bestiary_ages_leadership_diplomacy_settlers_crops_skyfronts\",\"timeline\":[");
         for (i, event) in history(world).enumerate() {
             if i != 0 {
                 out.push(',');

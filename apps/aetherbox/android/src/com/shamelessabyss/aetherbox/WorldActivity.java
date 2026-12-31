@@ -79,7 +79,8 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private int speed=1, retries, surfaceGeneration;
     private WorldSlots slots;
     private String activeSlot;
-    private long worldRevision=1;
+    private volatile long worldRevision=1;
+    private static final int CHRONICLE_TEXT=4,HISTORY_CSV=5,MAX_CHRONICLE_BYTES=32*1024;
     private long pulseAttempts, vsyncCallbacks, frameRequests, gameplayReceipts, audioQueueAccepts;
     private Choreographer choreographer;
     private boolean drawPending;
@@ -361,7 +362,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         new AlertDialog.Builder(this).setTitle("World tools")
             .setItems(new String[]{"Renderer & lifecycle report","Run separate rehearsal","Export map PNG",
                 "Export ORACLE diagnostics JSON","Export inspected creature portrait PNG",
-                "Export inspected creature ETH1","Import ETH1 at inspected tile","Specimen Studio","Preview living ambience"},(dialog,index)->{
+                "Export inspected creature ETH1","Import ETH1 at inspected tile","Specimen Studio","Preview living ambience","World Chronicle","Export history CSV"},(dialog,index)->{
                 if(index==0)showDiagnostics();
                 else if(index==1)new AlertDialog.Builder(this).setTitle("Run separate rehearsal?")
                         .setMessage("Runs a six-tick scripted test in a temporary world. Your current world pauses. No checkpoint or live world is modified.")
@@ -374,6 +375,8 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 else if(index==6)stageImport();
                 else if(index==7)openStudio();
                 else if(index==8)previewAmbience();
+                else if(index==9)worldChronicle(false);
+                else if(index==10)worldChronicle(true);
             }).setNegativeButton("Close",null).show();
     }
 
@@ -601,6 +604,25 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         }catch(JSONException failure){throw new IOException("Diagnostic report unavailable",failure);}
     }
 
+    private void worldChronicle(boolean csv) {
+        if(csv&&(pendingDocument!=null||returnedDocument!=null))return;
+        work.post(()->{
+            if(!active()||studioOpen)return;
+            final byte[] data=prepareExport(nativeHost,csv?HISTORY_CSV:CHRONICLE_TEXT);
+            if(data==null||data.length==0||data.length>MAX_CHRONICLE_BYTES
+                    ||(csv&&!validDocument(HISTORY_CSV,data))){
+                announce("World Chronicle unavailable");
+                return;
+            }
+            final long revision=worldRevision;
+            ui.post(()->{
+                if(destroyed||!foreground||revision!=worldRevision)return;
+                if(csv)openDocument(new DocumentTicket(SAF_WRITE,0,HISTORY_CSV,revision,data));
+                else showReport("World Chronicle",new String(data,StandardCharsets.UTF_8));
+            });
+        });
+    }
+
     private void stageExport(int kind) {
         if(pendingDocument!=null||returnedDocument!=null)return;
         queueStorage(()->{
@@ -631,6 +653,12 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
 
     private static boolean validDocument(int kind,byte[] data){
         if(data==null)return false;
+        if(kind==HISTORY_CSV){
+            final byte[] header="tick,source,kind,receipt\n".getBytes(StandardCharsets.UTF_8);
+            if(data.length<header.length||data.length>MAX_CHRONICLE_BYTES)return false;
+            for(int i=0;i<header.length;i++)if(data[i]!=header[i])return false;
+            return true;
+        }
         if(kind==3)return data.length>0&&data.length<=16*1024&&data[0]=='{';
         if(kind==2)return data.length==ETH1_BYTES&&data[0]=='E'&&data[1]=='T'&&data[2]=='H'&&data[3]=='1';
         return data.length>=8&&data.length<=MAX_PNG_BYTES&&(data[0]&255)==137
@@ -642,9 +670,9 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         Intent chooser=new Intent(ticket.request==SAF_WRITE?Intent.ACTION_CREATE_DOCUMENT:Intent.ACTION_OPEN_DOCUMENT);
         chooser.addCategory(Intent.CATEGORY_OPENABLE);
         if(ticket.request==SAF_WRITE){
-            chooser.setType(ticket.kind==3?"application/json":ticket.kind==2?"application/octet-stream":"image/png");
+            chooser.setType(ticket.kind==HISTORY_CSV?"text/csv":ticket.kind==3?"application/json":ticket.kind==2?"application/octet-stream":"image/png");
             final String name=ticket.kind==0?"AETHERB0X-map.png":ticket.kind==1?"AETHERB0X-portrait.png":
-                ticket.kind==2?"AETHERB0X-creature.eth1":"AETHERB0X-oracle.json";
+                ticket.kind==2?"AETHERB0X-creature.eth1":ticket.kind==HISTORY_CSV?"AETHERB0X-world-history.csv":"AETHERB0X-oracle.json";
             chooser.putExtra(Intent.EXTRA_TITLE,name);
             chooser.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
         }else{

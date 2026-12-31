@@ -79,3 +79,19 @@ and ETHELIA reconstruction, software Vulkan texture ablation, and exact
 source stability. Interactive window and Android hardware gates were
 explicitly skipped. Later internal work adds actual traveling charters,
 non-instant founding and verified different settlement art by culture.
+
+The opt-in native headless WSI gate now uses VK_EXT_headless_surface. On
+Lavapipe it acquired and accepted eight real presents across 512×384 and
+384×512 swapchains. The actual rendered source changed on every transition;
+this is neither a visible Linux display nor Android scanout. Reproduce with
+the native --headless-wsi mode or qualification --require-headless-wsi.
+Physical Android, thermal and panel outcomes remain unmeasured.
+
+The newer game checkpoint also verifies the exact saved route for traveling
+rain/snow, optional 96-tick automatic ages, real Stonekin gathering followed
+by a correctly paid fort, and seven qualified isolated field-specimen
+profiles. The Android Chronicle and its separate CSV export have host ABI
+and package checks but no device/SAF-provider validation. Full native
+snapshots for long-running large worlds remain a durability requirement:
+stock 256×256 terrain fits, but the current bounded replay envelope is not
+a production-quality 256×256 game.
