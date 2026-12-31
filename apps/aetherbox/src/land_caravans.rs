@@ -661,3 +661,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "land_caravan_checkpoint.rs"]
+mod checkpoint;

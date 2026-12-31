@@ -176,6 +176,12 @@ impl Civilizations {
         if self.has_caravan_history() {
             return Err(UnsupportedHistory);
         }
+        self.encode_civic_substrate()
+    }
+
+    // A trusted CVC1 proof can bind the preexisting civic substrate without
+    // letting the old public standalone codec omit the active trade owner.
+    pub(super) fn encode_civic_substrate(&self) -> Result<Vec<u8>> {
         let dense = self.checkpoint_dense();
         if !self.slot_history.consistent || self.next_id.saturating_sub(1) > MAX_RESTORE_WORK {
             return Err(UnsupportedHistory);

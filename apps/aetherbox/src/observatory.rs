@@ -4,8 +4,8 @@ use crate::{
     bestiary::Kind,
     calamities::{Receipt, ReceiptKind},
     civilizations::{
-        AccordEvent, AccordEventKind, EventKind, LeadershipEvent, MaritimeEvent, MaritimeKind,
-        VoyagePurpose,
+        AccordEvent, AccordEventKind, CaravanEvent, CaravanEventKind, Cargo, EventKind,
+        LeadershipEvent, MaritimeEvent, MaritimeKind, VoyagePurpose,
     },
     powers::Age,
     AgeChange, World,
@@ -185,6 +185,7 @@ fn label(e: EventKind) -> &'static str {
 enum TimelineEvent {
     Civic(crate::civilizations::Event),
     Maritime(MaritimeEvent),
+    Caravan(CaravanEvent),
     Calamity(Receipt),
     Extinction(u64, Kind),
     Age(AgeChange),
@@ -199,6 +200,7 @@ impl TimelineEvent {
         match self {
             Self::Civic(e) => e.tick,
             Self::Maritime(e) => e.tick,
+            Self::Caravan(e) => e.tick,
             Self::Calamity(e) => e.tick,
             Self::Extinction(t, _) => t,
             Self::Age(e) => e.tick,
@@ -213,6 +215,7 @@ impl TimelineEvent {
         match self {
             Self::Civic(_) => "civilization",
             Self::Maritime(_) => "maritime",
+            Self::Caravan(_) => "caravans",
             Self::Calamity(_) => "calamity",
             Self::Extinction(..) => "ethelia_bestiary",
             Self::Age(_) => "ages",
@@ -257,6 +260,15 @@ impl TimelineEvent {
                 crate::settlers::ReceiptKind::RejectedByCiv => "charter_declined",
             },
             Self::Civic(e) => label(e.kind),
+            Self::Caravan(e) => match e.kind {
+                CaravanEventKind::Launched => "caravan_launched",
+                CaravanEventKind::Blocked => "caravan_blocked",
+                CaravanEventKind::TurningBack => "caravan_turning_back",
+                CaravanEventKind::Exchanged => "caravan_exchanged",
+                CaravanEventKind::Refunded => "caravan_refunded",
+                CaravanEventKind::Returned => "caravan_returned",
+                CaravanEventKind::CrewUnavailable => "caravan_crew_unavailable",
+            },
             Self::Maritime(e) => match (e.purpose, e.kind) {
                 (VoyagePurpose::Migration, MaritimeKind::Launched) => "voyage_launched",
                 (VoyagePurpose::Raid, MaritimeKind::Launched) => "raid_launched",
@@ -349,6 +361,13 @@ impl TimelineEvent {
                     out,
                     ",\"town\":{},\"other\":{},\"value\":{}",
                     e.town, e.other, e.value
+                );
+            }
+            Self::Caravan(e) => {
+                let _ = write!(
+                    out,
+                    ",\"caravan\":{},\"origin\":{},\"destination\":{},\"crew\":{},\"tile\":[{},{}],\"cargo\":\"{}\",\"units\":{}",
+                    e.id,e.origin,e.destination,e.crew,e.position.0,e.position.1,cargo_label(e.cargo),e.units
                 );
             }
             Self::Maritime(e) => {
@@ -468,6 +487,20 @@ impl TimelineEvent {
                     e.town, e.other, e.value
                 );
             }
+            Self::Caravan(e) => {
+                let _ = write!(
+                    out,
+                    " | caravan {} | town {} → {} | crew {} | tile {},{} | {} units {}",
+                    e.id,
+                    e.origin,
+                    e.destination,
+                    e.crew,
+                    e.position.0,
+                    e.position.1,
+                    cargo_label(e.cargo),
+                    e.units
+                );
+            }
             Self::Maritime(e) => {
                 let _ = write!(
                     out,
@@ -490,10 +523,17 @@ impl TimelineEvent {
     }
 }
 
+fn cargo_label(cargo: Cargo) -> &'static str {
+    match cargo {
+        Cargo::Timber => "timber",
+        Cargo::Stone => "stone",
+    }
+}
+
 // Fixed source order breaks same-tick ties without claiming an unobserved
 // cross-system sequence. Within each source newest inserted receipt wins.
 fn history(world: &World) -> impl Iterator<Item = TimelineEvent> {
-    let mut rows = Vec::with_capacity(HISTORY * 10);
+    let mut rows = Vec::with_capacity(HISTORY * 11);
     let mut append = |rank, iter: &mut dyn Iterator<Item = TimelineEvent>| {
         rows.extend(
             iter.take(HISTORY)
@@ -580,6 +620,15 @@ fn history(world: &World) -> impl Iterator<Item = TimelineEvent> {
             .rev()
             .filter(|(_, r)| r.changed_cells > 0 || r.finished)
             .map(|(tick, r)| TimelineEvent::Front(*tick, *r)),
+    );
+    append(
+        10,
+        &mut world
+            .civilizations()
+            .caravan_events()
+            .rev()
+            .copied()
+            .map(TimelineEvent::Caravan),
     );
     rows.sort_unstable_by_key(|(tick, source, index, _)| {
         (std::cmp::Reverse(*tick), *source, *index)
@@ -754,6 +803,139 @@ fn fit(out: String, max_bytes: usize) -> Result<String, ExportError> {
 mod tests {
     use super::*;
     use crate::{bestiary::Kind, civilizations::Culture, Preset};
+
+    #[test]
+    fn actual_caravan_receipts_are_exported_without_affecting_authority() {
+        use crate::civilizations::Decree;
+        let mut w = World::new(4507, Preset::BoxWorld, 32).unwrap();
+        let csv = chronicle_csv(&w, MAX_BYTES).unwrap();
+        assert_eq!(csv, "tick,source,kind,receipt\n");
+        assert_eq!(chronicle(&w), "");
+        let (x, y) = (8..23)
+            .flat_map(|y| (8..18).map(move |x| (x, y)))
+            .find(|&(x, y)| {
+                (x..=x + 6).all(|xx| {
+                    w.cell(xx, y).is_some_and(|c| {
+                        c.material.is_solid()
+                            && c.water_mu <= 32
+                            && c.ice_mu == 0
+                            && c.lava_mu == 0
+                            && !c.burning
+                            && !c.is_pillar
+                            && c.temp_d10 <= 420
+                    })
+                }) && (x..x + 6).all(|xx| {
+                    w.cell(xx, y)
+                        .unwrap()
+                        .elevation_cm
+                        .abs_diff(w.cell(xx + 1, y).unwrap().elevation_cm)
+                        <= 145
+                })
+            })
+            .unwrap();
+        assert_eq!(w.found(Culture::Dawnfolk, x, y), Some(1));
+        assert_eq!(w.found(Culture::Stonekin, x + 6, y), Some(2));
+        w.decree(1, 2, Decree::Alliance).unwrap();
+        let id = w.launch_caravan(1, 2).unwrap();
+        for _ in 0..14 {
+            w.advance().unwrap();
+            if w.civilizations()
+                .caravan_events()
+                .any(|e| e.id == id && e.kind == CaravanEventKind::Returned)
+            {
+                break;
+            }
+        }
+        let before = w.canonical_bytes().unwrap();
+        let native: Vec<_> = w
+            .civilizations()
+            .caravan_events()
+            .rev()
+            .filter(|e| e.id == id)
+            .copied()
+            .collect();
+        assert_eq!(
+            native.iter().map(|e| e.kind).collect::<Vec<_>>(),
+            [
+                CaravanEventKind::Returned,
+                CaravanEventKind::Exchanged,
+                CaravanEventKind::Launched
+            ]
+        );
+        let csv = chronicle_csv(&w, MAX_BYTES).unwrap();
+        let text = chronicle(&w);
+        let seen: Vec<_> = history(&w)
+            .filter_map(|event| {
+                if let TimelineEvent::Caravan(event) = event {
+                    Some(event)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(seen, native);
+        for event in native {
+            let row = TimelineEvent::Caravan(event);
+            assert!(csv.contains(&format!("{},caravans,{},", event.tick, row.label())));
+            assert!(text.contains(&format!(
+                "tick {} | caravans | {} | caravan {id}",
+                event.tick,
+                row.label()
+            )));
+            let mut detail = String::new();
+            row.json(&mut detail);
+            assert!(detail.contains(&format!("\"crew\":{}", event.crew)));
+            assert!(detail.contains(&format!(
+                "\"cargo\":\"{}\",\"units\":{}",
+                cargo_label(event.cargo),
+                event.units
+            )));
+        }
+        assert_eq!(before, w.canonical_bytes().unwrap());
+    }
+
+    #[test]
+    fn caravan_receipt_names_distinguish_blocks_returns_and_refunds() {
+        for (kind, expected) in [
+            (CaravanEventKind::Launched, "caravan_launched"),
+            (CaravanEventKind::Blocked, "caravan_blocked"),
+            (CaravanEventKind::TurningBack, "caravan_turning_back"),
+            (CaravanEventKind::Exchanged, "caravan_exchanged"),
+            (CaravanEventKind::Refunded, "caravan_refunded"),
+            (CaravanEventKind::Returned, "caravan_returned"),
+            (
+                CaravanEventKind::CrewUnavailable,
+                "caravan_crew_unavailable",
+            ),
+        ] {
+            // Serialization coverage only; no such gameplay outcome is inferred here.
+            let ev = TimelineEvent::Caravan(CaravanEvent {
+                id: 2,
+                tick: 9,
+                origin: 3,
+                destination: 4,
+                crew: 91,
+                position: (7, 8),
+                kind,
+                cargo: Cargo::Timber,
+                units: if kind == CaravanEventKind::Blocked {
+                    0
+                } else {
+                    2
+                },
+            });
+            assert_eq!(ev.source(), "caravans");
+            assert_eq!(ev.label(), expected);
+            let mut text = String::new();
+            ev.text(&mut text);
+            assert!(text.contains(&format!("tick 9 | caravans | {expected}")));
+            assert!(text.ends_with(if kind == CaravanEventKind::Blocked {
+                " | timber units 0\n"
+            } else {
+                " | timber units 2\n"
+            }));
+        }
+    }
 
     fn game() -> World {
         let mut w = World::new(42, Preset::Continents, 32).unwrap();

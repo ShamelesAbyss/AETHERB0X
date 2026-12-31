@@ -188,6 +188,11 @@ pub enum Command {
         origin: u32,
         destination: u32,
     },
+    LandCaravan {
+        origin: u32,
+        destination: u32,
+    },
+    CancelLandCaravan(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,6 +233,8 @@ pub enum Receipt {
     Power(PowerReceipt),
     Trait,
     Voyage,
+    LandCaravan(u32),
+    LandCaravanCancelled,
 }
 
 #[derive(Debug)]
@@ -520,7 +527,7 @@ fn check_budget(side: u16, tick: u64) -> Result<(), JournalError> {
 
 fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
     let (x, y) = match c {
-        Command::Fortify(town) => {
+        Command::Fortify(town) | Command::CancelLandCaravan(town) => {
             return if town > 0 {
                 Ok(())
             } else {
@@ -692,6 +699,10 @@ fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
         | Command::Voyage {
             origin,
             destination,
+        }
+        | Command::LandCaravan {
+            origin,
+            destination,
         } => {
             return if origin > 0 && destination > 0 && origin != destination {
                 Ok(())
@@ -831,6 +842,14 @@ fn apply(w: &mut World, e: Entry) -> Result<Receipt, JournalError> {
         } => {
             w.edit_trait(id, slot, value_permille)?;
             Receipt::Trait
+        }
+        Command::LandCaravan {
+            origin,
+            destination,
+        } => Receipt::LandCaravan(w.launch_caravan(origin, destination)?),
+        Command::CancelLandCaravan(id) => {
+            w.cancel_caravan(id)?;
+            Receipt::LandCaravanCancelled
         }
         Command::Supply {
             origin,
@@ -976,6 +995,18 @@ fn encode_entry(e: Entry) -> [u8; RECORD] {
     let mut out = [0u8; RECORD];
     out[..8].copy_from_slice(&e.tick.to_le_bytes());
     let (kind, x, y) = match e.command {
+        Command::LandCaravan {
+            origin,
+            destination,
+        } => {
+            out[16..20].copy_from_slice(&origin.to_le_bytes());
+            out[20..24].copy_from_slice(&destination.to_le_bytes());
+            (38, 0, 0)
+        }
+        Command::CancelLandCaravan(id) => {
+            out[16..20].copy_from_slice(&id.to_le_bytes());
+            (39, 0, 0)
+        }
         Command::Fortify(town) => {
             out[16..20].copy_from_slice(&town.to_le_bytes());
             (32, 0, 0)
@@ -1257,6 +1288,11 @@ fn decode_entry(bytes: &[u8]) -> Result<Entry, JournalError> {
             slot: bytes[13],
             value_permille: u16_at(bytes, 14),
         },
+        38 => Command::LandCaravan {
+            origin: u32_at(bytes, 16),
+            destination: u32_at(bytes, 20),
+        },
+        39 => Command::CancelLandCaravan(u32_at(bytes, 16)),
         37 => Command::Skyfront(crate::skyfronts::FrontSpec {
             x,
             y,

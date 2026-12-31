@@ -9,6 +9,7 @@ pub mod biome_brush;
 pub mod biome_creep;
 pub mod calamities;
 pub mod calamity_tape;
+pub mod caravan_art;
 pub mod checkpoint_sections;
 pub mod choir_stream;
 pub mod civilizations;
@@ -86,6 +87,8 @@ pub enum WorldError {
     OutOfBounds,
     UnsupportedMaterial,
     VoyageRejected(civilizations::VoyageError),
+    CaravanRejected(civilizations::CaravanError),
+    CaravanNotCancellable,
     TraitRejected(bestiary::BestiaryError),
     CalamityRejected(calamities::CalamityError),
     CharterRejected,
@@ -1101,6 +1104,23 @@ impl World {
     }
     pub fn craft_receipts(&self) -> &[industry::CraftReceipt] {
         &self.craft_receipts
+    }
+
+    pub fn launch_caravan(&mut self, origin: u32, destination: u32) -> Result<u32, WorldError> {
+        let surface = &self.surface;
+        self.civilizations
+            .launch_caravan(origin, destination, |x, y| {
+                surface.get_cell(i32::from(x), i32::from(y))
+            })
+            .map_err(WorldError::CaravanRejected)
+    }
+
+    pub fn cancel_caravan(&mut self, id: u32) -> Result<(), WorldError> {
+        if self.civilizations.cancel_caravan(id) {
+            Ok(())
+        } else {
+            Err(WorldError::CaravanNotCancellable)
+        }
     }
 
     pub fn launch_voyage(&mut self, origin: u32, destination: u32) -> Result<(), WorldError> {

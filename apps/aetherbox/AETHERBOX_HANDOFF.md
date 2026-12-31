@@ -305,3 +305,18 @@ pressure. Offscreen Vulkan on a genuine live Abyss Shoal movement changed
 only 96 pixels after removing its three wake quads; the save was identical.
 The integrated Android size picker separately passed 15 host ABI tests
 and 27-export ARM64/SDK 35 static checks; it offers 64, 96, and 128 only.
+
+The towns menu now launches and recalls real land caravans. Selection of
+an origin is read-only; an invalid trade keeps that selection without
+charging or logging the attempted command. A launched original worker
+walks a bounded native route carrying paid timber, trades once for stone,
+and returns; a blocked outbound return refunds only the undelivered
+parcel, not spent provisions. New fixed ABJ tags record accepted launches
+and recalls without changing prior records. An actual mid-journey ABJ
+reopen matched the entire subsequent exchange, cargo and crew return.
+All seven real caravan receipts enter the bounded Chronicle and exports.
+The internal CVC1 independent-witness prototype matched both directions
+in focused tests. It is not activated in cache capture: old CIV1/2 fails
+closed if a caravan has existed, and Android uses the intact ABJ replay
+fallback for those worlds. Cargo render packets distinguish actual timber
+and stone, with no authored phantom route or duplicate worker.

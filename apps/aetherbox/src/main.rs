@@ -652,6 +652,20 @@ fn command(
             let receipt = journal.commit(state, command)?;
             return Ok(format!("OK {receipt:?}\n").into_bytes());
         }
+        ["CARAVAN", origin, destination] => {
+            let receipt = journal.commit(
+                state,
+                Command::LandCaravan {
+                    origin: origin.parse()?,
+                    destination: destination.parse()?,
+                },
+            )?;
+            return Ok(format!("OK {receipt:?}\n").into_bytes());
+        }
+        ["CANCEL_CARAVAN", id] => {
+            let receipt = journal.commit(state, Command::CancelLandCaravan(id.parse()?))?;
+            return Ok(format!("OK {receipt:?}\n").into_bytes());
+        }
         ["SUPPLY", origin, destination] => {
             journal.commit(
                 state,

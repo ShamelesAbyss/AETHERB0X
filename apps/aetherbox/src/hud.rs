@@ -194,6 +194,8 @@ pub enum Action {
     PlantCrop,
     HarvestCrop,
     Naval(VoyagePurpose),
+    Caravan,
+    RecallCaravan,
     Diplomacy(Decree),
     Summon(CalamityKind),
     Ward,
@@ -234,6 +236,28 @@ pub enum NavalTap {
         origin: u32,
         destination: u32,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaravanTap {
+    Inactive,
+    MissingTown,
+    Origin(u32),
+    Destination { origin: u32, destination: u32 },
+}
+
+pub fn caravan_target(world: &World, x: u16, y: u16) -> Option<u32> {
+    world
+        .civilizations()
+        .caravans()
+        .iter()
+        .filter(|route| {
+            route.position == (x, y)
+                && route.cargo == crate::civilizations::Cargo::Timber
+                && !route.returning
+        })
+        .map(|route| route.id)
+        .min()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -328,6 +352,9 @@ pub enum ActionResult {
     CropHarvested(CropReceipt),
     NavalOrigin(u32),
     NavalLaunched(VoyagePurpose),
+    CaravanOrigin(u32),
+    CaravanLaunched(u32),
+    CaravanRecalled(u32),
     DiplomacyOrigin(u32),
     Decreed(Decree),
     Summoned(u32),
@@ -671,6 +698,8 @@ fn entries(category: Category, paused: bool, scene_page_ready: bool) -> Vec<Entr
                 (Select(Action::Naval(VoyagePurpose::Migration)), "Migration"),
                 (Select(Action::Naval(VoyagePurpose::Raid)), "Raid"),
                 (Select(Action::Naval(VoyagePurpose::Supply)), "Supply"),
+                (Select(Action::Caravan), "Land caravan"),
+                (Select(Action::RecallCaravan), "Recall caravan"),
                 (Select(Action::Diplomacy(Decree::Truce)), "Truce"),
                 (Select(Action::Diplomacy(Decree::Alliance)), "Alliance"),
                 (Select(Action::Diplomacy(Decree::Dissolve)), "Dissolve pact"),
@@ -888,6 +917,20 @@ impl Hud {
         }
     }
 
+    pub fn caravan_tap(&mut self, world: &World, x: u16, y: u16) -> CaravanTap {
+        if self.selected != Action::Caravan {
+            return CaravanTap::Inactive;
+        }
+        match pick_town_pair(&mut self.naval_origin, world, x, y) {
+            TownPairTap::MissingTown => CaravanTap::MissingTown,
+            TownPairTap::Origin(id) => CaravanTap::Origin(id),
+            TownPairTap::Pair(origin, destination) => CaravanTap::Destination {
+                origin,
+                destination,
+            },
+        }
+    }
+
     pub fn diplomacy_origin(self) -> Option<u32> {
         self.diplomacy_origin
     }
@@ -986,6 +1029,8 @@ impl Hud {
             Naval(VoyagePurpose::Migration) => "Migration",
             Naval(VoyagePurpose::Raid) => "Raid",
             Naval(VoyagePurpose::Supply) => "Supply voyage",
+            Caravan => "Land caravan",
+            RecallCaravan => "Recall caravan",
             Diplomacy(Decree::Truce) => "Truce",
             Diplomacy(Decree::Alliance) => "Alliance",
             Diplomacy(Decree::Dissolve) => "Dissolve pact",
@@ -1005,7 +1050,9 @@ impl Hud {
             return format!("{name} {}%: Tap live beast", self.trait_value_permille / 10);
         }
         let hint = match self.selected {
-            Naval(_) if self.naval_origin.is_some() => "Tap destination town",
+            Naval(_) | Caravan if self.naval_origin.is_some() => "Tap destination town",
+            Caravan => "Tap trade origin",
+            RecallCaravan => "Tap outbound caravan",
             Naval(_) => "Tap origin town",
             Diplomacy(_) if self.diplomacy_origin.is_some() => "Tap second town",
             Diplomacy(_) => "Tap first town",
@@ -1094,6 +1141,13 @@ impl Hud {
                             "Pick arrival".into()
                         } else {
                             "Pick origin".into()
+                        }
+                    }
+                    Target::Select(Action::Caravan) if self.selected == Action::Caravan => {
+                        if self.naval_origin.is_some() {
+                            "Pick trade town".into()
+                        } else {
+                            "Pick trade origin".into()
                         }
                     }
                     Target::Select(Action::Diplomacy(decree))
@@ -1207,7 +1261,10 @@ impl Hud {
             }
             Target::Select(action) => {
                 if self.selected != action
-                    || matches!(action, Action::Naval(_) | Action::Diplomacy(_))
+                    || matches!(
+                        action,
+                        Action::Naval(_) | Action::Diplomacy(_) | Action::Caravan
+                    )
                 {
                     self.finish_naval();
                     self.finish_diplomacy();
@@ -1407,6 +1464,25 @@ impl Hud {
                 }
                 NavalTap::Inactive | NavalTap::MissingTown => ActionResult::Rejected,
             },
+            Action::Caravan => match self.caravan_tap(world, x, y) {
+                CaravanTap::Origin(id) => ActionResult::CaravanOrigin(id),
+                CaravanTap::Destination {
+                    origin,
+                    destination,
+                } => {
+                    let id = world.launch_caravan(origin, destination)?;
+                    self.finish_naval();
+                    ActionResult::CaravanLaunched(id)
+                }
+                CaravanTap::Inactive | CaravanTap::MissingTown => ActionResult::Rejected,
+            },
+            Action::RecallCaravan => {
+                let Some(id) = caravan_target(world, x, y) else {
+                    return Ok(ActionResult::Rejected);
+                };
+                world.cancel_caravan(id)?;
+                ActionResult::CaravanRecalled(id)
+            }
             Action::Diplomacy(_) => match self.diplomacy_tap(world, x, y) {
                 DiplomacyTap::Origin(id) => ActionResult::DiplomacyOrigin(id),
                 DiplomacyTap::Destination { decree, a, b } => {
@@ -3268,5 +3344,61 @@ mod tests {
         );
         assert!(receipt.food > 0);
         assert_eq!(crop_target(&w, 17, 16), None);
+    }
+    #[test]
+    fn land_caravan_menu_keeps_failed_staged_origin_and_recalls_actual_outbound_tile() {
+        fn choose(hud: &mut Hud, pane: [u16; 2], wanted: Action) {
+            for _ in 0..12 {
+                let layout = hud.layout(pane).unwrap();
+                if let Some(button) = layout
+                    .buttons
+                    .iter()
+                    .find(|b| matches!(b.target, Target::Select(action) if action==wanted))
+                {
+                    assert_eq!(
+                        hud.tap(pane, button.rect.x.into(), button.rect.y.into()),
+                        HudHit::Consumed
+                    );
+                    return;
+                }
+                assert_eq!(
+                    hit(TargetMatching(|t| matches!(t, Target::Next)), hud, pane),
+                    HudHit::Consumed
+                );
+            }
+            panic!("missing caravan menu action {wanted:?}");
+        }
+
+        let pane = [702, 438];
+        let mut w = World::new(4507, crate::Preset::BoxWorld, 64).unwrap();
+        let one = w.found(Culture::Dawnfolk, 27, 30).unwrap();
+        let two = w.found(Culture::Dawnfolk, 35, 30).unwrap();
+        let mut hud = Hud::default();
+        hit(
+            TargetMatching(|t| matches!(t, Target::Category(Category::Towns))),
+            &mut hud,
+            pane,
+        );
+        choose(&mut hud, pane, Action::Caravan);
+        let before = w.canonical_bytes().unwrap();
+        assert_eq!(
+            hud.dispatch(&mut w, 27, 30).unwrap(),
+            ActionResult::CaravanOrigin(one)
+        );
+        assert!(hud.dispatch(&mut w, 35, 30).is_err());
+        assert_eq!(hud.naval_origin(), Some(one));
+        assert_eq!(w.canonical_bytes().unwrap(), before);
+        w.decree(one, two, Decree::Alliance).unwrap();
+        let id = match hud.dispatch(&mut w, 35, 30).unwrap() {
+            ActionResult::CaravanLaunched(id) => id,
+            other => panic!("expected physical caravan, got {other:?}"),
+        };
+        w.advance().unwrap();
+        let (x, y) = w.civilizations().caravans()[0].position;
+        choose(&mut hud, pane, Action::RecallCaravan);
+        assert_eq!(
+            hud.dispatch(&mut w, x, y).unwrap(),
+            ActionResult::CaravanRecalled(id)
+        );
     }
 }

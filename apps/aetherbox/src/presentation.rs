@@ -109,6 +109,7 @@ fn world_frame(
         append_boat_wakes(state, camera, pane, progress, &mut frame);
     }
     if pressure < 3 {
+        crate::caravan_art::append(state, camera, pane, &mut frame);
         append_banners(state, camera, pane, progress, &mut frame);
         append_charters(state, camera, pane, &mut frame);
         append_clouds(state, camera, pane, &mut frame);
@@ -1218,6 +1219,33 @@ impl WorldUi {
                         Ok(Tap::Action(receipt))
                     }
                 };
+            }
+            Action::Caravan => {
+                use crate::hud::CaravanTap;
+                return match self.hud.caravan_tap(state, x, y) {
+                    CaravanTap::Inactive | CaravanTap::MissingTown => Ok(Tap::Outside),
+                    CaravanTap::Origin(_) => Ok(Tap::Consumed),
+                    CaravanTap::Destination {
+                        origin,
+                        destination,
+                    } => {
+                        let receipt = journal.commit(
+                            state,
+                            Command::LandCaravan {
+                                origin,
+                                destination,
+                            },
+                        )?;
+                        self.hud.finish_naval();
+                        Ok(Tap::Action(receipt))
+                    }
+                };
+            }
+            Action::RecallCaravan => {
+                let Some(id) = crate::hud::caravan_target(state, x, y) else {
+                    return Ok(Tap::Outside);
+                };
+                Command::CancelLandCaravan(id)
             }
             Action::Naval(_) => {
                 use crate::{civilizations::VoyagePurpose, hud::NavalTap};
