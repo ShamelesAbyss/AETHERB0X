@@ -638,6 +638,14 @@ fn command(
             )
             .into_bytes());
         }
+        ["GEOLOGY", x, y] => {
+            let sample = state
+                .geology()
+                .and_then(|g| g.sample(state.side(), x.parse().ok()?, y.parse().ok()?))
+                .ok_or("no projected core")?;
+            return Ok(format!("OK projected core {:?} region={} strata={:?} moisture={} heat={} fault={} deposit={:?}\n",
+                sample.core_xy,sample.region,sample.strata,sample.moisture,sample.heat,sample.fault_offset,sample.deposit.map(|d|d.form)).into_bytes());
+        }
         ["RELOCATE", id, w, h, x, y] | ["UPLIFT", id, w, h, x, y] => {
             let p = pane(w, h)?;
             let [x, y] = with_camera(camera, p)
@@ -682,11 +690,35 @@ fn command(
             packet.extend_from_slice(&card.export_eth1());
             return Ok(packet);
         }
+        ["MAP_PNG", size] => {
+            if studio.is_none() {
+                *studio = Some(aetherbox::studio::StudioAtlas::bake(state.seed())?);
+            }
+            let image = aetherbox::snapshots::map_png(
+                state,
+                studio.as_ref().ok_or("atlas unavailable")?,
+                size.parse()?,
+            )?;
+            return Ok(file_packet(b"ABPN", &image));
+        }
+        ["PORTRAIT_PNG", id, size] => {
+            let image = aetherbox::snapshots::creature_png(state, id.parse()?, size.parse()?)?;
+            return Ok(file_packet(b"ABPN", &image));
+        }
+        ["ORACLE_CSV"] => return Ok(file_packet(b"ABCV", watch.csv(262_144)?.as_bytes())),
         ["ORACLE"] => return Ok(format!("OK {}\n", watch.json(state, 262_144)?).into_bytes()),
         ["STATUS"] => return Ok(format!("OK tick={} side={}\n", state.tick(), side).into_bytes()),
         _ => return Err("unknown command".into()),
     }
     Ok(b"OK\n".to_vec())
+}
+
+fn file_packet(magic: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8 + payload.len());
+    out.extend_from_slice(magic);
+    out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    out.extend_from_slice(payload);
+    out
 }
 
 fn inspect_tile(state: &World, x: u16, y: u16) -> Result<Vec<u8>, Box<dyn Error>> {

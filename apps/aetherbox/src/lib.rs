@@ -13,6 +13,7 @@ pub mod population;
 pub mod powers;
 pub mod presentation;
 pub mod shorecraft;
+pub mod snapshots;
 pub mod soundscape;
 pub mod studio;
 pub mod studio_view;
@@ -20,6 +21,7 @@ pub mod terrain;
 pub mod trait_cards;
 pub mod view;
 pub mod waves;
+pub mod worldforge_bridge;
 
 use eidolith::{
     aegis_governor::{
@@ -130,6 +132,7 @@ pub struct World {
     population: Option<population::Population>,
     population_report: population::PopulationReport,
     biome_creep: biome_creep::BiomeCreep,
+    geology: std::cell::OnceCell<Option<worldforge_bridge::WorldforgeBridge>>,
 }
 
 impl World {
@@ -197,6 +200,7 @@ impl World {
             population: None,
             population_report: population::PopulationReport::default(),
             biome_creep: biome_creep::BiomeCreep::new(seed),
+            geology: std::cell::OnceCell::new(),
         })
     }
 
@@ -206,6 +210,14 @@ impl World {
 
     pub fn seed(&self) -> u64 {
         self.seed
+    }
+
+    /// WorldForge VI/VII projected cores are display evidence, not an
+    /// alternate authoritative replacement for the top-down live surface.
+    pub fn geology(&self) -> Option<&worldforge_bridge::WorldforgeBridge> {
+        self.geology
+            .get_or_init(|| worldforge_bridge::WorldforgeBridge::build(self.seed))
+            .as_ref()
     }
 
     pub fn breed(

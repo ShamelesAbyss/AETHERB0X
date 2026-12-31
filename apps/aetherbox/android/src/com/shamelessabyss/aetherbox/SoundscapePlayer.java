@@ -1,0 +1,239 @@
+package com.shamelessabyss.aetherbox;
+
+import android.content.Context;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioFormat;
+import android.media.AudioManager;
+import android.media.AudioTrack;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import java.util.ArrayDeque;
+
+/** Optional sink for original engine PCM. Playback never gates the authoritative simulation. */
+final class SoundscapePlayer implements AutoCloseable {
+    private static final int RATE = 48000;
+    private static final int MAX_SAMPLES = RATE * 2 * 2;
+    private static final int MAX_PENDING = 2;
+    private static final int CHUNK = 2048;
+    private static final AudioAttributes ATTRIBUTES = new AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_GAME)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build();
+
+    private final Object lock = new Object();
+    private final AudioManager manager;
+    private final Handler focusHandler = new Handler(Looper.getMainLooper());
+    private final ArrayDeque<float[]> queue = new ArrayDeque<>(MAX_PENDING);
+    private boolean closed;
+    private boolean resumed;
+    private boolean enabled = true;
+    private long epoch;
+    private long focusToken;
+
+    SoundscapePlayer(Context context) {
+        manager = context.getApplicationContext().getSystemService(AudioManager.class);
+        if (manager != null) {
+            Thread thread = new Thread(this::run, "AetherAudio");
+            thread.setDaemon(true);
+            thread.start();
+        }
+    }
+
+    void resume() {
+        synchronized (lock) {
+            if (!closed) resumed = true;
+        }
+    }
+
+    void pause() {
+        synchronized (lock) {
+            resumed = false;
+            cancelLocked();
+        }
+    }
+
+    void setEnabled(boolean value) {
+        synchronized (lock) {
+            enabled = value;
+            if (!enabled) cancelLocked();
+        }
+    }
+
+    /** Enqueue finite, interleaved L/R float PCM. False means not queued, not a gameplay error. */
+    boolean submit(float[] pcm) {
+        if (manager == null || pcm == null || pcm.length == 0
+                || (pcm.length & 1) != 0 || pcm.length > MAX_SAMPLES) return false;
+        synchronized (lock) {
+            if (!readyLocked() || queue.size() >= MAX_PENDING) return false;
+            float[] copy = pcm.clone();
+            for (float v : copy) {
+                if (!Float.isFinite(v) || v < -1f || v > 1f) return false;
+            }
+            queue.addLast(copy);
+            lock.notifyAll();
+            return true;
+        }
+    }
+
+    /** Nonblocking: the worker owns stop, release and audio-focus abandonment. */
+    @Override public void close() {
+        synchronized (lock) {
+            closed = true;
+            resumed = false;
+            cancelLocked();
+        }
+    }
+
+    private boolean readyLocked() {
+        return resumed && enabled && !closed;
+    }
+
+    private void cancelLocked() {
+        ++epoch;
+        queue.clear();
+        lock.notifyAll();
+    }
+
+    private void focusChanged(long token, int change) {
+        if (change >= 0) return;
+        synchronized (lock) {
+            if (focusToken == token) cancelLocked();
+        }
+    }
+
+    private boolean usable(long generation) {
+        synchronized (lock) {
+            return generation == epoch && readyLocked();
+        }
+    }
+
+    private void run() {
+        for (;;) {
+            final float[] first;
+            final long generation;
+            final long token;
+            synchronized (lock) {
+                while (!closed && queue.isEmpty()) {
+                    try {
+                        lock.wait();
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+                if (closed) return;
+                first = queue.removeFirst();
+                generation = epoch;
+                token = ++focusToken;
+            }
+            playBatch(first, generation, token);
+        }
+    }
+
+    private void playBatch(float[] first, long generation, long token) {
+        AudioFocusRequest request = null;
+        AudioTrack track = null;
+        boolean granted = false;
+        try {
+            if (!usable(generation)) return;
+            request = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(ATTRIBUTES)
+                    .setOnAudioFocusChangeListener(change -> focusChanged(token, change), focusHandler)
+                    .build();
+            granted = manager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+            if (!granted) {
+                dropFailedBatch(generation);
+                return;
+            }
+            if (!usable(generation)) return;
+            int minimum = AudioTrack.getMinBufferSize(RATE,
+                    AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_FLOAT);
+            if (minimum <= 0 || minimum > 192000) {
+                dropFailedBatch(generation);
+                return;
+            }
+            track = new AudioTrack.Builder()
+                    .setAudioAttributes(ATTRIBUTES)
+                    .setAudioFormat(new AudioFormat.Builder().setSampleRate(RATE)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                            .setEncoding(AudioFormat.ENCODING_PCM_FLOAT).build())
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .setBufferSizeInBytes(Math.max(minimum, CHUNK * Float.BYTES * 2))
+                    .build();
+            if (track.getState() != AudioTrack.STATE_INITIALIZED) {
+                dropFailedBatch(generation);
+                return;
+            }
+            if (!usable(generation)) return;
+            track.play();
+            long totalFrames = 0;
+            // One focus session cannot grow forever under an always-producing caller.
+            for (int clips = 0; clips <= MAX_PENDING; ++clips) {
+                float[] pcm;
+                synchronized (lock) {
+                    if (generation != epoch || !readyLocked()) return;
+                    pcm = clips == 0 ? first : queue.pollFirst();
+                }
+                if (pcm == null) break;
+                if (!writeClip(track, pcm, pcm.length, generation)) {
+                    dropFailedBatch(generation);
+                    return;
+                }
+                totalFrames += pcm.length / 2;
+            }
+            // A streaming track may wait for a full start buffer. Pad only the tail
+            // of a short batch, not the gap between queued clips.
+            int padding = (int) Math.max(0, Math.min(24000, track.getBufferSizeInFrames() - totalFrames));
+            if (padding > 0) {
+                float[] silence = new float[CHUNK];
+                for (int left = padding * 2; left > 0; left -= CHUNK) {
+                    if (!writeClip(track, silence, Math.min(CHUNK, left), generation)) return;
+                }
+            }
+            // WRITE_NON_BLOCKING returns when queued, not heard. Wait for the playback head
+            // within a finite deadline; pause/close immediately invalidates the batch.
+            long deadline = SystemClock.elapsedRealtime() + 1200L;
+            while (usable(generation) && SystemClock.elapsedRealtime() < deadline
+                    && Integer.toUnsignedLong(track.getPlaybackHeadPosition()) < totalFrames) {
+                SystemClock.sleep(5L);
+            }
+        } catch (RuntimeException unusableDevice) {
+            dropFailedBatch(generation);
+        } finally {
+            synchronized (lock) {
+                if (focusToken == token) ++focusToken;
+            }
+            if (track != null) {
+                try { track.pause(); } catch (RuntimeException ignored) { /* optional sink */ }
+                try { track.flush(); } catch (RuntimeException ignored) { /* optional sink */ }
+                try { track.release(); } catch (RuntimeException ignored) { /* optional sink */ }
+            }
+            if (granted) {
+                try { manager.abandonAudioFocusRequest(request); }
+                catch (RuntimeException ignored) { /* optional sink */ }
+            }
+        }
+    }
+
+    private boolean writeClip(AudioTrack track, float[] pcm, int length, long generation) {
+        int offset = 0;
+        long deadline = SystemClock.elapsedRealtime() + 3500L;
+        while (offset < length && usable(generation)
+                && SystemClock.elapsedRealtime() < deadline) {
+            int requested = Math.min(CHUNK, length - offset);
+            int wrote = track.write(pcm, offset, requested, AudioTrack.WRITE_NON_BLOCKING);
+            if (wrote < 0 || wrote > requested || (wrote & 1) != 0) return false;
+            if (wrote == 0) SystemClock.sleep(4L);
+            else offset += wrote;
+        }
+        return offset == length;
+    }
+
+    private void dropFailedBatch(long generation) {
+        synchronized (lock) {
+            if (generation == epoch) cancelLocked();
+        }
+    }
+}

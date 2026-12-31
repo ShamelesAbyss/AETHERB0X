@@ -1,0 +1,14 @@
+[package]
+name = "aetherbox-android-host"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.70"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+aetherbox = { path = "../.." }

@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.shamelessabyss.aetherbox;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.TreeSet;
+import java.util.UUID;
+
+/** Private slot inventory. Paths are generated locally and never supplied by an Intent. */
+final class WorldSlots {
+    static final int MAX_JOURNAL = 28 + 8192 * 32 + 4;
+    static final int MAX_SLOTS = 32;
+    static final String LEGACY = "legacy";
+    static final String[] PRESETS = {"Continents", "Archipelago", "Ring", "Box World", "Wasteland", "Custom"};
+    private static final String SHELF = "aetherbox-realms";
+    private static final String OLD = "aetherbox-world.abj1";
+    private static final String SUFFIX = ".abj1";
+    private final File dir;
+
+    WorldSlots(File dir) throws IOException {
+        this.dir = dir.getCanonicalFile();
+        if (!this.dir.isDirectory()) throw new IOException("Private files directory unavailable");
+    }
+
+    static boolean validUuid(String id) {
+        if(id==null||id.length()!=36)return false;
+        try {
+            UUID parsed=UUID.fromString(id);
+            return parsed.version()==4&&parsed.variant()==2&&parsed.toString().equals(id);
+        }catch(IllegalArgumentException ignored){return false;}
+    }
+
+    static final class Entry {
+        final String id, label;
+        final boolean recover;
+        Entry(String id,String label,boolean recover){this.id=id;this.label=label;this.recover=recover;}
+        String display(){return recover?label+" · Needs recovery":label;}
+    }
+
+    private static File child(File parent,String leaf) throws IOException {
+        File file=new File(parent,leaf);
+        if(Files.isSymbolicLink(file.toPath())||!parent.equals(file.getCanonicalFile().getParentFile()))
+            throw new IOException("Checkpoint path escaped private storage");
+        return file;
+    }
+
+    private File shelf() throws IOException {
+        File shelf=child(dir,SHELF);
+        if(shelf.exists()&&!shelf.isDirectory())throw new IOException("Realm Shelf unavailable");
+        return shelf;
+    }
+
+    File path(String id) throws IOException {
+        if(LEGACY.equals(id))return child(dir,OLD);
+        if(!validUuid(id))throw new IOException("Invalid world slot");
+        return child(shelf(),id+SUFFIX);
+    }
+
+    boolean recovery(File file) throws IOException {
+        return child(file.getParentFile(),file.getName()+".bak").exists()
+                ||child(file.getParentFile(),file.getName()+".new").exists();
+    }
+
+    private boolean present(String id) throws IOException {
+        File file=path(id);
+        return file.exists()||recovery(file);
+    }
+
+    private TreeSet<String> names() throws IOException {
+        TreeSet<String> ids=new TreeSet<>();
+        File shelf=shelf();
+        if(!shelf.exists())return ids;
+        String[] list=shelf.list();
+        if(list==null)throw new IOException("Realm Shelf unreadable");
+        for(String name:list){
+            if(name.endsWith(".bak")||name.endsWith(".new"))name=name.substring(0,name.length()-4);
+            if(name.endsWith(SUFFIX)){
+                String id=name.substring(0,name.length()-SUFFIX.length());
+                if(validUuid(id))ids.add(id);
+            }
+        }
+        return ids;
+    }
+
+    String newId() throws IOException {
+        if(names().size()>=MAX_SLOTS)throw new IOException("Realm Shelf is full");
+        File shelf=shelf();
+        if(!shelf.exists()&&!shelf.mkdir()&&!shelf.isDirectory())throw new IOException("Cannot create Realm Shelf");
+        for(int i=0;i<8;i++){
+            String id=UUID.randomUUID().toString();
+            if(!present(id))return id;
+        }
+        throw new IOException("Could not allocate world slot");
+    }
+
+    private Entry entry(String id) {
+        String label=LEGACY.equals(id)?"Existing world (legacy)":"Realm "+id.substring(0,8);
+        try {
+            File file=path(id);
+            if(recovery(file)||!file.isFile()||file.length()<32||file.length()>MAX_JOURNAL)
+                return new Entry(id,label,true);
+            byte[] head=new byte[28];
+            try(FileInputStream in=new FileInputStream(file)){
+                for(int pos=0;pos<head.length;){
+                    int n=in.read(head,pos,head.length-pos);
+                    if(n<=0)return new Entry(id,label,true);
+                    pos+=n;
+                }
+            }
+            if(head[0]!='A'||head[1]!='B'||head[2]!='J'||head[3]!='1'||(head[14]&255)>=PRESETS.length)
+                return new Entry(id,label,true);
+            long seed=0;
+            for(int i=0;i<8;i++)seed|=((long)head[4+i]&255)<<(8*i);
+            long count=0;
+            for(int i=0;i<4;i++)count|=((long)head[24+i]&255)<<(8*i);
+            if(count>8192||file.length()!=32+count*32)return new Entry(id,label,true);
+            return new Entry(id,label+" · "+PRESETS[head[14]&255]+" · "+Long.toUnsignedString(seed),false);
+        }catch(IOException failure){return new Entry(id,label,true);}
+    }
+
+    List<Entry> list() throws IOException {
+        List<Entry> out=new ArrayList<>();
+        try {if(present(LEGACY))out.add(entry(LEGACY));}
+        catch(IOException invalidLegacy){out.add(new Entry(LEGACY,"Existing world (legacy)",true));}
+        int n=0;
+        for(String id:names()){
+            if(n++>=MAX_SLOTS)break;
+            out.add(entry(id));
+        }
+        return out;
+    }
+
+    static long parseSeed(String text) {
+        String value=text.trim();
+        if(value.isEmpty()||value.length()>20||!value.matches("[0-9]+"))throw new NumberFormatException("Unsigned seed required");
+        return Long.parseUnsignedLong(value);
+    }
+}

@@ -57,7 +57,7 @@ class LiveWorld {
     }
 
 public:
-    LiveWorld(const char* engine, const char* seed, bool video) {
+    LiveWorld(const char* engine, const char* seed, bool video, const char* preset = "continents") {
         if (video) {
         sdl_ = dlopen("libSDL2-2.0.so.0", RTLD_NOW | RTLD_LOCAL);
         if (!sdl_) throw std::runtime_error("SDL2 runtime unavailable");
@@ -75,7 +75,7 @@ public:
             close(sockets[0]);
             if (dup2(sockets[1], STDIN_FILENO) < 0 || dup2(sockets[1], STDOUT_FILENO) < 0) _exit(126);
             close(sockets[1]);
-            execl(engine, engine, "serve", seed, static_cast<char*>(nullptr));
+            execl(engine, engine, "serve", seed, preset, static_cast<char*>(nullptr));
             _exit(127);
         }
         close(sockets[1]);

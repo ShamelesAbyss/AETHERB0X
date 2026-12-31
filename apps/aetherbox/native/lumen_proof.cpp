@@ -177,12 +177,24 @@ int main(int argc, char** argv) try {
     std::vector<const char*> extensions;
 #if defined(__linux__)
     std::unique_ptr<LiveWorld> live;
-    if ((argc == 3 || argc == 4) && std::string(argv[1]) == "--live") {
-        live = std::make_unique<LiveWorld>(argv[2], argc == 4 ? argv[3] : "4507", true);
+    if (argc >= 3 && argc <= 5 && std::string(argv[1]) == "--live") {
+        live = std::make_unique<LiveWorld>(argv[2], argc >= 4 ? argv[3] : "4507", true,
+                                          argc == 5 ? argv[4] : "continents");
         atlas = live->atlas();
         extensions = live->extensions();
-    } else if ((argc == 4 || argc == 5) && std::string(argv[1]) == "--studio-proof") {
-        LiveWorld authority(argv[2], argc == 5 ? argv[4] : "4507", false);
+    } else if ((argc == 4 || argc == 5) && (std::string(argv[1]) == "--studio-proof" ||
+                                           std::string(argv[1]) == "--ecology-proof")) {
+        const bool ecology=std::string(argv[1]) == "--ecology-proof";
+        LiveWorld authority(argv[2], argc == 5 ? argv[4] : "4507", false, ecology ? "box" : "continents");
+        if (ecology) {
+            const auto begun=authority.replyLine("POPULATE 10000");
+            if (begun!="OK admitted=10000" || authority.replyLine("STEP 16")!="OK") {
+                throw std::runtime_error("Real seed did not qualify 10,000 actors and 16 ticks");
+            }
+            const auto roster=authority.replyLine("POPULATION");
+            if (roster.rfind("OK alive=10000 ",0)!=0) throw std::runtime_error("Unexpected live population result");
+            std::printf("AETHERB0X_LIVE_ECOLOGY_AUTHORITY %s\n",roster.c_str());
+        }
         atlas = authority.atlas();
         packet = authority.frame(512, 512);
         ppm_path = argv[3];
@@ -192,8 +204,9 @@ int main(int argc, char** argv) try {
     {
         if (argc != 3 && !(argc == 4 && std::string(argv[3]) == "--validate-only")) {
             std::fprintf(stderr, "usage: aetherbox-lumen-proof <frame.abq1> <output.ppm> [--validate-only]\n"
-                                 "       aetherbox-lumen-proof --live <aetherbox-executable> [seed] (Linux)\n"
-                                 "       aetherbox-lumen-proof --studio-proof <aetherbox-executable> <output.ppm> [seed] (Linux)\n");
+                                 "       aetherbox-lumen-proof --live <aetherbox-executable> [seed] [preset] (Linux)\n"
+                                 "       aetherbox-lumen-proof --studio-proof <aetherbox-executable> <output.ppm> [seed] (Linux)\n"
+                                 "       aetherbox-lumen-proof --ecology-proof <aetherbox-executable> <output.ppm> [seed] (Linux)\n");
             return 2;
         }
         packet = readPacket(argv[1]);

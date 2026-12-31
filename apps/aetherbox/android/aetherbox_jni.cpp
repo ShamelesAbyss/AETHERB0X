@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <jni.h>
+#include <android/native_window_jni.h>
+#include <algorithm>
+#include <cstdint>
+#include <utility>
+#include <memory>
+#include <new>
+#include <vector>
+#include "eidolith_lumen_vk.hpp"
+
+extern "C" {
+struct AppWorld;
+AppWorld* ab_android_create(uint64_t seed,uint32_t preset,bool ecology);
+size_t ab_android_cue(AppWorld*,float*,size_t);
+uint32_t ab_android_population_count(AppWorld*);
+void ab_android_destroy(AppWorld*);
+AppWorld* ab_android_reopen(const uint8_t*,size_t);
+size_t ab_android_save(AppWorld*,uint8_t*,size_t);
+size_t ab_android_atlas(AppWorld*,uint32_t*,uint32_t*,uint8_t*,size_t);
+size_t ab_android_frame(AppWorld*,uint32_t,uint32_t,float*,int32_t*,size_t);
+int32_t ab_android_action(AppWorld*,uint32_t,uint32_t,uint32_t,float,float,float);
+}
+
+namespace {
+constexpr int kMaxQuads=16384;
+constexpr size_t kCueFloats=360u*48u*2u;
+constexpr size_t kMaxJournal=28u+8192u*32u+4u;
+struct Host {
+    AppWorld* world{};
+    eidolith::lumen::DirectVulkanRenderer renderer;
+    std::vector<float> floats=std::vector<float>(kMaxQuads*16);
+    std::vector<float> cue_buffer;
+    std::vector<int32_t> flags=std::vector<int32_t>(kMaxQuads);
+    int w{}, h{};
+    bool surface{}, playing{};
+    ~Host() { if (world) ab_android_destroy(world); }
+};
+Host* host(jlong ptr) { return reinterpret_cast<Host*>(static_cast<intptr_t>(ptr)); }
+std::pair<int,int> pane(int w,int h) {
+    const auto max_axis=std::max(w,h);
+    if (max_axis<=2048) return {std::max(w,1),std::max(h,1)};
+    return {std::max(int(int64_t(w)*2048/max_axis),1),std::max(int(int64_t(h)*2048/max_axis),1)};
+}
+bool uploadAtlas(eidolith::lumen::DirectVulkanRenderer& renderer,AppWorld* world) {
+    uint32_t w=0,height=0;
+    const size_t len=ab_android_atlas(world,&w,&height,nullptr,0);
+    if (!len || len>1024u*1024u*4u) return false;
+    std::vector<uint8_t> rgba(len);
+    return ab_android_atlas(world,&w,&height,rgba.data(),len)==len &&
+        renderer.uploadSurveyorAtlas(static_cast<int32_t>(w),static_cast<int32_t>(height),rgba.data(),static_cast<int32_t>(len));
+}
+#define APP(name) Java_com_shamelessabyss_aetherbox_WorldActivity_##name
+}
+
+extern "C" JNIEXPORT jlong JNICALL APP(create)(JNIEnv*,jclass,jlong seed,jint preset) {
+    try {
+        auto h=std::make_unique<Host>();
+        h->world=ab_android_create(static_cast<uint64_t>(seed),static_cast<uint32_t>(preset),false);
+        if (!h->world) return 0;
+        if (!uploadAtlas(h->renderer,h->world)) return 0;
+        // The stock worker gates on a resident terrain texture even when our single
+        // legacy terrain slot is empty (-1). No game terrain uses this dummy pixel.
+        const uint8_t dummy[4]{0,0,0,255};
+        if (!h->renderer.uploadTerrainAtlas(1,1,dummy,4)) return 0;
+        return reinterpret_cast<intptr_t>(h.release());
+    } catch (...) {return 0;}
+}
+
+extern "C" JNIEXPORT void JNICALL APP(destroy)(JNIEnv*,jclass,jlong key) {
+    if (auto* h=host(key)) { h->renderer.detachSurface(); delete h; }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL APP(surface)(JNIEnv* env,jclass,jlong key,jobject java_surface,jint w,jint hgt) {
+    auto* h=host(key);
+    if (!h || !java_surface || w<=0 || hgt<=0) return JNI_FALSE;
+    ANativeWindow* window=ANativeWindow_fromSurface(env,java_surface);
+    if (!window) return JNI_FALSE;
+    h->surface=h->renderer.attachSurface(window,w,hgt);
+    ANativeWindow_release(window);
+    h->w=w; h->h=hgt;
+    return h->surface;
+}
+
+extern "C" JNIEXPORT void JNICALL APP(detach)(JNIEnv*,jclass,jlong key) {
+    if (auto* h=host(key)) { h->surface=false; h->renderer.detachSurface(); }
+}
+
+extern "C" JNIEXPORT void JNICALL APP(pause)(JNIEnv*,jclass,jlong key,jboolean stopped) {
+    if (auto* h=host(key)) {
+        h->playing=!stopped;
+        if (stopped && h->surface) {
+            const auto [w,ht]=pane(h->w,h->h);
+            (void)ab_android_action(h->world,w,ht,5,0,0,0);
+        }
+        h->renderer.setPaused(stopped);
+    }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL APP(frame)(JNIEnv*,jclass,jlong key) {
+    auto* h=host(key);
+    if (!h || !h->playing || !h->surface) return JNI_FALSE;
+    const auto [w,ht]=pane(h->w,h->h);
+    const auto n=ab_android_frame(h->world,w,ht,h->floats.data(),h->flags.data(),kMaxQuads);
+    if (!n || n>kMaxQuads) return JNI_FALSE;
+    const int16_t missing=-1;
+    const uint8_t darkness=0;
+    // Carry the complete already painter-ordered packet in the general 16k
+    // background stream. The stock foreground cosmetic/HUD quota is smaller
+    // and would truncate a top-down world's terrain and its trailing HUD.
+    (void)h->renderer.renderFrame(1,1,&missing,1,&darkness,1,0,0,1,w,ht,
+        0xff151725,0xff202839,1,h->floats.data(),h->flags.data(),static_cast<int32_t>(n),nullptr,nullptr,0,false,false);
+    uint64_t proof[4]{};
+    h->renderer.proofSnapshot(proof);
+    return proof[0] != 0 && proof[1] != 0 && proof[2] != 0 && proof[3] != 0;
+}
+
+extern "C" JNIEXPORT jint JNICALL APP(action)(JNIEnv*,jclass,jlong key,jint operation,jfloat x,jfloat y,jfloat value) {
+    auto* h=host(key);
+    if (!h || !h->playing || !h->surface || operation<0) return 0;
+    const auto [w,ht]=pane(h->w,h->h);
+    return ab_android_action(h->world,w,ht,static_cast<uint32_t>(operation),
+        x*w/static_cast<float>(h->w),y*ht/static_cast<float>(h->h),value);
+}
+
+
+extern "C" JNIEXPORT jbyteArray JNICALL APP(snapshot)(JNIEnv* env,jclass,jlong key) {
+    auto* h=host(key);
+    if (!h) return nullptr;
+    try {
+        const size_t size=ab_android_save(h->world,nullptr,0);
+        if (size<32 || size>kMaxJournal) return nullptr;
+        std::vector<uint8_t> bytes(size);
+        if (ab_android_save(h->world,bytes.data(),size)!=size) return nullptr;
+        auto out=env->NewByteArray(static_cast<jsize>(size));
+        if (!out) return nullptr;
+        env->SetByteArrayRegion(out,0,static_cast<jsize>(size),reinterpret_cast<const jbyte*>(bytes.data()));
+        return env->ExceptionCheck() ? nullptr : out;
+    } catch (...) { return nullptr; }
+}
+
+extern "C" JNIEXPORT jint JNICALL APP(newWorld)(JNIEnv*,jclass,jlong key,jlong seed,jint preset,jboolean ecology) {
+    auto* h=host(key);
+    if (!h || preset<0 || preset>5) return -1;
+    try {
+        std::unique_ptr<AppWorld,decltype(&ab_android_destroy)> candidate(
+            ab_android_create(static_cast<uint64_t>(seed),static_cast<uint32_t>(preset),ecology==JNI_TRUE),ab_android_destroy);
+        if (!candidate || !uploadAtlas(h->renderer,candidate.get())) return -1;
+        const auto admitted=ab_android_population_count(candidate.get());
+        ab_android_destroy(h->world);
+        h->world=candidate.release();
+        return static_cast<jint>(admitted);
+    } catch (...) { return -1; }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL APP(restore)(JNIEnv* env,jclass,jlong key,jbyteArray source) {
+    auto* h=host(key);
+    if (!h || !source) return JNI_FALSE;
+    try {
+        const jsize size=env->GetArrayLength(source);
+        if (size<32 || static_cast<size_t>(size)>kMaxJournal) return JNI_FALSE;
+        std::vector<uint8_t> bytes(static_cast<size_t>(size));
+        env->GetByteArrayRegion(source,0,size,reinterpret_cast<jbyte*>(bytes.data()));
+        if (env->ExceptionCheck()) return JNI_FALSE;
+        std::unique_ptr<AppWorld,decltype(&ab_android_destroy)> candidate(ab_android_reopen(bytes.data(),bytes.size()),ab_android_destroy);
+        if (!candidate || !uploadAtlas(h->renderer,candidate.get())) return JNI_FALSE;
+        ab_android_destroy(h->world);
+        h->world=candidate.release();
+        return JNI_TRUE;
+    } catch (...) { return JNI_FALSE; }
+}
+
+
+extern "C" JNIEXPORT jint JNICALL APP(populationCount)(JNIEnv*,jclass,jlong key) {
+    auto* h=host(key);
+    return h?static_cast<jint>(ab_android_population_count(h->world)):0;
+}
+
+extern "C" JNIEXPORT jfloatArray JNICALL APP(cue)(JNIEnv* env,jclass,jlong key,jboolean allow) {
+    auto* h=host(key);
+    if (!h) return nullptr;
+    if (allow!=JNI_TRUE) { (void)ab_android_cue(h->world,nullptr,0); return nullptr; }
+    try {
+        auto& pcm=h->cue_buffer;
+        if (pcm.empty()) pcm.resize(kCueFloats);
+        if (ab_android_cue(h->world,pcm.data(),pcm.size())!=pcm.size()) return nullptr;
+        auto result=env->NewFloatArray(static_cast<jsize>(pcm.size()));
+        if (!result) return nullptr;
+        env->SetFloatArrayRegion(result,0,static_cast<jsize>(pcm.size()),pcm.data());
+        return env->ExceptionCheck()?nullptr:result;
+    } catch (...) { return nullptr; }
+}
