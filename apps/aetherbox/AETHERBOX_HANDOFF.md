@@ -524,3 +524,23 @@ use full portable replay, not the local accelerator. A real native
 Stonekin fixture with a bounded seed list was checked through departure, six physical edges, original resident
 founding, exact cold replay, and a software Vulkan mid-stride render.
 Native Android host validation is not proof of physical device touch.
+
+### Named migrant checkpoint
+
+Frozen app revision `16622fd97964` passed **361 host tests**, all 15
+eligible gates, and 25 paired CLI scenarios (75 whole outputs matched).
+The existing stock EIDOLITH boundary is unchanged. In-game named migration
+requires an actual resident at home, a valid route, and an 8 food / 4 wood
+kit from the sponsoring town. Compact and large native HUD verification at
+`ae6c94a` also exercised confirmation and recall from the moved worker's
+position, rather than the charter's starting tile. Active and terminal
+portable replays reproduced the worker's identity, movement and settlement
+exactly; a blocked recall could not refund early or twice.
+
+The exact migration checkpoint passed 30 Android host tests and Android
+ARM64 compile/static verification (28 JNI exports, 16 KiB-aligned load
+segments). The three Vulkan gates were software Vulkan, including eight real
+headless swapchain accepts with 10,000 admitted/live actors. No visible
+desktop window or physical Android device ran this checkpoint. These are
+internal qualification results, not an APK or proof that all milestones
+are complete.
