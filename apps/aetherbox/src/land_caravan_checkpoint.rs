@@ -634,3 +634,7 @@ mod tests {
         assert!(staged.caravans().is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "local_caravan_stage.rs"]
+mod local_caravan_stage;
