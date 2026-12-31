@@ -3,16 +3,10 @@ use super::{Command, Culture, EventKind, Journal, Preset, Receipt, Tool, World};
 use eidolith::entropy::EntropyMaterial;
 
 const SIDE: u16 = 32;
-pub(super) const HOME: (u16, u16) = (10, 16);
-pub(super) const SITE: (u16, u16) = (16, 16);
+#[path = "migrant_tools.rs"]
+mod tools;
+pub(super) use tools::{edit, HOME, SITE};
 const STOCK_DEADLINE: u64 = 72;
-
-pub(super) fn edit(j: &mut Journal, w: &mut World, x: u16, y: u16, tool: Tool) {
-    assert_eq!(
-        j.commit(w, Command::Terrain { x, y, tool }).unwrap(),
-        Receipt::Terrain
-    );
-}
 
 fn prepare_corridor(j: &mut Journal, w: &mut World) {
     // Put the official forestry fixture on a high walkable bench. Changes

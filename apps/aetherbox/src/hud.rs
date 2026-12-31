@@ -261,6 +261,7 @@ pub enum HudCommand {
     SelectMigrant,
     ConfirmMigrant,
     CancelMigrant,
+    ToggleCivicExpansion,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HudHit {
@@ -576,7 +577,8 @@ pub fn run_command(world: &mut World, command: HudCommand) -> Result<bool, World
         | HudCommand::NextMigrant
         | HudCommand::SelectMigrant
         | HudCommand::ConfirmMigrant
-        | HudCommand::CancelMigrant => Ok(false),
+        | HudCommand::CancelMigrant
+        | HudCommand::ToggleCivicExpansion => Ok(false),
     }
 }
 
@@ -640,6 +642,7 @@ pub struct Hud {
     paused: bool,
     scene_page_ready: bool,
     age_cycle_enabled: bool,
+    civic_expansion_enabled: bool,
     trait_value_permille: u16,
     wardglint: Option<WardglintStage>,
     wardglint_notice: Option<&'static str>,
@@ -669,6 +672,7 @@ impl Default for Hud {
             paused: true,
             scene_page_ready: false,
             age_cycle_enabled: false,
+            civic_expansion_enabled: false,
             trait_value_permille: 500,
             wardglint: None,
             wardglint_notice: None,
@@ -938,6 +942,10 @@ fn entries(category: Category, paused: bool, scene_page_ready: bool) -> Vec<Entr
                 (Select(Action::ClearFarmhand), "Clear farmhand"),
                 (Select(Action::MigrateWorker), "Migrate worker"),
                 (Select(Action::RecallMigrant), "Recall migrant"),
+                (
+                    Target::Command(HudCommand::ToggleCivicExpansion),
+                    "Civic expansion",
+                ),
             ])
             .collect(),
         Category::Ages => Age::ALL
@@ -1025,6 +1033,10 @@ fn page_capacity([w, h]: [u16; 2]) -> usize {
 impl Hud {
     pub fn set_age_cycle_enabled(&mut self, enabled: bool) {
         self.age_cycle_enabled = enabled;
+    }
+
+    pub(crate) fn set_civic_expansion_enabled(&mut self, enabled: bool) {
+        self.civic_expansion_enabled = enabled;
     }
 
     pub fn age_cycle_enabled(self) -> bool {
@@ -1388,6 +1400,7 @@ impl Hud {
                     | (4, Target::Command(HudCommand::CancelMigrant))
                     | (5, Target::Select(Action::RecallMigrant))
                     | (6, Target::Command(HudCommand::ConfirmMigrant))
+                    | (7, Target::Command(HudCommand::ToggleCivicExpansion))
             )
         });
         let found = wanted
@@ -1410,6 +1423,15 @@ impl Hud {
             .buttons
             .into_iter()
             .find(|b| matches!(b.target, Target::Command(HudCommand::ConfirmMigrant)))
+            .map(|b| b.text)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn civic_expansion_test_label(self, pane: [u16; 2]) -> Option<String> {
+        self.layout(pane)?
+            .buttons
+            .into_iter()
+            .find(|b| matches!(b.target, Target::Command(HudCommand::ToggleCivicExpansion)))
             .map(|b| b.text)
     }
 
@@ -2192,6 +2214,14 @@ impl Hud {
                             |m| format!("{} #{}", m.phase, m.worker),
                         )
                     }
+                    Target::Command(HudCommand::ToggleCivicExpansion) => {
+                        if self.civic_expansion_enabled {
+                            "Civic expansion On"
+                        } else {
+                            "Civic expansion Off"
+                        }
+                        .into()
+                    }
                     Target::TraitValue => format!("Trait {}%", self.trait_value_permille / 10),
                     _ => label.into(),
                 };
@@ -2717,6 +2747,7 @@ impl Hud {
                 Target::Select(action) => action == self.selected,
                 Target::Command(HudCommand::SetAge(a)) => a == age,
                 Target::Command(HudCommand::ToggleAgeCycle) => self.age_cycle_enabled,
+                Target::Command(HudCommand::ToggleCivicExpansion) => self.civic_expansion_enabled,
                 Target::Command(HudCommand::ConfirmWardglint) => {
                     matches!(self.wardglint, Some(WardglintStage::Ready { .. }))
                 }

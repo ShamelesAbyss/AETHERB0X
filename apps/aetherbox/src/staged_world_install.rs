@@ -191,6 +191,8 @@ pub(crate) fn reopen_world_with_journal(
         crops: land.crops,
         farmhands: Default::default(),
         farmhand_history: false,
+        civic_expansion: false,
+        civic_expansion_history: false,
         crop_receipts: history.crops().iter().copied().collect(),
         settler_receipts: history.settlers().iter().copied().collect(),
         fx: Default::default(),

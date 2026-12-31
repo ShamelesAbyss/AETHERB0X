@@ -61,7 +61,21 @@ public final class WorldSlotsTest {
         byte[] emptyV5=header(11L,3);emptyV5[3]='5';
         assert WorldSlots.checkpointStatus(emptyV5,emptyV5.length)
                 ==WorldSlots.CheckpointStatus.RECOVERY;
-        byte[] unsupported=v5.clone();unsupported[3]='6';
+        // ABJ6 is a Rust-validated opt-in world-rule history, never cacheable here.
+        byte[] v6=v5.clone();v6[3]='6';v6[28+8]=49;v6[28+13]=1;
+        byte[] v6WithCard=v5WithCard.clone();v6WithCard[3]='6';v6WithCard[28+8]=49;
+        for (byte[] fixture : new byte[][] {v6,v6WithCard}) {
+            Files.write(reopened.path(beta).toPath(),fixture);
+            assert reopened.list().stream().anyMatch(e->e.id.equals(beta)&&!e.recover);
+            assert !WorldSlots.canUseLocalCache(fixture);
+            assert Arrays.equals(Files.readAllBytes(reopened.path(beta).toPath()),fixture);
+        }
+        byte[] emptyV6=header(11L,3);emptyV6[3]='6';
+        assert WorldSlots.checkpointStatus(emptyV6,emptyV6.length)
+                ==WorldSlots.CheckpointStatus.RECOVERY;
+        assert WorldSlots.checkpointStatus(v6WithCard,v6WithCard.length-1)
+                ==WorldSlots.CheckpointStatus.RECOVERY;
+        byte[] unsupported=v6.clone();unsupported[3]='7';
         Files.write(reopened.path(beta).toPath(),unsupported);
         assert reopened.list().stream().anyMatch(e->e.id.equals(beta)
                 &&e.status==WorldSlots.CheckpointStatus.NEWER_FORMAT&&e.recover);
@@ -80,7 +94,7 @@ public final class WorldSlotsTest {
         for(String arg:args){
             Path nativeOutput=Path.of(arg);
             byte[] fromNative=Files.readAllBytes(nativeOutput);
-            assert fromNative[3]=='3'||fromNative[3]=='4'||fromNative[3]=='5';
+            assert fromNative[3]=='3'||fromNative[3]=='4'||fromNative[3]=='5'||fromNative[3]=='6';
             Files.write(reopened.path(beta).toPath(),fromNative);
             assert reopened.list().stream().anyMatch(e->e.id.equals(beta)&&!e.recover);
             byte[] retained=Files.readAllBytes(reopened.path(beta).toPath());

@@ -1,4 +1,4 @@
-//! ABJ1/ABJ2/ABJ3/ABJ4/ABJ5 bounded replay saves. Serialization contains world-space accepted
+//! ABJ1/ABJ2/ABJ3/ABJ4/ABJ5/ABJ6 bounded replay saves. Serialization contains world-space accepted
 //! commands, not view state, engine pointers, queued audio or widget actions.
 use crate::{
     bestiary::{BestiaryError, Kind},
@@ -40,6 +40,7 @@ pub enum Command {
         y: u16,
     },
     RecallMigrant(u32),
+    SetCivicExpansion(bool),
     Wardglint(crate::wardglint::Request),
     Tornado(crate::tornadoes::StormSpec),
     StarfallScatter {
@@ -226,6 +227,7 @@ pub enum Receipt {
     FarmhandCleared(u32),
     MigrantLaunched(u32),
     MigrantRecallRequested(u32),
+    CivicExpansionSet(bool),
     Wardglint(crate::wardglint::Plan),
     Tornado(u32),
     StarfallScattered(crate::StarfallScatterReceipt),
@@ -441,7 +443,7 @@ impl Journal {
         out
     }
 
-    /// Reads a complete bounded ABJ1/ABJ2/ABJ3/ABJ4/ABJ5 history through the existing
+    /// Reads a complete bounded ABJ1/ABJ2/ABJ3/ABJ4/ABJ5/ABJ6 history through the existing
     /// canonical decoder. Does not start a World, execute a tick, authorize
     /// snapshot activation, or substitute for behavioral replay validation.
     pub(crate) fn describe(bytes: &[u8]) -> Result<JournalDescriptor, JournalError> {
@@ -485,7 +487,7 @@ impl Journal {
 
     fn decode(bytes: &[u8]) -> Result<Self, JournalError> {
         if !(HEADER + CHECKSUM..=MAX_BYTES).contains(&bytes.len())
-            || !matches!(&bytes[..4], b"ABJ1" | b"ABJ2" | b"ABJ3" | b"ABJ4" | b"ABJ5")
+            || !matches!(&bytes[..4], b"ABJ1" | b"ABJ2" | b"ABJ3" | b"ABJ4" | b"ABJ5" | b"ABJ6")
             || bytes[15] != 0
         {
             return Err(JournalError::Envelope);
@@ -574,7 +576,9 @@ impl Journal {
 // The highest feature marker must be present. In particular, deleting the
 // order later in a realm cannot downgrade its accepted command history.
 fn journal_magic(entries: &[Entry], imports: usize) -> &'static [u8; 4] {
-    if entries.iter().any(|e| {
+    if entries.iter().any(|e| matches!(e.command, Command::SetCivicExpansion(_))) {
+        b"ABJ6"
+    } else if entries.iter().any(|e| {
         matches!(e.command, Command::LaunchMigrant { .. } | Command::RecallMigrant(_))
     }) {
         b"ABJ5"
@@ -613,6 +617,7 @@ fn check_budget(side: u16, tick: u64) -> Result<(), JournalError> {
 
 fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
     let (x, y) = match c {
+        Command::SetCivicExpansion(_) => return Ok(()),
         Command::LaunchMigrant { source, worker, x, y } => {
             if source == 0 || worker == 0 {
                 return Err(JournalError::InvalidRecord);
@@ -902,6 +907,13 @@ fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
 fn apply(w: &mut World, e: Entry) -> Result<Receipt, JournalError> {
     let tick = e.tick;
     Ok(match e.command {
+        Command::SetCivicExpansion(enabled) => {
+            if w.civic_expansion() == enabled {
+                return Err(JournalError::CommandRejected);
+            }
+            w.set_civic_expansion(enabled)?;
+            Receipt::CivicExpansionSet(enabled)
+        }
         Command::LaunchMigrant { source, worker, x, y } => {
             Receipt::MigrantLaunched(w.launch_migration(source, worker, x, y)?)
         }
@@ -1179,6 +1191,10 @@ fn encode_entry(e: Entry) -> [u8; RECORD] {
     let mut out = [0u8; RECORD];
     out[..8].copy_from_slice(&e.tick.to_le_bytes());
     let (kind, x, y) = match e.command {
+        Command::SetCivicExpansion(enabled) => {
+            out[13] = u8::from(enabled);
+            (49, 0, 0)
+        }
         Command::LaunchMigrant { source, worker, x, y } => {
             out[16..20].copy_from_slice(&source.to_le_bytes());
             out[20..24].copy_from_slice(&worker.to_le_bytes());
@@ -1557,6 +1573,11 @@ fn decode_entry(bytes: &[u8]) -> Result<Entry, JournalError> {
             y,
         },
         48 => Command::RecallMigrant(u32_at(bytes, 16)),
+        49 => Command::SetCivicExpansion(match bytes[13] {
+            0 => false,
+            1 => true,
+            _ => return Err(JournalError::InvalidRecord),
+        }),
         44 => Command::Wardglint(crate::wardglint::Request {
             town: u32_at(bytes, 16),
             defender: u32_at(bytes, 20),
@@ -2616,9 +2637,73 @@ mod tests {
             assert!(Journal::decode(&bad).is_err(), "offset {offset}");
         }
         assert!(Journal::decode(&v5[..v5.len() - 1]).is_err());
-        let mut bad_crc = v5;
+        let mut bad_crc = v5.clone();
         *bad_crc.last_mut().unwrap() ^= 1;
         assert!(Journal::decode(&bad_crc).is_err());
+
+        // Wire-only: existing rows, including ETH1, retain their exact bytes.
+        j.entries.push(Entry { tick: 0, command: Command::SetCivicExpansion(true) });
+        let v6 = j.encode();
+        assert_eq!(&v6[..4], b"ABJ6");
+        assert_eq!(&v6[HEADER..v5.len() - CHECKSUM], &v5[HEADER..v5.len() - CHECKSUM]);
+        assert_eq!(Journal::decode(&v6).unwrap().encode(), v6);
+        assert!(Journal::reopen(&v6).is_err(), "wire cannot authorize native orders");
+    }
+
+    #[test]
+    fn civic_expansion_abj6_records_accepted_toggle_history_and_rejects_noncanonical_flags() {
+        let (mut j, mut w, _) = paid_plot();
+        let legacy = j.encode();
+        let base_state = w.canonical_bytes().unwrap();
+        assert!(!w.civic_expansion());
+        assert!(j.commit(&mut w, Command::SetCivicExpansion(false)).is_err());
+        assert_eq!(j.encode(), legacy);
+        assert_eq!(w.canonical_bytes().unwrap(), base_state);
+
+        assert_eq!(
+            j.commit(&mut w, Command::SetCivicExpansion(true)).unwrap(),
+            Receipt::CivicExpansionSet(true)
+        );
+        assert!(w.civic_expansion());
+        let enabled = j.encode();
+        assert_eq!(&enabled[..4], b"ABJ6");
+        assert_eq!(&enabled[HEADER..legacy.len() - CHECKSUM], &legacy[HEADER..legacy.len() - CHECKSUM]);
+        let (cold, cold_w) = Journal::reopen(&enabled).unwrap();
+        assert!(cold_w.civic_expansion());
+        assert_eq!(cold.encode(), enabled);
+        let enabled_state = w.canonical_bytes().unwrap();
+        assert_eq!(cold_w.canonical_bytes().unwrap(), enabled_state);
+        assert!(j.commit(&mut w, Command::SetCivicExpansion(true)).is_err());
+        assert_eq!(w.canonical_bytes().unwrap(), enabled_state);
+        assert_eq!(j.encode(), enabled);
+
+        assert_eq!(
+            j.commit(&mut w, Command::SetCivicExpansion(false)).unwrap(),
+            Receipt::CivicExpansionSet(false)
+        );
+        let disabled = j.encode();
+        let (cold, cold_w) = Journal::reopen(&disabled).unwrap();
+        assert!(!cold_w.civic_expansion());
+        assert_eq!(cold.encode(), disabled);
+        assert_eq!(&disabled[..4], b"ABJ6");
+        assert_eq!(cold_w.canonical_bytes().unwrap(), w.canonical_bytes().unwrap());
+
+        let toggle = enabled.len() - CHECKSUM - RECORD;
+        for (offset, value) in [
+            (toggle + 13, 2), (toggle + 9, 1), (toggle + 14, 1), (toggle + 16, 1),
+            (toggle + 8, 255), (3, b'1'), (3, b'2'), (3, b'3'), (3, b'4'),
+            (3, b'5'), (3, b'7'),
+        ] {
+            let mut bad = enabled.clone();
+            bad[offset] = value;
+            repair_crc(&mut bad);
+            assert!(Journal::reopen(&bad).is_err(), "offset {offset}, value {value}");
+        }
+        let mut no_history = legacy;
+        no_history[3] = b'6';
+        repair_crc(&mut no_history);
+        assert!(Journal::reopen(&no_history).is_err());
+        assert!(Journal::reopen(&enabled[..enabled.len() - 1]).is_err());
     }
 
     #[test]

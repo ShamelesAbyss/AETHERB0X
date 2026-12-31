@@ -109,6 +109,7 @@ pub enum FarmhandError {
 
 #[derive(Debug)]
 pub enum WorldError {
+    CivicExpansionUnchanged,
     InvalidSide,
     InvalidTick,
     OutOfBounds,
@@ -265,6 +266,8 @@ pub struct World {
     crops: Option<crop_plots::CropPlots>,
     farmhands: BTreeMap<u32, FarmhandOrder>,
     farmhand_history: bool,
+    civic_expansion: bool,
+    civic_expansion_history: bool,
     crop_receipts: VecDeque<crop_plots::CropReceipt>,
     settler_receipts: VecDeque<(settlers::Receipt, Option<u32>)>,
     fx: world_fx::WorldFx,
@@ -367,6 +370,8 @@ impl World {
             crops: None,
             farmhands: BTreeMap::new(),
             farmhand_history: false,
+            civic_expansion: false,
+            civic_expansion_history: false,
             crop_receipts: VecDeque::with_capacity(48),
             settler_receipts: VecDeque::with_capacity(48),
             fx: world_fx::WorldFx::default(),
@@ -684,6 +689,128 @@ impl World {
             }
         }
         Ok(())
+    }
+
+    /// OFF unless explicitly enabled by the realm owner. Disabling never
+    /// cancels or teleports an existing paid traveler.
+    pub fn civic_expansion(&self) -> bool {
+        self.civic_expansion
+    }
+
+    // The journal must own the eventual call; no application enables this
+    // while constructing or opening a normal realm.
+    pub(crate) fn set_civic_expansion(&mut self, enabled: bool) -> Result<(), WorldError> {
+        if enabled == self.civic_expansion {
+            return Err(WorldError::CivicExpansionUnchanged);
+        }
+        self.civic_expansion = enabled;
+        self.civic_expansion_history = true;
+        Ok(())
+    }
+
+    fn consider_civic_expansion(&mut self, tick: u64) -> Option<u32> {
+        use civilizations::{Relation, MIGRATION_FOOD, MIGRATION_WOOD};
+        const COUNCIL_INTERVAL: u64 = 32;
+        const MAX_PREVIEWS: usize = 6;
+        if !self.civic_expansion
+            || tick == 0
+            || tick % COUNCIL_INTERVAL != 0
+            || self.migration_status().is_some()
+        {
+            return None;
+        }
+
+        let civ = &self.civilizations;
+        let (sponsor, worker) = civ
+            .towns()
+            .iter()
+            .filter_map(|town| {
+                let reserve = 2 * u16::from(town.residents);
+                if town.residents < 4
+                    || town.hungry_ticks != 0
+                    || town.food < reserve + MIGRATION_FOOD
+                    || town.wood < MIGRATION_WOOD
+                    || civ.towns().iter().any(|other| {
+                        other.residents > 0
+                            && town.id != other.id
+                            && civ.relation(town.id, other.id) == Some(Relation::War)
+                    })
+                {
+                    return None;
+                }
+                let leader = civ.leader(town.id)?;
+                let assigned = self.farmhand(town.id);
+                let worker = civ
+                    .workers()
+                    .iter()
+                    .filter(|w| {
+                        w.town == town.id
+                            && w.hp >= 70
+                            && (w.x, w.y) == (town.x, town.y)
+                            && w.id != leader.worker_id
+                            && !civ.worker_away(w.id)
+                            && !assigned.is_some_and(|assignment| assignment.worker == w.id)
+                    })
+                    .map(|w| w.id)
+                    .min()?;
+                Some((*town, worker))
+            })
+            .min_by_key(|(town, _)| (std::cmp::Reverse(town.food), town.id))?;
+
+        // Cheap fixed local survey. Rank by distance and native soil before
+        // requesting six at most of the full bounded civic route previews.
+        let mut sites = Vec::with_capacity(64);
+        for dy in -9i16..=9 {
+            for dx in -9i16..=9 {
+                let span = dx.unsigned_abs() + dy.unsigned_abs();
+                if !(6..=9).contains(&span) {
+                    continue;
+                }
+                let (Some(x), Some(y)) = (
+                    sponsor.x.checked_add_signed(dx),
+                    sponsor.y.checked_add_signed(dy),
+                ) else {
+                    continue;
+                };
+                if self.civilizations.owner_at(x, y).is_some()
+                    || self.civilizations.towns().iter().any(|town| {
+                        u32::from(town.x.abs_diff(x)) + u32::from(town.y.abs_diff(y)) < 6
+                    })
+                {
+                    continue;
+                }
+                let Some(cell) = self.cell(x, y) else {
+                    continue;
+                };
+                if !cell.material.is_solid()
+                    || cell.burning
+                    || cell.is_pillar
+                    || cell.water_mu > 32
+                    || cell.ice_mu != 0
+                    || cell.lava_mu != 0
+                    || cell.temp_d10 > sponsor.culture.traits().heat_limit
+                {
+                    continue;
+                }
+                let non_axial = dx != 0 && dy != 0;
+                sites.push((
+                    span,
+                    non_axial,
+                    std::cmp::Reverse(cell.soil_moisture_mu),
+                    x,
+                    y,
+                ));
+            }
+        }
+        sites.sort_unstable();
+        for (_, _, _, x, y) in sites.into_iter().take(MAX_PREVIEWS) {
+            if self.can_launch_migration(sponsor.id, worker, x, y).is_ok() {
+                // Same owner and unchanged terrain, no side effects until
+                // the existing exact paid admission succeeds.
+                return self.launch_migration(sponsor.id, worker, x, y).ok();
+            }
+        }
+        None
     }
 
     fn migration_site_precheck(&self, worker: u32, x: u16, y: u16) -> Result<(), WorldError> {
@@ -2063,6 +2190,7 @@ impl World {
                 }
             }
         }
+        let _ = self.consider_civic_expansion(tick);
         use civilizations::EventKind as C;
         use soundscape::EventKind as E;
         let cues: Vec<_> = self
@@ -2267,8 +2395,45 @@ impl World {
                 out.extend_from_slice(&order.worker.to_le_bytes());
             }
         }
+        if self.civic_expansion_history {
+            out.extend_from_slice(b"CEXP");
+            out.push(u8::from(self.civic_expansion));
+        }
         Ok(out)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn civic_expansion_default_and_failed_empty_council_are_inert() {
+    let mut plain = World::new(23, Preset::BoxWorld, 32).unwrap();
+    let mut twin = World::new(23, Preset::BoxWorld, 32).unwrap();
+    assert!(!plain.civic_expansion());
+    let pristine = plain.canonical_bytes().unwrap();
+    assert!(matches!(
+        plain.set_civic_expansion(false),
+        Err(WorldError::CivicExpansionUnchanged)
+    ));
+    assert_eq!(plain.canonical_bytes().unwrap(), pristine);
+    for _ in 0..32 {
+        plain.advance().unwrap();
+        twin.advance().unwrap();
+    }
+    assert_eq!(
+        plain.canonical_bytes().unwrap(),
+        twin.canonical_bytes().unwrap()
+    );
+    assert!(plain.migration_status().is_none());
+
+    twin.set_civic_expansion(true).unwrap();
+    let enabled = twin.canonical_bytes().unwrap();
+    assert_eq!(twin.consider_civic_expansion(32), None);
+    assert_eq!(twin.canonical_bytes().unwrap(), enabled);
+    twin.set_civic_expansion(false).unwrap();
+    assert!(matches!(
+        staged_world_checkpoint::capture_staged_world(&twin),
+        Err(staged_world_checkpoint::StagedWorldError::CivicExpansionRequiresJournal)
+    ));
 }
 
 fn crop_site(surface: &EntropyWorld, light: u8, (x, y): crop_plots::Tile) -> crop_plots::CropSite {

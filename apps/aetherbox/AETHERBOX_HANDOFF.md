@@ -544,3 +544,22 @@ headless swapchain accepts with 10,000 admitted/live actors. No visible
 desktop window or physical Android device ran this checkpoint. These are
 internal qualification results, not an APK or proof that all milestones
 are complete.
+
+### Optional Civic Expansion (bounded first rule)
+
+Towns has an explicitly opt-in Civic Expansion toggle, off by default. A
+fed, peaceful sponsor can fund one real nonleader at the town center with
+the same 8 food / 4 wood kit as a player charter. A bounded terrain survey
+at each council meeting chooses an unclaimed site; the existing migration
+owner must authorize the route and move the same worker before any daughter
+can appear. Toggling off prevents new proposals, not the physical completion
+of a previously paid trip. Existing unopted saves retain their journal
+encoding. Accepted policy changes select ABJ6 and intentionally require
+portable replay instead of the private fast snapshot.
+
+A paired native scenario from public terrain and founding commands shows a
+real birth at tick 32, the correct treasury debit and same-worker travel and
+founding only when the council is enabled. In-progress and terminal saves
+cold-replayed exactly without a manual launch command. This first rule can
+miss healthy residents that are away from the center on the council tick;
+it does not establish unrestricted autonomous expansion.

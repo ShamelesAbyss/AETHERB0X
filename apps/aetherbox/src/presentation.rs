@@ -1210,6 +1210,7 @@ impl WorldUi {
         }
         let mut hud = self.hud;
         hud.set_age_cycle_enabled(state.age_cycle().is_some());
+        hud.set_civic_expansion_enabled(state.civic_expansion());
         hud.refresh_farmhand_status(state);
         hud.refresh_migrant_status(state);
         hud.build(pane, state.age(), &mut quads);
@@ -1285,6 +1286,16 @@ impl WorldUi {
             HudHit::Command(HudCommand::TogglePause) => {
                 self.set_paused(!self.paused);
                 return Ok(Tap::Paused(self.paused));
+            }
+            HudHit::Command(HudCommand::ToggleCivicExpansion) => {
+                // Toggling future automatic proposals does not affect a
+                // currently traveling lease or request its recall.
+                let receipt =
+                    journal.commit(state, Command::SetCivicExpansion(!state.civic_expansion()))?;
+                if let crate::journal::Receipt::CivicExpansionSet(enabled) = receipt {
+                    self.hud.set_civic_expansion_enabled(enabled);
+                }
+                return Ok(Tap::Action(receipt));
             }
             HudHit::Command(HudCommand::ToggleAgeCycle) => {
                 self.cancel_wardglint();
@@ -2367,6 +2378,95 @@ mod migrate_hud_tests {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/support/migrant_fixture.rs"
         ));
+    }
+
+    #[test]
+    fn civic_expansion_is_explicit_off_by_default_and_round_trips_from_compact_hud() {
+        let (seed, preset, side) = (4507, Preset::BoxWorld, 32);
+        let mut world = World::new(seed, preset, side).unwrap();
+        let mut journal = Journal::new(seed, preset, side).unwrap();
+        let pane = [320, 440];
+        let camera = Camera::fit(side, pane);
+        let mut ui = WorldUi::default();
+        assert!(!world.civic_expansion());
+        assert!(world.civilizations().towns().is_empty());
+        let before = journal.encode();
+        let state_before = world.canonical_bytes().unwrap();
+        assert_eq!(&before[..4], b"ABJ1");
+        let (_, legacy) = Journal::reopen(&before).unwrap();
+        assert!(!legacy.civic_expansion());
+        assert_eq!(legacy.canonical_bytes().unwrap(), state_before);
+        let (towns, _) = ui.hud.migrant_test_control(pane, 0);
+        assert_eq!(
+            ui.tap(&mut world, &mut journal, camera, pane, towns)
+                .unwrap(),
+            Tap::Consumed
+        );
+        let mut toggle = None;
+        for _ in 0..24 {
+            let (p, wanted) = ui.hud.migrant_test_control(pane, 7);
+            if wanted {
+                toggle = Some(p);
+                break;
+            }
+            assert_eq!(
+                ui.tap(&mut world, &mut journal, camera, pane, p).unwrap(),
+                Tap::Consumed
+            );
+        }
+        let toggle = toggle.expect("compact Towns pager reaches expansion rule");
+        assert_eq!(
+            ui.hud.civic_expansion_test_label(pane).as_deref(),
+            Some("Civic expansion Off")
+        );
+        assert_eq!(journal.encode(), before);
+        assert_eq!(world.canonical_bytes().unwrap(), state_before);
+        assert_eq!(
+            ui.tap(&mut world, &mut journal, camera, pane, toggle)
+                .unwrap(),
+            Tap::Action(Receipt::CivicExpansionSet(true))
+        );
+        assert!(world.civic_expansion());
+        assert_eq!(
+            ui.hud.civic_expansion_test_label(pane).as_deref(),
+            Some("Civic expansion On")
+        );
+        let enabled = journal.encode();
+        let (mut cold_log, mut cold) = Journal::reopen(&enabled).unwrap();
+        assert!(cold.civic_expansion());
+        assert_eq!(cold_log.encode(), enabled);
+        assert_eq!(
+            cold.canonical_bytes().unwrap(),
+            world.canonical_bytes().unwrap()
+        );
+        for _ in 0..32 {
+            journal.advance(&mut world).unwrap();
+            cold_log.advance(&mut cold).unwrap();
+        }
+        assert!(world.migration_status().is_none());
+        assert!(world.civilizations().towns().is_empty());
+        assert_eq!(
+            cold.canonical_bytes().unwrap(),
+            world.canonical_bytes().unwrap()
+        );
+        assert_eq!(
+            ui.tap(&mut world, &mut journal, camera, pane, toggle)
+                .unwrap(),
+            Tap::Action(Receipt::CivicExpansionSet(false))
+        );
+        assert!(!world.civic_expansion());
+        assert_eq!(
+            ui.hud.civic_expansion_test_label(pane).as_deref(),
+            Some("Civic expansion Off")
+        );
+        let off = journal.encode();
+        let (cold_log, cold) = Journal::reopen(&off).unwrap();
+        assert_eq!(cold_log.encode(), off);
+        assert!(!cold.civic_expansion());
+        assert_eq!(
+            cold.canonical_bytes().unwrap(),
+            world.canonical_bytes().unwrap()
+        );
     }
 
     #[test]
