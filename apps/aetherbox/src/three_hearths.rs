@@ -13,12 +13,12 @@ pub const SEED: u64 = 7433;
 pub const SIDE: u16 = 64;
 pub const PRESET: Preset = Preset::BoxWorld;
 pub const VERDANT_HOME: (u16, u16) = (20, 32);
-pub const STONEKIN_HOME: (u16, u16) = (20, 22);
-pub const EMBERBORN_HOME: (u16, u16) = (30, 32);
+pub const STONEKIN_HOME: (u16, u16) = (20, 24);
+pub const EMBERBORN_HOME: (u16, u16) = (27, 32);
 pub const VERDANT_TOWN: u32 = 1;
 pub const STONEKIN_TOWN: u32 = 2;
 pub const EMBERBORN_TOWN: u32 = 3;
-pub const CALAMITY_SITE: (u16, u16) = (38, 32);
+pub const CALAMITY_SITE: (u16, u16) = (36, 32);
 pub const MAX_SETUP_TICK: u64 = 64;
 
 #[derive(Debug)]
@@ -69,8 +69,9 @@ fn found(
 /// journal commands. All resources come from worker gathering; the strait and
 /// active Flintskitter encounter are ready for live observation or player play.
 pub fn prepare() -> Result<(Journal, World), ThreeHearthsError> {
-    let mut j = Journal::new(SEED, PRESET, SIDE)?;
-    let mut w = World::new(SEED, PRESET, SIDE).map_err(JournalError::from)?;
+    let mut j = Journal::new_with_ruleset(SEED, PRESET, SIDE, crate::Ruleset::V020)?;
+    let mut w = World::new_with_ruleset(SEED, PRESET, SIDE, crate::Ruleset::V020)
+        .map_err(JournalError::from)?;
 
     // Elevate the three settlement sites so harbors and foundations stay dry.
     for tile in [VERDANT_HOME, STONEKIN_HOME, EMBERBORN_HOME] {
@@ -86,40 +87,46 @@ pub fn prepare() -> Result<(Journal, World), ThreeHearthsError> {
             edit(&mut j, &mut w, (x, y), Tool::Paint(EntropyMaterial::Timber))?;
         }
     }
-    for y in 34..=35 {
-        for x in 17..=18 {
+    for y in 31..=33 {
+        for x in 17..=19 {
             edit(&mut j, &mut w, (x, y), Tool::Paint(EntropyMaterial::Stone))?;
         }
     }
 
     // Northern highland quarry around Stonekin Citadel (stone-rich culture) plus
     // a small natural timber grove for real paid expansion.
-    for y in 19..=24 {
+    for y in 21..=26 {
         for x in 18..=22 {
             edit(&mut j, &mut w, (x, y), Tool::Paint(EntropyMaterial::Stone))?;
         }
     }
-    for y in 23..=24 {
+    for y in 25..=26 {
         for x in 18..=19 {
             edit(&mut j, &mut w, (x, y), Tool::Paint(EntropyMaterial::Timber))?;
         }
     }
 
     // Dry road corridor linking Verdant and Stonekin for land caravans.
-    for y in 23..=31 {
+    for y in 25..=31 {
         edit(&mut j, &mut w, (20, y), Tool::Paint(EntropyMaterial::Soil))?;
     }
 
-    // Eastern rocky shore for Emberborn Bastion (scarce forage creates real pressure).
+    // Eastern rocky shore for Emberborn Bastion (scarce forage creates real
+    // pressure) with a small timber patch so Emberborn can legitimately fortify.
     for y in 29..=35 {
-        for x in 29..=33 {
+        for x in 27..=31 {
             edit(&mut j, &mut w, (x, y), Tool::Paint(EntropyMaterial::Stone))?;
+        }
+    }
+    for y in 29..=30 {
+        for x in 28..=29 {
+            edit(&mut j, &mut w, (x, y), Tool::Paint(EntropyMaterial::Timber))?;
         }
     }
 
     // Keep the Flintskitter frontier solid and dry for swept chain motion.
     for y in 30..=34 {
-        for x in 36..=40 {
+        for x in 34..=38 {
             edit(&mut j, &mut w, (x, y), Tool::Paint(EntropyMaterial::Soil))?;
         }
     }
@@ -141,8 +148,8 @@ pub fn prepare() -> Result<(Journal, World), ThreeHearthsError> {
         j.advance(&mut w)?;
     }
 
-    // Carve and flood the navigable strait between Verdant (20,32) and Emberborn (30,32).
-    for x in 21..=29 {
+    // Carve and flood the navigable strait between Verdant (20,32) and Emberborn (27,32).
+    for x in 21..=26 {
         for _ in 0..4 {
             edit(&mut j, &mut w, (x, 32), Tool::Lower)?;
         }

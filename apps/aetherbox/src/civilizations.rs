@@ -720,6 +720,7 @@ impl SlotHistory {
 pub struct Civilizations {
     seed: u64,
     side: u16,
+    ruleset: crate::Ruleset,
     tick: u64,
     next_id: u32,
     towns: Vec<Town>,
@@ -808,8 +809,10 @@ impl EnvironmentalMemory {
 fn incident_near(
     tile: Tile,
     side: u16,
+    ruleset: crate::Ruleset,
     terrain: &impl Fn(u16, u16) -> Option<EntropyCell>,
 ) -> Option<(EnvironmentalIncident, Tile)> {
+    let center = terrain(tile.0, tile.1)?;
     [(0i16, 0i16), (-1, 0), (0, -1), (1, 0), (0, 1)]
         .into_iter()
         .find_map(|(dx, dy)| {
@@ -820,7 +823,16 @@ fn incident_near(
             if x >= side || y >= side {
                 return None;
             }
-            Some((EnvironmentalIncident::from_cell(terrain(x, y)?)?, (x, y)))
+            let cell = terrain(x, y)?;
+            let kind = EnvironmentalIncident::from_cell(cell)?;
+            if ruleset == crate::Ruleset::V020
+                && kind == EnvironmentalIncident::Flood
+                && (dx != 0 || dy != 0)
+                && cell.elevation_cm < center.elevation_cm.saturating_sub(60)
+            {
+                return None;
+            }
+            Some((kind, (x, y)))
         })
 }
 
@@ -937,6 +949,10 @@ fn surveyed_route(a: Town, b: Town, terrain: &impl Fn(u16, u16) -> Option<Entrop
 
 impl Civilizations {
     pub fn new(seed: u64, side: u16) -> Self {
+        Self::new_with_ruleset(seed, side, crate::Ruleset::V010)
+    }
+
+    pub fn new_with_ruleset(seed: u64, side: u16, ruleset: crate::Ruleset) -> Self {
         let mut cortex = CortexRuntime::new(seed, MAX_WORKERS);
         let mut templates = [None; 5];
         for culture in Culture::ALL.into_iter().chain([Culture::Mycelial]) {
@@ -958,6 +974,7 @@ impl Civilizations {
         Self {
             seed,
             side,
+            ruleset,
             tick: 0,
             next_id: 1,
             towns: Vec::new(),
@@ -1151,6 +1168,9 @@ impl Civilizations {
         actor_id: u32,
         value: u32,
     ) {
+        if self.ruleset != crate::Ruleset::V020 {
+            return;
+        }
         if self.decisions.len() == MAX_DECISIONS {
             self.decisions.pop_front();
         }
@@ -1740,6 +1760,9 @@ impl Civilizations {
         destination_town: u32,
         terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
     ) -> Result<(), VoyageError> {
+        if self.ruleset != crate::Ruleset::V020 {
+            return Err(VoyageError::IncompatibleTowns);
+        }
         self.launch_tidecraft(
             origin_town,
             destination_town,
@@ -1845,12 +1868,18 @@ impl Civilizations {
             return Err(VoyageError::Harbor);
         }
         let route = sea_route(self.side, start, goal, terrain).ok_or(VoyageError::NoSeaLane)?;
+        let embark_reach = if self.ruleset == crate::Ruleset::V020 && purpose == VoyagePurpose::Siege
+        {
+            u32::from(origin.radius)
+        } else {
+            0
+        };
         let worker = self
             .workers
             .iter()
             .position(|w| {
                 w.town == origin_town
-                    && (w.x, w.y) == start
+                    && distance((w.x, w.y), start) <= embark_reach
                     && w.hp >= 70
                     && !self.worker_away(w.id)
             })
@@ -2475,7 +2504,7 @@ impl Civilizations {
             let tile = (worker.x, worker.y);
             let cell = terrain(tile.0, tile.1).filter(|c| safe(c, traits));
             let vulnerable = cell.is_none();
-            let observed = incident_near(tile, self.side, &terrain);
+            let observed = incident_near(tile, self.side, self.ruleset, &terrain);
             if let Some((kind, point)) = observed {
                 self.remember_incident(worker.id, kind, point);
             }
@@ -2517,6 +2546,8 @@ impl Civilizations {
                 None
             };
             let need = t.food < u16::from(t.residents) * 6 + 8;
+            let v020 = self.ruleset == crate::Ruleset::V020;
+            let food_has_room = !v020 || t.food < MAX_STOCK.saturating_sub(64);
             let mask = if at_plot {
                 // A cultivated plot is itself a Forage site. No ordinary FOOD
                 // is minted: harvest_real still checks actual ground, while
@@ -2526,9 +2557,9 @@ impl Civilizations {
                 [false, false, false, false, true]
             } else {
                 [
-                    cell.as_ref().is_some_and(food),
-                    !need && cell.as_ref().is_some_and(wood),
-                    !need && cell.as_ref().is_some_and(stone),
+                    (need || food_has_room) && cell.as_ref().is_some_and(food),
+                    (!v020 || t.wood < MAX_STOCK) && !need && cell.as_ref().is_some_and(wood),
+                    (!v020 || t.stone < MAX_STOCK) && !need && cell.as_ref().is_some_and(stone),
                     !need && rival.is_some() && !vulnerable,
                     true,
                 ]
@@ -2553,12 +2584,28 @@ impl Civilizations {
                 .ok()
                 .and_then(|_| self.cortex.infer_single(worker.brain, tick, &mask).ok())
                 .map_or(4, |p| p.selected_action);
-            let action = match ((need || at_plot) && mask[0], inferred) {
-                (true, _) | (_, 0) => Job::Forage,
-                (_, 1) => Job::Fell,
-                (_, 2) => Job::Quarry,
-                (_, 3) => Job::Patrol,
-                _ => Job::Rest,
+            let (goal_w, goal_s) = if v020 {
+                let (hw, hs) = t.culture.house_recipe_for(t.houses);
+                (hw.max(12), hs.max(16))
+            } else {
+                (0, 0)
+            };
+            let need_wood = v020 && !need && t.wood < goal_w;
+            let need_stone = v020 && !need && t.stone < goal_s;
+            let action = if (need || at_plot) && mask[0] {
+                Job::Forage
+            } else if need_wood && mask[1] {
+                Job::Fell
+            } else if need_stone && mask[2] {
+                Job::Quarry
+            } else {
+                match inferred {
+                    0 => Job::Forage,
+                    1 => Job::Fell,
+                    2 => Job::Quarry,
+                    3 => Job::Patrol,
+                    _ => Job::Rest,
+                }
             };
             self.workers[i].job = action;
             let town = &mut self.towns[worker.town as usize - 1];
@@ -2728,6 +2775,9 @@ impl Civilizations {
     }
 
     fn step_construction(&mut self, terrain: &impl Fn(u16, u16) -> Option<EntropyCell>) {
+        if self.ruleset != crate::Ruleset::V020 {
+            return;
+        }
         for i in 0..self.towns.len() {
             let Some(mut site) = self.construction[i] else {
                 continue;
@@ -2771,6 +2821,8 @@ impl Civilizations {
     }
 
     fn diplomacy(&mut self, terrain: &impl Fn(u16, u16) -> Option<EntropyCell>) {
+        const RETALIATION_WINDOW_TICKS: u64 = 24;
+        let v020 = self.ruleset == crate::Ruleset::V020;
         for a in 0..self.towns.len() {
             for b in a + 1..self.towns.len() {
                 let (l, r) = (self.towns[a], self.towns[b]);
@@ -2778,9 +2830,10 @@ impl Civilizations {
                     continue;
                 }
                 let accord = self.accords[a][b];
-                // Real contested border pressure: unallied patrolling workers
-                // trespassing inside a rival's territory accumulate grievance.
-                if accord == Accord::None
+                // Real contested border pressure (v0.2.0 ruleset only): unallied
+                // patrolling workers trespassing inside a rival's territory accumulate grievance.
+                if v020
+                    && accord == Accord::None
                     && l.culture != r.culture
                     && distance((l.x, l.y), (r.x, r.y)) <= u32::from(l.radius + r.radius + 1)
                 {
@@ -2807,6 +2860,9 @@ impl Civilizations {
                 }
                 let resources = |t: Town| t.food >= u16::from(t.residents) * 4;
                 let war = self.relations[a][b] == Relation::War;
+                let pair_match = |p1: u32, p2: u32, x: u32, y: u32| {
+                    (p1 == x && p2 == y) || (p1 == y && p2 == x)
+                };
                 let tension = |own: Town, other: Town, grievance: u16| {
                     let p = own.culture.territorial_pressure();
                     let contact = distance((own.x, own.y), (other.x, other.y))
@@ -2817,11 +2873,29 @@ impl Civilizations {
                     if own.hungry_ticks >= p.hunger_trigger && own.culture != other.culture {
                         Some(DisputeCause::SupplyShortage)
                     } else if grievance >= p.grievance_trigger {
-                        let recent_strike = self.events.iter().rev().any(|e| {
-                            e.kind == EventKind::Strike
-                                && ((e.town == own.id && e.other == other.id)
-                                    || (e.town == other.id && e.other == own.id))
-                        });
+                        let recent_strike = v020
+                            && self.events.iter().rev().any(|e| {
+                                if e.kind != EventKind::Strike
+                                    || !pair_match(e.town, e.other, own.id, other.id)
+                                    || self.tick.saturating_sub(e.tick) > RETALIATION_WINDOW_TICKS
+                                {
+                                    return false;
+                                }
+                                let cleared_by_event = self.events.iter().any(|t| {
+                                    t.kind == EventKind::Truce
+                                        && t.tick >= e.tick
+                                        && pair_match(t.town, t.other, own.id, other.id)
+                                });
+                                let cleared_by_accord = self.accord_events.iter().any(|ae| {
+                                    matches!(
+                                        ae.kind,
+                                        AccordEventKind::TruceDecreed
+                                            | AccordEventKind::AllianceDecreed
+                                    ) && ae.tick >= e.tick
+                                        && pair_match(ae.a, ae.b, own.id, other.id)
+                                });
+                                !cleared_by_event && !cleared_by_accord
+                            });
                         Some(if recent_strike {
                             DisputeCause::RaidRetaliation
                         } else {
@@ -2846,18 +2920,22 @@ impl Civilizations {
                     self.relations[a][b] = next;
                     self.relations[b][a] = next;
                     if next == Relation::War {
-                        let cause = clash.unwrap_or(DisputeCause::ContestedBorder);
-                        self.dispute_causes[a][b] = Some(cause);
-                        self.dispute_causes[b][a] = Some(cause);
-                        self.remember(l.id, r.id, EventKind::War, cause as u32);
-                        let leader = self.leader(l.id).map_or(0, |ld| ld.worker_id);
-                        self.record_decision(
-                            l.id,
-                            r.id,
-                            CivicDecisionKind::DeclaredDispute,
-                            leader,
-                            cause as u32,
-                        );
+                        if v020 {
+                            let cause = clash.unwrap_or(DisputeCause::ContestedBorder);
+                            self.dispute_causes[a][b] = Some(cause);
+                            self.dispute_causes[b][a] = Some(cause);
+                            self.remember(l.id, r.id, EventKind::War, cause as u32);
+                            let leader = self.leader(l.id).map_or(0, |ld| ld.worker_id);
+                            self.record_decision(
+                                l.id,
+                                r.id,
+                                CivicDecisionKind::DeclaredDispute,
+                                leader,
+                                cause as u32,
+                            );
+                        } else {
+                            self.remember(l.id, r.id, EventKind::War, 0);
+                        }
                     }
                     if war && next != Relation::War {
                         self.dispute_causes[a][b] = None;
@@ -2877,9 +2955,20 @@ impl Civilizations {
                 }
                 if next == Relation::Trade && surveyed_route(l, r, terrain) {
                     // Exchange on real paid stock; no free cargo or negative reserves.
-                    let pair = if l.wood >= r.wood + 4 && r.stone >= l.stone + 4 {
+                    // On v0.2.0 rules, keep a local surplus floor so trade never drains
+                    // wood or stone below house/fort/siege thresholds.
+                    let trade_floor: u16 = if v020 { 12 } else { 0 };
+                    let pair = if l.wood >= trade_floor
+                        && r.stone >= trade_floor
+                        && l.wood >= r.wood + 4
+                        && r.stone >= l.stone + 4
+                    {
                         Some((a, b))
-                    } else if r.wood >= l.wood + 4 && l.stone >= r.stone + 4 {
+                    } else if r.wood >= trade_floor
+                        && l.stone >= trade_floor
+                        && r.wood >= l.wood + 4
+                        && l.stone >= r.stone + 4
+                    {
                         Some((b, a))
                     } else {
                         None
@@ -2935,7 +3024,11 @@ impl Civilizations {
             if !terrain(t.x, t.y).is_some_and(|c| safe(&c, t.culture.traits())) {
                 continue;
             }
-            let (need_wood, need_stone) = t.culture.house_recipe_for(t.houses);
+            let (need_wood, need_stone) = if self.ruleset == crate::Ruleset::V020 {
+                t.culture.house_recipe_for(t.houses)
+            } else {
+                (12, 8)
+            };
             if t.houses < 4
                 && self.construction[i].is_none()
                 && t.wood >= need_wood
@@ -2944,18 +3037,20 @@ impl Civilizations {
             {
                 self.towns[i].wood -= need_wood;
                 self.towns[i].stone -= need_stone;
-                if t.houses == 1 {
+                if self.ruleset != crate::Ruleset::V020 || t.houses == 1 {
                     self.towns[i].houses += 1;
                     self.towns[i].radius = self.towns[i].radius.saturating_add(1);
                     self.remember(t.id, 0, EventKind::House, u32::from(self.towns[i].houses));
-                    let leader = self.leader(t.id).map_or(0, |l| l.worker_id);
-                    self.record_decision(
-                        t.id,
-                        0,
-                        CivicDecisionKind::CompletedHouse,
-                        leader,
-                        u32::from(self.towns[i].houses),
-                    );
+                    if self.ruleset == crate::Ruleset::V020 {
+                        let leader = self.leader(t.id).map_or(0, |l| l.worker_id);
+                        self.record_decision(
+                            t.id,
+                            0,
+                            CivicDecisionKind::CompletedHouse,
+                            leader,
+                            u32::from(self.towns[i].houses),
+                        );
+                    }
                 } else {
                     let target_houses = t.houses + 1;
                     self.construction[i] = Some(ConstructionSite {
@@ -3192,6 +3287,8 @@ impl Civilizations {
             } else if v.purpose == VoyagePurpose::Supply {
                 mix(0x53555050);
                 mix(u64::from(v.cargo_food));
+            } else if v.purpose == VoyagePurpose::Siege {
+                mix(0x53494547);
             }
             for n in [
                 v.origin.into(),
@@ -3214,6 +3311,8 @@ impl Civilizations {
             } else if e.purpose == VoyagePurpose::Supply {
                 mix(0x53555050);
                 mix(u64::from(e.cargo_food));
+            } else if e.purpose == VoyagePurpose::Siege {
+                mix(0x53494547);
             }
             for n in [
                 e.tick,
@@ -3229,6 +3328,29 @@ impl Civilizations {
         if let Some(bytes) = self.canonical_migration() {
             for byte in bytes {
                 mix(u64::from(byte));
+            }
+        }
+        if self.ruleset != crate::Ruleset::V010 {
+            mix(0x52554c45);
+            mix(u64::from(self.ruleset as u8));
+            for d in &self.decisions {
+                mix(0x44454353);
+                mix(d.tick);
+                mix(u64::from(d.town));
+                mix(u64::from(d.other));
+                mix(u64::from(d.kind as u8));
+                mix(u64::from(d.actor_id));
+                mix(u64::from(d.value));
+            }
+            for (a, row) in self.dispute_causes.iter().enumerate().take(self.towns.len()) {
+                for (b, cause) in row.iter().enumerate().take(self.towns.len()) {
+                    if let Some(cause) = cause {
+                        mix(0x44495350);
+                        mix(a as u64);
+                        mix(b as u64);
+                        mix(u64::from(*cause as u8));
+                    }
+                }
             }
         }
         h
@@ -4389,7 +4511,7 @@ mod tests {
             }
             Some(c)
         };
-        let mut civ = Civilizations::new(77, 32);
+        let mut civ = Civilizations::new_with_ruleset(77, 32, crate::Ruleset::V020);
         assert_eq!(civ.found(Culture::Emberborn, 10, 16, map), Some(1));
         assert_eq!(civ.found(Culture::Verdant, 16, 16, map), Some(2));
         // Town 2 fortifies legitimately; Town 1 stocks siege supplies in unit fixture.

@@ -772,6 +772,90 @@ impl Calamities {
 
     /// Resolve a native defender counter-volley against the closest live
     /// calamity part within range. Uses EIDOLITH's BossActor2D::damage_part.
+    /// Pick the nearest eligible defender with a live unbroken boss part inside
+    /// THAT defender's range. An out-of-range defender never masks a nearer valid one.
+    pub fn best_defender_strike(
+        &mut self,
+        defenders: &[(u32, u16, u16, u16, u32)],
+    ) -> Option<(u32, u16, u16, f32)> {
+        struct Candidate {
+            dist_sq: f32,
+            boss_id: u32,
+            part_id: u32,
+            worker_id: u32,
+            encounter_idx: usize,
+            wx: u16,
+            wy: u16,
+            attack: u16,
+        }
+        let mut best: Option<Candidate> = None;
+        for &(worker_id, wx_u, wy_u, attack, range) in defenders {
+            let (wx, wy) = (f32::from(wx_u) + 0.5, f32::from(wy_u) + 0.5);
+            let range_sq = (range as f32).powi(2);
+            for (ei, e) in self.encounters.iter().enumerate() {
+                if e.boss.action_state == BossActionState::Defeated || e.last_ward == Some(self.tick)
+                {
+                    continue;
+                }
+                for p in e.boss.parts.iter().filter(|p| !p.broken) {
+                    let dist_sq = (p.world_x - wx).powi(2) + (p.world_y - wy).powi(2);
+                    if dist_sq > range_sq {
+                        continue;
+                    }
+                    let replace = match &best {
+                        None => true,
+                        Some(prev) => dist_sq
+                            .total_cmp(&prev.dist_sq)
+                            .then(e.boss.id.cmp(&prev.boss_id))
+                            .then(p.id.cmp(&prev.part_id))
+                            .then(worker_id.cmp(&prev.worker_id))
+                            .is_lt(),
+                    };
+                    if replace {
+                        best = Some(Candidate {
+                            dist_sq,
+                            boss_id: e.boss.id,
+                            part_id: p.id,
+                            worker_id,
+                            encounter_idx: ei,
+                            wx: wx_u,
+                            wy: wy_u,
+                            attack,
+                        });
+                    }
+                }
+            }
+        }
+        let Candidate {
+            boss_id,
+            part_id,
+            encounter_idx: ei,
+            wx: wx_u,
+            wy: wy_u,
+            attack,
+            ..
+        } = best?;
+        let encounter = &mut self.encounters[ei];
+        encounter.last_ward = Some(self.tick);
+        let dealt = encounter.boss.damage_part(part_id, f32::from(attack));
+        if encounter.boss.action_state == BossActionState::Defeated {
+            encounter.drive = None;
+            encounter.drive_result = None;
+        }
+        let events = std::mem::take(&mut encounter.boss.events);
+        self.remember(
+            boss_id,
+            ReceiptKind::Ward {
+                part: part_id,
+                damage_tenths: (dealt * 10.0).round() as u16,
+            },
+        );
+        for event in events {
+            self.register_boss_event(event, 0.0, 0.0);
+        }
+        Some((boss_id, wx_u, wy_u, dealt))
+    }
+
     pub fn defender_strike(
         &mut self,
         worker_x: u16,
