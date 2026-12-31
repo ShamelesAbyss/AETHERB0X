@@ -695,6 +695,20 @@ impl Age {
             Self::Thawreach => b"Thawreach\0",
         }
     }
+    pub fn effect(self) -> &'static str {
+        match self {
+            Self::Stillglass => "Balanced baseline climate with neutral light and no weather bias.",
+            Self::Veilrain => "Cool overcast skies; steadily adds water and soil moisture.",
+            Self::Amberwane => "Warm amber haze; dries soil and warms surface ground.",
+            Self::Frostveil => "Deep chill and icy veil; freezes wet ground through ENTROPY.",
+            Self::Dusktide => "Indigo twilight; chills air while holding soil moisture.",
+            Self::Seedtide => "Verdant pollen breeze; nudges damp fertile land to grow.",
+            Self::Siltchorus => "Ochre mist; stirs settled riverbed silt into suspension.",
+            Self::Masonlight => "Clear alabaster light; mends weathered stone durability.",
+            Self::Hushfall => "Silver fog blanket; suppresses active surface fires.",
+            Self::Thawreach => "Bright warm thaw; heats frozen tiles back toward meltwater.",
+        }
+    }
     pub fn weather(self) -> AgeWeather {
         let (temp_bias_d10, fog_permille, daylight_permille) = match self {
             Self::Stillglass => (0, 0, 1000),
@@ -848,6 +862,201 @@ impl PowerState {
         out[1..].copy_from_slice(&self.changed_at.to_le_bytes());
         out
     }
+}
+
+/// Pour bounded authoritative lava onto non-Bedrock tiles using a clipped
+/// deterministic brush mask. Returns `Err(WorldError::MagmaRejected)` when out
+/// of bounds or when zero eligible tiles were modified.
+pub fn apply_magma_vent(
+    world: &mut World,
+    x: u16,
+    y: u16,
+    shape: BrushShape,
+    radius: u8,
+    intensity: Intensity,
+) -> Result<PowerReceipt, WorldError> {
+    if world.cell(x, y).is_none() {
+        return Err(WorldError::OutOfBounds);
+    }
+    let rad = if shape == BrushShape::Point {
+        0
+    } else {
+        i32::from(radius.min(4))
+    };
+    let lava_add = 180u32 * intensity.units() as u32;
+    let mut changed = 0u16;
+    for dy in -rad..=rad {
+        for dx in -rad..=rad {
+            let d2 = dx * dx + dy * dy;
+            if d2 > rad * rad {
+                continue;
+            }
+            if shape == BrushShape::Ring && rad > 0 && d2 < rad.saturating_sub(1).pow(2) {
+                continue;
+            }
+            let tx = i32::from(x) + dx;
+            let ty = i32::from(y) + dy;
+            let (Ok(ux), Ok(uy)) = (u16::try_from(tx), u16::try_from(ty)) else {
+                continue;
+            };
+            if shape == BrushShape::Scatter
+                && (dx != 0 || dy != 0)
+                && hash_domain(
+                    world.seed ^ world.tick(),
+                    0x4d41_474d,
+                    u64::from(x) << 16 | u64::from(y),
+                    tx,
+                    ty,
+                    intensity as u32,
+                ) % 3
+                    != 0
+            {
+                continue;
+            }
+            let Some(old) = world.cell(ux, uy) else {
+                continue;
+            };
+            if old.material == EntropyMaterial::Bedrock {
+                continue;
+            }
+            let mut next = old;
+            next.lava_mu = next.lava_mu.saturating_add(lava_add).min(1600);
+            next.temp_d10 = next.temp_d10.max(1150);
+            if next != old {
+                world.surface.set_cell(tx, ty, next)?;
+                changed = changed.saturating_add(1);
+            }
+        }
+    }
+    if changed == 0 {
+        return Err(WorldError::MagmaRejected);
+    }
+    world.note_sound(x, crate::soundscape::EventKind::Conflict);
+    world.record_fx([x, y], crate::world_fx::FxKind::Cinder, 1, None);
+    Ok(PowerReceipt {
+        changed,
+        blocked: false,
+    })
+}
+
+/// Deterministic post-ENTROPY lava flow, fuel ignition, and water/ice quench
+/// solidification into `EntropyMaterial::Stone` mirrored to ATLAS.
+/// Returns the number of quenched/solidified tiles.
+pub fn step_magma_reactions(world: &mut World) -> Result<u16, WorldError> {
+    let side = world.side();
+    let mut active = Vec::new();
+    for y in 0..side {
+        for x in 0..side {
+            if let Some(c) = world.cell(x, y) {
+                if c.lava_mu > 0 {
+                    active.push((x, y, c));
+                }
+            }
+        }
+    }
+    if active.is_empty() {
+        return Ok(0);
+    }
+    let mut quenched = 0u16;
+    let mut solidified_fx = Vec::new();
+    type LavaTransfer = ((u16, u16), (u16, u16), u32);
+    let mut transfers: Vec<LavaTransfer> = Vec::new();
+    let mut ignitions: Vec<(u16, u16)> = Vec::new();
+
+    for &(x, y, mut c) in &active {
+        // 1. Quench reaction: lava meeting water or ice cools and turns into Stone.
+        if c.water_mu > 0 || c.ice_mu > 0 {
+            let coolant = c.water_mu.saturating_add(c.ice_mu);
+            let q = c.lava_mu.min(coolant).max(1);
+            c.lava_mu = c.lava_mu.saturating_sub(q);
+            let ice_used = c.ice_mu.min(q);
+            c.ice_mu = c.ice_mu.saturating_sub(ice_used);
+            let water_used = q.saturating_sub(ice_used);
+            c.water_mu = c.water_mu.saturating_sub(water_used);
+            c.temp_d10 = c.temp_d10.min(320);
+            if (c.lava_mu == 0 || q >= 120)
+                && !c.material.is_foundation()
+                && c.material != EntropyMaterial::Bedrock
+            {
+                c.material = EntropyMaterial::Stone;
+                c.vegetation_mu = 0;
+                c.fuel_mu = 0;
+                c.burning = false;
+                let stone_id = EntropyMaterial::Stone as u16;
+                world
+                    .atlas
+                    .apply_edit(i64::from(x), i64::from(y), stone_id)?;
+                world.paint_overrides.insert((x, y), stone_id);
+                quenched = quenched.saturating_add(1);
+                solidified_fx.push((x, y));
+            }
+            world.surface.set_cell(i32::from(x), i32::from(y), c)?;
+            if c.lava_mu == 0 {
+                continue;
+            }
+        }
+
+        // 2. Plan conserved downhill lava transfer and adjacent dry ignition.
+        let mut lowest: Option<(i32, u16, u16)> = None;
+        for (dx, dy) in [(0i16, -1i16), (-1, 0), (1, 0), (0, 1)] {
+            let (Some(nx), Some(ny)) = (x.checked_add_signed(dx), y.checked_add_signed(dy)) else {
+                continue;
+            };
+            let Some(nc) = world.cell(nx, ny) else {
+                continue;
+            };
+            if nc.material == EntropyMaterial::Bedrock {
+                continue;
+            }
+            if nc.material.is_flammable() && nc.water_mu == 0 && !nc.burning && nc.lava_mu == 0 {
+                ignitions.push((nx, ny));
+            }
+            if c.lava_mu >= 80 && nc.elevation_cm < c.elevation_cm && nc.lava_mu < 1600 {
+                let candidate = (nc.elevation_cm, ny, nx);
+                if lowest.map_or(true, |best| candidate < best) {
+                    lowest = Some(candidate);
+                }
+            }
+        }
+        if let Some((_, ny, nx)) = lowest {
+            let amount = (c.lava_mu / 4).min(90);
+            if amount > 0 {
+                transfers.push(((x, y), (nx, ny), amount));
+            }
+        }
+    }
+
+    // Apply conserved integer lava transfers.
+    for ((sx, sy), (dx, dy), want) in transfers {
+        let (Some(mut src), Some(mut dst)) = (world.cell(sx, sy), world.cell(dx, dy)) else {
+            continue;
+        };
+        let flow = want.min(src.lava_mu).min(1600u32.saturating_sub(dst.lava_mu));
+        if flow == 0 {
+            continue;
+        }
+        src.lava_mu -= flow;
+        dst.lava_mu += flow;
+        dst.temp_d10 = dst.temp_d10.max(1050);
+        world.surface.set_cell(i32::from(sx), i32::from(sy), src)?;
+        world.surface.set_cell(i32::from(dx), i32::from(dy), dst)?;
+    }
+
+    // Apply adjacent dry fuel ignitions.
+    for (ix, iy) in ignitions {
+        if let Some(mut c) = world.cell(ix, iy) {
+            if c.material.is_flammable() && c.water_mu == 0 && !c.burning {
+                c.temp_d10 = c.temp_d10.max(520);
+                c.burning = true;
+                world.surface.set_cell(i32::from(ix), i32::from(iy), c)?;
+            }
+        }
+    }
+
+    for (fx, fy) in solidified_fx.into_iter().take(4) {
+        world.record_fx([fx, fy], crate::world_fx::FxKind::Splash, 1, None);
+    }
+    Ok(quenched)
 }
 
 #[cfg(test)]

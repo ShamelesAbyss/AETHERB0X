@@ -155,6 +155,18 @@ pub enum Command {
     ReleaseCalamity {
         id: u32,
     },
+    /// Reserved opcode 52 under opt-in ABJ8 (tag 51 reserved for PR 1 NavalSiege).
+    CalamityBurst {
+        id: u32,
+        dx: i8,
+        dy: i8,
+    },
+    /// Reserved opcode 53 under opt-in ABJ8.
+    MagmaVent {
+        x: u16,
+        y: u16,
+        brush: Brush,
+    },
     Summon {
         kind: crate::calamities::CalamityKind,
         x: u16,
@@ -263,6 +275,8 @@ pub enum Receipt {
     Chartered(u32),
     Driven,
     Released,
+    CalamityBurst(u16),
+    MagmaVent(PowerReceipt),
     Summoned(u32),
     Warded(u16),
     Affliction,
@@ -498,12 +512,8 @@ impl Journal {
     /// input cannot alter the caller's current World or disk copy.
     pub fn reopen(bytes: &[u8]) -> Result<(Self, World), JournalError> {
         let journal = Self::decode(bytes)?;
-        let mut world = World::new_with_ruleset(
-            journal.seed,
-            journal.preset,
-            journal.side,
-            journal.ruleset,
-        )?;
+        let mut world =
+            World::new_with_ruleset(journal.seed, journal.preset, journal.side, journal.ruleset)?;
         for &e in &journal.entries {
             while world.tick() < e.tick {
                 world.advance()?;
@@ -519,7 +529,10 @@ impl Journal {
 
     fn decode(bytes: &[u8]) -> Result<Self, JournalError> {
         if !(HEADER + CHECKSUM..=MAX_BYTES).contains(&bytes.len())
-            || !matches!(&bytes[..4], b"ABJ1" | b"ABJ2" | b"ABJ3" | b"ABJ4" | b"ABJ5" | b"ABJ6" | b"ABJ7" | b"ABJ8")
+            || !matches!(
+                &bytes[..4],
+                b"ABJ1" | b"ABJ2" | b"ABJ3" | b"ABJ4" | b"ABJ5" | b"ABJ6" | b"ABJ7" | b"ABJ8"
+            )
         {
             return Err(JournalError::Envelope);
         }
@@ -593,6 +606,14 @@ impl Journal {
             }
             prev_tick = e.tick;
             check_command(e.command, side)?;
+            if ruleset == crate::Ruleset::V010
+                && matches!(
+                    e.command,
+                    Command::CalamityBurst { .. } | Command::MagmaVent { .. }
+                )
+            {
+                return Err(JournalError::Envelope);
+            }
             entries.push(e);
         }
         if pos != end
@@ -613,13 +634,10 @@ impl Journal {
     }
 }
 
-// The highest feature marker must be present. V020 worlds always write ABJ8
-// (even with zero commands) so ruleset selection never depends on first power use.
+// V020 always writes ABJ8, even for an empty realm. Legacy journals
+// keep the highest native feature marker justified by their accepted records.
 fn journal_magic(ruleset: crate::Ruleset, entries: &[Entry], imports: usize) -> &'static [u8; 4] {
     if ruleset == crate::Ruleset::V020
-        || entries
-            .iter()
-            .any(|e| matches!(e.command, Command::NavalSiege { .. }))
     {
         b"ABJ8"
     } else if entries.iter().any(|e| matches!(e.command, Command::Siltweave(_))) {
@@ -874,6 +892,20 @@ fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
                 Err(JournalError::InvalidRecord)
             }
         }
+        Command::CalamityBurst { id, dx, dy } => {
+            return if id > 0 && (-1..=1).contains(&dx) && (-1..=1).contains(&dy) && (dx != 0 || dy != 0)
+            {
+                Ok(())
+            } else {
+                Err(JournalError::InvalidRecord)
+            }
+        }
+        Command::MagmaVent { x, y, brush } => {
+            if brush.radius > 4 {
+                return Err(JournalError::InvalidRecord);
+            }
+            (x, y)
+        }
         Command::Summon { x, y, .. } => (x, y),
         Command::Ward { id, x, y } => {
             if id == 0 {
@@ -1069,6 +1101,12 @@ fn apply(w: &mut World, e: Entry) -> Result<Receipt, JournalError> {
         Command::ReleaseCalamity { id } => {
             w.release_calamity(id)?;
             Receipt::Released
+        }
+        Command::CalamityBurst { id, dx, dy } => {
+            Receipt::CalamityBurst(w.calamity_burst(id, dx, dy)?)
+        }
+        Command::MagmaVent { x, y, brush } => {
+            Receipt::MagmaVent(w.apply_magma_vent(x, y, brush.shape, brush.radius, brush.intensity)?)
         }
         Command::Summon { kind, x, y } => Receipt::Summoned(w.summon(kind, x, y)?),
         Command::Ward { id, x, y } => Receipt::Warded(w.ward(id, x, y)?),
@@ -1458,6 +1496,18 @@ fn encode_entry(e: Entry) -> [u8; RECORD] {
             out[16..20].copy_from_slice(&id.to_le_bytes());
             (12, 0, 0)
         }
+        Command::CalamityBurst { id, dx, dy } => {
+            out[13] = dx as u8;
+            out[14] = dy as u8;
+            out[16..20].copy_from_slice(&id.to_le_bytes());
+            (52, 0, 0)
+        }
+        Command::MagmaVent { x, y, brush } => {
+            out[13] = encode_enum(&SHAPES, brush.shape);
+            out[14] = brush.radius;
+            out[15] = encode_enum(&INTENSITIES, brush.intensity);
+            (53, x, y)
+        }
         Command::Terrain { x, y, tool } => {
             match tool {
                 Tool::Paint(mat) => {
@@ -1660,6 +1710,20 @@ fn decode_entry(bytes: &[u8]) -> Result<Entry, JournalError> {
             radius: bytes[13],
             intensity: decode_enum(&INTENSITIES, bytes[14])?,
         }),
+        52 => Command::CalamityBurst {
+            id: u32_at(bytes, 16),
+            dx: bytes[13] as i8,
+            dy: bytes[14] as i8,
+        },
+        53 => Command::MagmaVent {
+            x,
+            y,
+            brush: Brush {
+                shape: decode_enum(&SHAPES, bytes[13])?,
+                radius: bytes[14],
+                intensity: decode_enum(&INTENSITIES, bytes[15])?,
+            },
+        },
         49 => Command::SetCivicExpansion(match bytes[13] {
             0 => false,
             1 => true,
@@ -1887,6 +1951,57 @@ mod tests {
         let end = b.len() - 4;
         let crc = crc32_ieee(&b[..end]);
         b[end..].copy_from_slice(&crc.to_le_bytes());
+    }
+
+    #[test]
+    fn combined_three_new_opcodes_share_only_the_explicit_v020_envelope() {
+        // Structural cross-branch gate only. Separate public M3/M4 tests
+        // prove actual action admission, payment, and native replay.
+        let commands = [
+            Command::NavalSiege { origin: 1, destination: 2 },
+            Command::CalamityBurst { id: 1, dx: 1, dy: 0 },
+            Command::MagmaVent {
+                x: 5,
+                y: 5,
+                brush: Brush {
+                    shape: BrushShape::Disk,
+                    radius: 1,
+                    intensity: Intensity::Steady,
+                },
+            },
+        ];
+        let mut j = Journal::new_with_ruleset(4, Preset::BoxWorld, 32, crate::Ruleset::V020).unwrap();
+        let empty = j.encode();
+        assert_eq!(&empty[..4], b"ABJ8");
+        assert_eq!(empty[15], 1);
+        assert_eq!(Journal::decode(&empty).unwrap().ruleset(), crate::Ruleset::V020);
+        let (_, fresh) = Journal::reopen(&empty).unwrap();
+        assert!(crate::staged_world_checkpoint::capture_staged_world(&fresh).is_err());
+        assert!(crate::local_checkpoint_payload::reopen_local_payload(&empty, &[0; 12], |_, _| true).is_err());
+
+        j.entries.extend(commands.map(|command| Entry { tick: 0, command }));
+        let raw = j.encode();
+        assert_eq!(raw[HEADER + 8], 51);
+        assert_eq!(raw[HEADER + RECORD + 8], 52);
+        assert_eq!(raw[HEADER + 2 * RECORD + 8], 53);
+        let decoded = Journal::decode(&raw).unwrap();
+        assert_eq!(raw, decoded.encode());
+        assert!(decoded.entries.iter().map(|e| e.command).eq(commands));
+
+        // Even with repaired checksums these cannot be decoded as legacy
+        // commands, nor select legacy simulation under an ABJ8 header.
+        let mut wrong_ruleset = raw.clone();
+        wrong_ruleset[15] = 0;
+        repair_crc(&mut wrong_ruleset);
+        assert!(Journal::decode(&wrong_ruleset).is_err());
+        let mut downgraded = raw;
+        downgraded[3] = b'7';
+        downgraded[15] = 0;
+        repair_crc(&mut downgraded);
+        assert!(Journal::decode(&downgraded).is_err());
+        let legacy = Journal::new(4, Preset::BoxWorld, 32).unwrap().encode();
+        assert_eq!(&legacy[..4], b"ABJ1");
+        assert_eq!(legacy[15], 0);
     }
 
     #[test]

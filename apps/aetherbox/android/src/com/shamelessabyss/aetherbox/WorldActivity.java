@@ -98,7 +98,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                     new java.util.concurrent.ArrayBlockingQueue<>(1),
                     job->{Thread t=new Thread(job,"AetherCheckpointIO");t.setDaemon(true);return t;});
     private static final int STEP_REPLAY_CEILING=-1;
-    private static final int CHRONICLE_TEXT=4,HISTORY_CSV=5,MAX_CHRONICLE_BYTES=32*1024;
+    private static final int CHRONICLE_TEXT=4,HISTORY_CSV=5,LAST_OUTCOME_TEXT=6,MAX_CHRONICLE_BYTES=32*1024;
     private long pulseAttempts, vsyncCallbacks, frameRequests, gameplayReceipts, audioQueueAccepts;
     private Choreographer choreographer;
     private boolean drawPending;
@@ -502,6 +502,12 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             }
             if(response!=0) {
                 if(op==0||response==4){++gameplayReceipts;maybeCue();}
+                if(op==3&&response!=5){
+                    final byte[] outcome=prepareExport(nativeHost,LAST_OUTCOME_TEXT);
+                    if(outcome!=null&&outcome.length>0&&outcome.length<=512){
+                        announce(new String(outcome,StandardCharsets.UTF_8));
+                    }
+                }
                 if(response==5){
                     int token=inspectedTile(nativeHost);
                     if(token>0) {

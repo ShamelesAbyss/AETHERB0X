@@ -201,6 +201,71 @@ pub fn map_png(world: &World, atlas: &StudioAtlas, size: u16) -> Result<Vec<u8>,
     encode(&image)
 }
 
+/// Export a whole-realm still with the current World Age's display-only
+/// color grading and atmospheric veil applied on top of authoritative tiles.
+/// Does not mutate simulated state.
+pub fn map_graded_png(
+    world: &World,
+    atlas: &StudioAtlas,
+    size: u16,
+) -> Result<Vec<u8>, SnapshotError> {
+    if !(16..=MAP_MAX_SIDE).contains(&size) || world.side() == 0 {
+        return Err(SnapshotError::InvalidSize);
+    }
+    if !checked_atlas(atlas) {
+        return Err(SnapshotError::MalformedAtlas);
+    }
+    let n = usize::from(size);
+    let side = usize::from(world.side());
+    let visual = crate::presentation::age_visual(world.age());
+    let weather = world.age().weather();
+    let light = f32::from(weather.daylight_permille) / 1000.0;
+    let lit = 0.52 + 0.48 * light;
+    let mut image = ImageRgba::new(n, n, [16, 24, 32, 255]);
+    let tiles: Vec<_> = (0..side)
+        .flat_map(|y| (0..side).map(move |x| world.cell(x as u16, y as u16)))
+        .collect();
+    let [vr, vg, vb, va] = visual.veil_rgba;
+    for py in 0..n {
+        let tile_y = py * side / n;
+        let v = py * side % n;
+        for px in 0..n {
+            let tile_x = px * side / n;
+            let u = px * side % n;
+            let Some(cell) = tiles[tile_y * side + tile_x] else {
+                continue;
+            };
+            let [sx, sy, w, h] = atlas.rect(StudioFrame::terrain(&cell));
+            let raw = atlas.image.get(sx + u * w / n, sy + v * h / n);
+            let relief =
+                (cell.elevation_cm.clamp(-2400, 4800) as f32 / 22_000.0 + 0.95).clamp(0.83, 1.16);
+            let shade = if cell.water_mu > 0 || cell.lava_mu > 0 || cell.burning {
+                1.0
+            } else {
+                relief
+            };
+            let grade = |i: usize| {
+                let mult = if i == 2 {
+                    (0.58 + 0.42 * light) * visual.rgb_scale[2]
+                } else {
+                    lit * visual.rgb_scale[i]
+                };
+                let ash = if i == 0 && cell.burning { 38.0 } else { 0.0 };
+                let base = (f32::from(raw[i]) * shade + ash) * mult / 255.0;
+                let veil = match i {
+                    0 => vr,
+                    1 => vg,
+                    _ => vb,
+                };
+                let blended = base * (1.0 - va) + veil * va;
+                (blended * 255.0).clamp(0.0, 255.0).round() as u8
+            };
+            image.set(px, py, [grade(0), grade(1), grade(2), 255]);
+        }
+    }
+    encode(&image)
+}
+
 /// Bake a transparent portrait from the selected active individual's own
 /// expressed genome, stage and affinity palette, not a species atlas tap.
 pub fn creature_png(world: &World, id: u64, size: u16) -> Result<Vec<u8>, SnapshotError> {

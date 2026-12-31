@@ -92,8 +92,14 @@ public final class WorldSlotsTest {
         // ABJ8 requires explicit ruleset byte 1 (V020) and permits count == 0.
         byte[] emptyV8=header(11L,3);emptyV8[3]='8';emptyV8[15]=1;
         byte[] v8=v7.clone();v8[3]='8';v8[15]=1;v8[28+8]=51;
-        byte[] v8WithCard=v7WithCard.clone();v8WithCard[3]='8';v8WithCard[15]=1;v8WithCard[28+8]=51;
-        for (byte[] fixture : new byte[][] {emptyV8,v8,v8WithCard}) {
+        byte[] v8Burst=v8.clone();v8Burst[28+8]=52;
+        byte[] v8Vent=v8.clone();v8Vent[28+8]=53;
+        byte[] v8BothWithCard=Arrays.copyOf(v8,32+4*32+228);
+        v8BothWithCard[24]=4;
+        v8BothWithCard[28+32+8]=52;
+        v8BothWithCard[28+64+8]=53;
+        v8BothWithCard[28+96+8]=18;
+        for (byte[] fixture : new byte[][] {emptyV8,v8,v8Burst,v8Vent,v8BothWithCard}) {
             Files.write(reopened.path(beta).toPath(),fixture);
             assert reopened.list().stream().anyMatch(e->e.id.equals(beta)&&!e.recover);
             assert !WorldSlots.canUseLocalCache(fixture);
@@ -103,7 +109,7 @@ public final class WorldSlotsTest {
         byte[] badV8Rule2=v8.clone();badV8Rule2[15]=2;
         assert WorldSlots.checkpointStatus(badV8Rule0,badV8Rule0.length)==WorldSlots.CheckpointStatus.RECOVERY;
         assert WorldSlots.checkpointStatus(badV8Rule2,badV8Rule2.length)==WorldSlots.CheckpointStatus.RECOVERY;
-        assert WorldSlots.checkpointStatus(v8WithCard,v8WithCard.length-1)==WorldSlots.CheckpointStatus.RECOVERY;
+        assert WorldSlots.checkpointStatus(v8BothWithCard,v8BothWithCard.length-1)==WorldSlots.CheckpointStatus.RECOVERY;
         byte[] badV1Rule1=header(11L,3);badV1Rule1[15]=1;
         assert WorldSlots.checkpointStatus(badV1Rule1,badV1Rule1.length)==WorldSlots.CheckpointStatus.RECOVERY;
         assert !WorldSlots.canUseLocalCache(badV1Rule1);

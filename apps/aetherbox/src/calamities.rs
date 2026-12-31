@@ -62,10 +62,13 @@ pub enum DriveResult {
     Blocked,
 }
 
+const BURST_COOLDOWN_TICKS: u64 = 6;
+
 pub struct Encounter {
     pub kind: CalamityKind,
     pub boss: BossActor2D,
     last_ward: Option<u64>,
+    last_burst: Option<u64>,
     drive: Option<DriveIntent>,
     drive_result: Option<DriveResult>,
 }
@@ -76,6 +79,9 @@ impl Encounter {
     }
     pub fn drive_result(&self) -> Option<DriveResult> {
         self.drive_result
+    }
+    pub fn last_burst(&self) -> Option<u64> {
+        self.last_burst
     }
 }
 
@@ -142,6 +148,7 @@ pub struct Receipt {
 
 pub struct Calamities {
     side: u16,
+    ruleset: crate::Ruleset,
     tick: u64,
     next_id: u32,
     encounters: Vec<Encounter>,
@@ -268,6 +275,47 @@ fn drive_spline<F: Fn(u16, u16) -> Option<EntropyCell>>(
     actor.anchor_y = actor.y + delta.1 / gain - (time * 1.6).sin() * 8.0;
     actor.step(FIXED_DT, target_x, original_anchor_y, false);
     actor.anchor_y = original_anchor_y;
+    result
+}
+
+fn drive_flight<F: Fn(u16, u16) -> Option<EntropyCell>>(
+    actor: &mut BossActor2D,
+    intent: DriveIntent,
+    terrain: &RealmTerrain<'_, F>,
+) -> DriveResult {
+    debug_assert_eq!(actor.rig, BossRigKind::FlightManeuver);
+    let stride = if intent.dx != 0 && intent.dy != 0 {
+        DRIVE_SPEED * FIXED_DT * std::f32::consts::FRAC_1_SQRT_2
+    } else {
+        DRIVE_SPEED * FIXED_DT
+    };
+    let mut delta = (f32::from(intent.dx) * stride, f32::from(intent.dy) * stride);
+    let mut result = DriveResult::Held;
+    if delta != (0.0, 0.0) {
+        let min_pos = 1.5f32;
+        let max_pos = (f32::from(terrain.side) - 1.5).max(min_pos);
+        let nx = actor.x + delta.0;
+        let ny = actor.y + delta.1;
+        let in_bounds = (min_pos..=max_pos).contains(&nx) && (min_pos..=max_pos).contains(&ny);
+        let clear = in_bounds
+            && terrain.surface(nx.floor() as i32, ny.floor() as i32) != TileSurface2D::Solid;
+        if clear {
+            result = DriveResult::Advanced;
+        } else {
+            result = DriveResult::Blocked;
+            delta = (0.0, 0.0);
+        }
+    }
+    let speed = actor
+        .phases
+        .iter()
+        .find(|p| p.phase_index == actor.current_phase)
+        .map_or(1.0, |p| p.speed_mult);
+    let time = actor.time_acc + FIXED_DT * speed;
+    let gain = 2.4 * speed * FIXED_DT;
+    let target_x = actor.x + delta.0 / gain - (time * 0.9).sin() * 10.0;
+    let target_y = actor.y + delta.1 / gain + 6.5 - (time * 1.8).sin() * 2.5;
+    actor.step(FIXED_DT, target_x, target_y, false);
     result
 }
 
@@ -470,8 +518,13 @@ fn make_actor(id: u32, kind: CalamityKind, x: f32, y: f32) -> BossActor2D {
 
 impl Calamities {
     pub fn new(side: u16) -> Self {
+        Self::new_with_ruleset(side, crate::Ruleset::V010)
+    }
+
+    pub fn new_with_ruleset(side: u16, ruleset: crate::Ruleset) -> Self {
         Self {
             side,
+            ruleset,
             tick: 0,
             next_id: 1,
             encounters: Vec::new(),
@@ -548,6 +601,7 @@ impl Calamities {
             kind,
             boss: make_actor(id, kind, f32::from(x) + 0.5, f32::from(y) + 0.5),
             last_ward: None,
+            last_burst: None,
             drive: None,
             drive_result: None,
         });
@@ -555,18 +609,19 @@ impl Calamities {
         Ok(id)
     }
 
-    /// Queue a Flintskitter steering intent. (0,0) holds possession; the
-    /// latest command wins and no position changes until a new world tick.
+    /// Queue a lawful steering intent for Flintskitter (and Cindercoil on v0.2.0).
+    /// (0,0) holds possession; latest command wins and no position changes until a new world tick.
     pub fn drive(&mut self, id: u32, dx: i8, dy: i8) -> Result<(), CalamityError> {
         if !(-1..=1).contains(&dx) || !(-1..=1).contains(&dy) {
             return Err(CalamityError::InvalidDrive);
         }
+        let v020 = self.ruleset == crate::Ruleset::V020;
         let e = self
             .encounters
             .iter_mut()
             .find(|e| e.boss.id == id && e.boss.action_state != BossActionState::Defeated)
             .ok_or(CalamityError::Missing)?;
-        if e.kind != CalamityKind::Flintskitter {
+        if !v020 && e.kind != CalamityKind::Flintskitter {
             return Err(CalamityError::NotDriveable);
         }
         e.drive = Some(DriveIntent { dx, dy });
@@ -575,17 +630,70 @@ impl Calamities {
     }
     /// Release possession and resume the ordinary boss director next tick.
     pub fn release(&mut self, id: u32) -> Result<(), CalamityError> {
+        let v020 = self.ruleset == crate::Ruleset::V020;
         let e = self
             .encounters
             .iter_mut()
             .find(|e| e.boss.id == id && e.boss.action_state != BossActionState::Defeated)
             .ok_or(CalamityError::Missing)?;
-        if e.kind != CalamityKind::Flintskitter {
+        if !v020 && e.kind != CalamityKind::Flintskitter {
             return Err(CalamityError::NotDriveable);
         }
         e.drive = None;
         e.drive_result = None;
         Ok(())
+    }
+
+    /// Fire a cooldown-gated aimed projectile fan from a currently possessed calamity.
+    pub fn burst(&mut self, id: u32, dx: i8, dy: i8) -> Result<u16, CalamityError> {
+        if self.ruleset != crate::Ruleset::V020 {
+            return Err(CalamityError::NotDriveable);
+        }
+        if !(-1..=1).contains(&dx) || !(-1..=1).contains(&dy) || (dx == 0 && dy == 0) {
+            return Err(CalamityError::InvalidDrive);
+        }
+        let Some(idx) = self
+            .encounters
+            .iter()
+            .position(|e| e.boss.id == id && e.boss.action_state != BossActionState::Defeated)
+        else {
+            return Err(CalamityError::Missing);
+        };
+        if self.encounters[idx].drive.is_none() {
+            return Err(CalamityError::NotDriveable);
+        }
+        if self.encounters[idx]
+            .last_burst
+            .is_some_and(|t| self.tick.saturating_sub(t) < BURST_COOLDOWN_TICKS)
+        {
+            return Err(CalamityError::Cooldown);
+        }
+        let (kind, element) = match self.encounters[idx].kind {
+            CalamityKind::Cindercoil => (ProjectileKind::Fireball, Element::Fire),
+            CalamityKind::Flintskitter => (ProjectileKind::BossPatternOrb, Element::Physical),
+        };
+        let (origin_x, origin_y) = (self.encounters[idx].boss.x, self.encounters[idx].boss.y);
+        let aim_rad = f32::from(dy).atan2(f32::from(dx));
+        let mut spec = ProjectileSpec::preset(kind, id, 1, origin_x, origin_y, 0.0, 0.0);
+        spec.element = element;
+        spec.ax = 0.0;
+        spec.ay = 0.0;
+        spec.life_ticks = 54;
+        let count = spawn_formation(
+            &mut self.shot_pool,
+            ProjectileFormation::AimedFan {
+                count: 3,
+                spread_rad: 0.42,
+                speed: 10.5,
+                aim_rad,
+            },
+            spec,
+            origin_x,
+            origin_y,
+        ) as u16;
+        self.encounters[idx].last_burst = Some(self.tick);
+        self.remember(id, ReceiptKind::Pattern { count });
+        Ok(count)
     }
 
     /// A player ward strikes one actual, unbroken hitbox intersecting the
@@ -671,14 +779,14 @@ impl Calamities {
                 }
             }
             if let Some(intent) = e.drive {
-                e.drive_result = Some(drive_spline(
-                    a,
-                    intent,
-                    &RealmTerrain {
-                        side: self.side,
-                        source: &terrain,
-                    },
-                ));
+                let query = RealmTerrain {
+                    side: self.side,
+                    source: &terrain,
+                };
+                e.drive_result = Some(match e.kind {
+                    CalamityKind::Flintskitter => drive_spline(a, intent, &query),
+                    CalamityKind::Cindercoil => drive_flight(a, intent, &query),
+                });
                 if a.action_state == BossActionState::Defeated {
                     e.drive = None;
                     e.drive_result = None;
@@ -983,6 +1091,10 @@ impl Calamities {
         mix(self.tick);
         mix(self.next_id.into());
         mix(self.side.into());
+        if self.ruleset != crate::Ruleset::V010 {
+            mix(0x52554c45);
+            mix(u64::from(self.ruleset as u8));
+        }
         for e in &self.encounters {
             let a = &e.boss;
             for v in [
@@ -995,6 +1107,9 @@ impl Calamities {
                 e.last_ward.unwrap_or(u64::MAX),
             ] {
                 mix(v);
+            }
+            if self.ruleset != crate::Ruleset::V010 {
+                mix(e.last_burst.unwrap_or(u64::MAX));
             }
             mix(e.drive.map_or(0, |d| {
                 1 + u64::from((d.dx + 1) as u8) * 3 + u64::from((d.dy + 1) as u8)
@@ -1133,14 +1248,16 @@ mod tests {
         let run = || {
             let e = terrain(false);
             let cells = |x, y| e.get_cell(i32::from(x), i32::from(y));
-            let mut scene = Calamities::new(48);
+            let mut scene = Calamities::new_with_ruleset(48, crate::Ruleset::V020);
             let rider = scene
                 .summon(CalamityKind::Flintskitter, 24, 25, cells)
                 .unwrap();
             let dragon = scene
                 .summon(CalamityKind::Cindercoil, 26, 27, cells)
                 .unwrap();
-            assert_eq!(scene.drive(dragon, 1, 0), Err(CalamityError::NotDriveable));
+            assert_eq!(scene.burst(dragon, 1, 0), Err(CalamityError::NotDriveable));
+            assert_eq!(scene.drive(dragon, 1, 0), Ok(()));
+            assert_eq!(scene.release(dragon), Ok(()));
             assert_eq!(
                 scene.drive(rider, -128, 0),
                 Err(CalamityError::InvalidDrive)
@@ -1231,7 +1348,7 @@ mod tests {
         let run = |barrier| {
             let e = terrain(barrier);
             let cells = |x, y| e.get_cell(i32::from(x), i32::from(y));
-            let mut scene = Calamities::new(48);
+            let mut scene = Calamities::new_with_ruleset(48, crate::Ruleset::V020);
             assert_eq!(
                 scene.summon(CalamityKind::Flintskitter, 24, 25, cells),
                 Ok(1)
