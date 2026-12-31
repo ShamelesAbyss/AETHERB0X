@@ -77,7 +77,9 @@ fn world_frame(
         append_unbound_specimen_markers(state, camera, pane, &mut frame);
     }
     let weather = state.age().weather();
-    append_crops(state, camera, pane, &mut frame);
+    if pressure < 3 {
+        crate::crop_art::append(state, camera, pane, &mut frame);
+    }
     append_mire(state, camera, pane, &mut frame);
     append_runes(state, camera, pane, &mut frame);
     if pressure < 3 {
@@ -321,59 +323,6 @@ fn append_unbound_specimen_markers(
                 bg: g,
                 bb: b,
                 ba: 0.78,
-                flags: 0,
-            });
-        }
-    }
-}
-
-fn append_crops(state: &World, camera: Camera, pane: [u16; 2], out: &mut Vec<LumenQuadInstance>) {
-    let Some(plots) = state.crops() else { return };
-    let pitch = camera.pitch();
-    if pitch < 7.0 || pane.contains(&0) {
-        return;
-    }
-    let origin = camera.origin(pane);
-    let [w, h] = pane.map(f32::from);
-    for plot in plots.plots() {
-        let (x, y) = plot.tile();
-        let px = origin[0] + f32::from(x) * pitch;
-        let py = origin[1] + f32::from(y) * pitch;
-        let plant_height = 0.12 + 0.032 * f32::from(plot.growth());
-        for i in 0..3 {
-            if out.len() >= crate::view::MAX_FRAME_QUADS {
-                return;
-            }
-            let cx = px + (0.24 + 0.26 * i as f32) * pitch;
-            let x0 = (cx - pitch * 0.085).max(0.0);
-            let x1 = (cx + pitch * 0.085).min(w);
-            let y0 = (py + (0.77 - plant_height) * pitch).max(0.0);
-            let y1 = (py + 0.77 * pitch).min(h);
-            if x0 >= x1 || y0 >= y1 {
-                continue;
-            }
-            let [r, g, b] = if plot.is_mature() {
-                [0.85, 0.76, 0.27]
-            } else {
-                [0.43, 0.72, 0.34]
-            };
-            out.push(LumenQuadInstance {
-                x0,
-                y0,
-                x1,
-                y1,
-                u0: 0.0,
-                v0: 0.0,
-                u1: 0.0,
-                v1: 0.0,
-                tr: r,
-                tg: g,
-                tb: b,
-                ta: 0.95,
-                br: 0.26,
-                bg: 0.43,
-                bb: 0.24,
-                ba: 0.85,
                 flags: 0,
             });
         }
