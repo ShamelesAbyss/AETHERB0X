@@ -41,7 +41,11 @@ pub fn capture_local_payload(
     world: &World,
     journal: &Journal,
 ) -> Result<Vec<u8>, LocalPayloadError> {
-    let description = Journal::describe(&journal.encode()).map_err(LocalPayloadError::Journal)?;
+    let portable = journal.encode();
+    if portable.starts_with(b"ABJ3") {
+        return Err(LocalPayloadError::Binding);
+    }
+    let description = Journal::describe(&portable).map_err(LocalPayloadError::Journal)?;
     if description.seed != world.seed()
         || description.side != world.side()
         || description.terminal_tick != world.tick()
@@ -91,6 +95,10 @@ pub fn reopen_local_payload(
     payload: &[u8],
     authenticated_pair: impl FnOnce(&[u8], &[u8]) -> bool,
 ) -> Result<(Journal, World), LocalPayloadError> {
+    // ABJ3 uses complete journal replay until independently qualified.
+    if journal_bytes.starts_with(b"ABJ3") {
+        return Err(LocalPayloadError::Binding);
+    }
     if !(HEADER..=MAX_PAYLOAD_BYTES).contains(&payload.len()) {
         return Err(LocalPayloadError::Frame);
     }

@@ -1033,8 +1033,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     }
 
     private static boolean envelope(byte[] b) {
-        return b!=null&&b.length>=32&&b.length<=WorldSlots.MAX_JOURNAL
-                &&b[0]=='A'&&b[1]=='B'&&b[2]=='J'&&(b[3]=='1'||b[3]=='2');
+        return WorldSlots.checkpointStatus(b,b==null?0:b.length)==WorldSlots.CheckpointStatus.READY;
     }
     private byte[] readExisting(File file) throws IOException {
         // AtomicFile.openRead can consume its recovery sidecars. Explicit
@@ -1174,6 +1173,12 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                     new AlertDialog.Builder(this).setTitle("Load world")
                         .setItems(labels,(dialog,index)->{
                             WorldSlots.Entry chosen=saved.get(index);
+                            if(chosen.status==WorldSlots.CheckpointStatus.NEWER_FORMAT){
+                                new AlertDialog.Builder(this).setTitle("Newer checkpoint format")
+                                    .setMessage("Update AETHERB0X to open this checkpoint. Your saved file is untouched.")
+                                    .setPositiveButton("OK",null).show();
+                                return;
+                            }
                             if(chosen.recover) {
                                 new AlertDialog.Builder(this).setTitle("Checkpoint needs recovery")
                                     .setMessage("This checkpoint and any recovery sidecars are untouched.")
@@ -1258,7 +1263,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 byte[] journal=null, cached=null;
                 try {
                     journal=readExisting(from,from.path(slot));
-                    if(envelope(journal))cached=cache.read(slot,journal);
+                    if(envelope(journal)&&WorldSlots.canUseLocalCache(journal))cached=cache.read(slot,journal);
                 }catch(IOException|RuntimeException ignored){/* preserve original */}
                 final byte[] published=journal, payload=cached;
                 work.post(()->finishPrivateLoad(slot,epoch,revision,generation,published,payload));
@@ -1281,8 +1286,12 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private void finishPrivateLoad(String slot,long epoch,long revision,int generation,byte[] abj,byte[] payload) {
         try {
             if(!storageCurrent(epoch,revision,generation))return;
+            if(WorldSlots.checkpointStatus(abj,abj==null?0:abj.length)==WorldSlots.CheckpointStatus.NEWER_FORMAT){
+                announce("Newer checkpoint format · update AETHERB0X · saved file unchanged");
+                return;
+            }
             if(!envelope(abj))throw new IOException("Journal rejected");
-            final boolean cached=payload!=null&&prepareLocalCheckpoint(nativeHost,abj,payload);
+            final boolean cached=payload!=null&&WorldSlots.canUseLocalCache(abj)&&prepareLocalCheckpoint(nativeHost,abj,payload);
             if(!cached){
                 if(!storageCurrent(epoch,revision,generation))return;
                 if(!prepareJournalRestore(nativeHost,abj))throw new IOException("Journal rejected");
@@ -1325,7 +1334,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             if(!Arrays.equals(readExisting(file),bytes))throw new IOException("Save readback differs");
             activeSlot=id;
             announce("World saved · paused");
-            if(WorldSlots.validUuid(id)){
+            if(WorldSlots.validUuid(id)&&WorldSlots.canUseLocalCache(bytes)){
                 final byte[] payload=localCheckpoint(nativeHost);
                 final LocalCheckpointStore cache=checkpointCache();
                 if(payload!=null)cacheJob(()->cache.write(id,bytes,payload));

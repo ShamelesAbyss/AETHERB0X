@@ -29,6 +29,43 @@ public final class WorldSlotsTest {
         Files.write(reopened.path(beta).toPath(),Arrays.copyOf(importBearing,importBearing.length-1));
         assert reopened.list().stream().anyMatch(e->e.id.equals(beta)&&e.recover);
 
+        final byte[] v3=Arrays.copyOf(header(11L,3),32+32);
+        v3[3]='3';v3[24]=1;v3[28+8]=44;
+        final byte[] v3WithCard=Arrays.copyOf(v3,32+2*32+228);
+        v3WithCard[24]=2;v3WithCard[28+32+8]=18;
+        for(byte[] fixture:new byte[][]{v3,v3WithCard}){
+            Files.write(reopened.path(beta).toPath(),fixture);
+            assert reopened.list().stream().anyMatch(e->e.id.equals(beta)&&!e.recover);
+            assert !WorldSlots.canUseLocalCache(fixture);
+            assert Arrays.equals(Files.readAllBytes(reopened.path(beta).toPath()),fixture);
+        }
+        byte[] unsupported=v3.clone();unsupported[3]='4';
+        Files.write(reopened.path(beta).toPath(),unsupported);
+        assert reopened.list().stream().anyMatch(e->e.id.equals(beta)
+                &&e.status==WorldSlots.CheckpointStatus.NEWER_FORMAT&&e.recover);
+        assert Arrays.equals(Files.readAllBytes(reopened.path(beta).toPath()),unsupported);
+        byte[] truncated=Arrays.copyOf(v3WithCard,v3WithCard.length-1);
+        Files.write(reopened.path(beta).toPath(),truncated);
+        assert reopened.list().stream().anyMatch(e->e.id.equals(beta)
+                &&e.status==WorldSlots.CheckpointStatus.RECOVERY);
+        assert Arrays.equals(Files.readAllBytes(reopened.path(beta).toPath()),truncated);
+        final byte[] emptyNewer=header(11L,3);emptyNewer[3]='3';
+        assert WorldSlots.checkpointStatus(emptyNewer,emptyNewer.length)
+                ==WorldSlots.CheckpointStatus.RECOVERY;
+
+        // Optional actual native output pass-through gate. The native producer
+        // and accept/reject oracle remain separate from this metadata test.
+        for(String arg:args){
+            Path nativeOutput=Path.of(arg);
+            byte[] fromNative=Files.readAllBytes(nativeOutput);
+            assert fromNative[3]=='3';
+            Files.write(reopened.path(beta).toPath(),fromNative);
+            assert reopened.list().stream().anyMatch(e->e.id.equals(beta)&&!e.recover);
+            byte[] retained=Files.readAllBytes(reopened.path(beta).toPath());
+            assert Arrays.equals(fromNative,retained);
+            Files.write(Path.of(arg+".shelf-roundtrip"),retained);
+        }
+
         Files.write(reopened.path(beta).toPath(),header(9L,3));
         assert Arrays.equals(Files.readAllBytes(reopened.path(alpha).toPath()),old);
         assert Arrays.equals(Files.readAllBytes(reopened.path(WorldSlots.LEGACY).toPath()),legacy);

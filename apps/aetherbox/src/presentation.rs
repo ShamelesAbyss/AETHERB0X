@@ -889,6 +889,98 @@ fn visible_overlays(
     out
 }
 
+/// Short afterimage of one accepted fantasy ward hit. No visual here
+/// represents a predicted projectile path or enters the gameplay journal.
+#[derive(Clone, Copy)]
+struct WardglintCue {
+    tiles: [crate::wardglint::Tile; 2],
+    tick: u64,
+    started: std::time::Instant,
+}
+
+impl WardglintCue {
+    const LIFETIME: std::time::Duration = std::time::Duration::from_millis(280);
+
+    fn append(
+        self,
+        tick: u64,
+        now: std::time::Instant,
+        camera: Camera,
+        pane: [u16; 2],
+        out: &mut Vec<LumenQuadInstance>,
+    ) {
+        let Some(elapsed) = now.checked_duration_since(self.started) else {
+            return;
+        };
+        let pitch = camera.pitch();
+        if tick != self.tick || elapsed >= Self::LIFETIME || pitch < 7.0 || pane.contains(&0) {
+            return;
+        }
+        let origin = camera.origin(pane);
+        let [a, b] = self.tiles.map(|(x, y)| {
+            [
+                origin[0] + (f32::from(x) + 0.5) * pitch,
+                origin[1] + (f32::from(y) + 0.5) * pitch,
+            ]
+        });
+        let d = [b[0] - a[0], b[1] - a[1]];
+        let len = d[0].hypot(d[1]);
+        if len < pitch * 0.5 {
+            return;
+        }
+        let t = elapsed.as_secs_f32() / Self::LIFETIME.as_secs_f32();
+        let alpha = (1.0 - t) * 0.86;
+        let unit = (pitch * 0.085).clamp(1.0, 3.0);
+        let mut ink = |[x, y]: [f32; 2], [rx, ry]: [f32; 2], color: [f32; 3]| {
+            if out.len() >= crate::view::MAX_FRAME_QUADS.saturating_sub(1900) {
+                return;
+            }
+            let [x0, y0] = [(x - rx).max(0.0), (y - ry).max(0.0)];
+            let [x1, y1] = [
+                (x + rx).min(f32::from(pane[0])),
+                (y + ry).min(f32::from(pane[1])),
+            ];
+            if x0 >= x1 || y0 >= y1 {
+                return;
+            }
+            let [r, g, b] = color;
+            out.push(LumenQuadInstance {
+                x0,
+                y0,
+                x1,
+                y1,
+                u0: 0.0,
+                v0: 0.0,
+                u1: 0.0,
+                v1: 0.0,
+                tr: r,
+                tg: g,
+                tb: b,
+                ta: alpha,
+                br: r,
+                bg: g,
+                bb: b,
+                ba: alpha * 0.54,
+                flags: 0,
+            });
+        };
+        let lilac = [0.67, 0.60, 0.99];
+        let pearl = [0.94, 0.90, 1.0];
+        for s in [0.14f32, 0.28, 0.42, 0.56, 0.70, 0.84] {
+            let lift = s * (1.0 - s) * pitch * 0.68;
+            ink(
+                [a[0] + d[0] * s, a[1] + d[1] * s - lift],
+                [unit * 1.4, unit * 0.65],
+                lilac,
+            );
+        }
+        ink(a, [unit * 1.25, unit * 1.25], lilac);
+        ink(b, [unit * 2.4, unit * 0.62], pearl);
+        ink(b, [unit * 0.62, unit * 2.4], pearl);
+        ink(b, [unit * 0.98, unit * 0.98], lilac);
+    }
+}
+
 /// Shared in-game overlay state. Gameplay mutations go through the same journal
 /// as the scripted/headless host, so menu actions survive save/reopen.
 pub struct WorldUi {
@@ -903,6 +995,7 @@ pub struct WorldUi {
     last_tick: u64,
     last_tick_at: std::time::Instant,
     segment_s: f32,
+    wardglint_cue: Option<WardglintCue>,
 }
 
 impl Default for WorldUi {
@@ -919,6 +1012,7 @@ impl Default for WorldUi {
             last_tick: 0,
             last_tick_at: std::time::Instant::now(),
             segment_s: 0.0,
+            wardglint_cue: None,
         }
     }
 }
@@ -982,13 +1076,25 @@ impl WorldUi {
         in_viewport(from) && in_viewport(to) && !self.hud.intersects_segment(pane, from, to)
     }
 
+    /// UI gesture/lifecycle cancellation only; no authoritative change.
+    pub fn cancel_wardglint(&mut self) {
+        self.hud.cancel_wardglint();
+        self.wardglint_cue = None;
+    }
+
     pub fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
+        if !paused {
+            self.wardglint_cue = None;
+        }
         self.hud.set_paused(paused);
     }
 
     /// The host owns texture upload and visibility proof for the current renderer.
     pub fn set_scene_page_ready(&mut self, ready: bool) {
+        if !ready {
+            self.cancel_wardglint();
+        }
         self.scene_page_ready = ready && crate::specimen_gallery::cached_page().is_some();
         self.hud.set_scene_page_ready(self.scene_page_ready);
     }
@@ -1088,6 +1194,17 @@ impl WorldUi {
             crate::view::MAX_FRAME_QUADS.saturating_sub(2000),
             &mut quads,
         );
+        if pressure < 3 {
+            if let Some(cue) = self.wardglint_cue {
+                cue.append(
+                    state.tick(),
+                    std::time::Instant::now(),
+                    camera,
+                    pane,
+                    &mut quads,
+                );
+            }
+        }
         let mut hud = self.hud;
         hud.set_age_cycle_enabled(state.age_cycle().is_some());
         hud.build(pane, state.age(), &mut quads);
@@ -1109,7 +1226,33 @@ impl WorldUi {
         };
         match self.hud.tap(pane, point[0], point[1]) {
             HudHit::Consumed => return Ok(Tap::Consumed),
+            HudHit::Command(HudCommand::CancelWardglint) => {
+                self.cancel_wardglint();
+                return Ok(Tap::Consumed);
+            }
+            HudHit::Command(HudCommand::ConfirmWardglint) => {
+                return match self.hud.confirm_wardglint(state) {
+                    Some((request, tiles)) => {
+                        use crate::{journal::Receipt, wardglint::Outcome};
+                        let receipt = journal.commit(state, Command::Wardglint(request))?;
+                        if let Receipt::Wardglint(plan) = &receipt {
+                            if let Outcome::Hit { victim, amount } = plan.outcome {
+                                if victim == request.hostile && amount > 0 {
+                                    self.wardglint_cue = Some(WardglintCue {
+                                        tiles,
+                                        tick: state.tick(),
+                                        started: std::time::Instant::now(),
+                                    });
+                                }
+                            }
+                        }
+                        Ok(Tap::Action(receipt))
+                    }
+                    None => Ok(Tap::Consumed),
+                };
+            }
             HudHit::Command(HudCommand::Step) => {
+                self.cancel_wardglint();
                 if journal.replay_ticks_remaining() == 0 {
                     return Ok(Tap::ReplayCapped);
                 }
@@ -1121,17 +1264,20 @@ impl WorldUi {
                 return Ok(Tap::Paused(self.paused));
             }
             HudHit::Command(HudCommand::ToggleAgeCycle) => {
+                self.cancel_wardglint();
                 let enabled = state.age_cycle().is_none();
                 let receipt = journal.commit(state, Command::AgeCycle(enabled))?;
                 self.hud.set_age_cycle_enabled(state.age_cycle().is_some());
                 return Ok(Tap::Action(receipt));
             }
             HudHit::Command(HudCommand::SetAge(age)) => {
-                return Ok(Tap::Action(journal.commit(state, Command::Age(age))?))
+                self.cancel_wardglint();
+                return Ok(Tap::Action(journal.commit(state, Command::Age(age))?));
             }
             HudHit::Outside => {}
         }
         let Some([x, y]) = camera.hit(state.side(), pane, point) else {
+            self.cancel_wardglint();
             return Ok(Tap::Outside);
         };
         let action = match self.hud.selected() {
@@ -1331,6 +1477,10 @@ impl WorldUi {
                 };
             }
             Action::SendSettlers(culture) => Command::SendSettlers { x, y, culture },
+            Action::Wardglint => {
+                self.hud.wardglint_tile(state, x, y);
+                return Ok(Tap::Consumed);
+            }
             Action::Fortify => {
                 let Some(town) = crate::hud::town_target(state, x, y) else {
                     return Ok(Tap::Outside);
@@ -1716,5 +1866,270 @@ mod wildlife_scale_tests {
         assert_eq!(before_widths.len(), 2);
         assert!(before_widths.into_iter().all(|adult| width < adult * 0.82));
         assert_eq!(world.canonical_bytes().unwrap(), save);
+    }
+}
+
+#[cfg(test)]
+mod wardglint_ui_tests {
+    use super::*;
+    use crate::{
+        civilizations::{Culture, Relation},
+        journal::{Command, Journal, Receipt},
+        wardglint::{Outcome, Request},
+        Preset, Tool,
+    };
+    use eidolith::entropy::EntropyMaterial;
+    use std::collections::BTreeMap;
+
+    // Same public forestry/quarry and scarcity sequence as the independent
+    // owner fixture. No direct state writes, relations, worker placement or
+    // free money. #4 and #5 share a tile; #6 is the unambiguous actual target.
+    fn public_encounter() -> (Journal, World) {
+        let seed = 7;
+        let mut w = World::new(seed, Preset::BoxWorld, 32).unwrap();
+        let mut j = Journal::new(seed, Preset::BoxWorld, 32).unwrap();
+        let (x, y) = (8..20)
+            .flat_map(|y| (8..18).map(move |x| (x, y)))
+            .find(|&(x, y)| {
+                (x..=x + 6).all(|x| {
+                    w.cell(x, y).is_some_and(|c| {
+                        c.material.is_solid()
+                            && c.water_mu == 0
+                            && c.lava_mu == 0
+                            && c.ice_mu == 0
+                            && !c.burning
+                            && c.temp_d10 < 420
+                    })
+                })
+            })
+            .unwrap();
+        j.commit(
+            &mut w,
+            Command::Found {
+                x,
+                y,
+                culture: Culture::Stonekin,
+            },
+        )
+        .unwrap();
+        j.commit(
+            &mut w,
+            Command::Found {
+                x: x + 6,
+                y,
+                culture: Culture::Emberborn,
+            },
+        )
+        .unwrap();
+        let mut fort = None;
+        for tick in 0..=64 {
+            if fort.is_none() && j.commit(&mut w, Command::Fortify(1)).is_ok() {
+                fort = Some(tick);
+            }
+            let mut fields = BTreeMap::new();
+            let owners = w.civilizations();
+            for worker in owners.workers() {
+                let t = owners.towns()[(worker.town - 1) as usize];
+                if worker.town == 1 {
+                    let m = if t.food >= u16::from(t.residents) * 6 + 8
+                        && t.stone < 170
+                        && tick % 6 != 0
+                        && w.cell(worker.x, worker.y).unwrap().durability >= 20
+                    {
+                        EntropyMaterial::Stone
+                    } else {
+                        EntropyMaterial::Timber
+                    };
+                    fields.entry((worker.x, worker.y)).or_insert(m);
+                } else {
+                    fields
+                        .entry((worker.x, worker.y))
+                        .or_insert(EntropyMaterial::Sand);
+                }
+            }
+            for ((x, y), material) in fields {
+                let c = w.cell(x, y).unwrap();
+                if c.material != material
+                    || (material == EntropyMaterial::Timber && c.vegetation_mu < 25)
+                {
+                    j.commit(
+                        &mut w,
+                        Command::Terrain {
+                            x,
+                            y,
+                            tool: Tool::Paint(material),
+                        },
+                    )
+                    .unwrap();
+                }
+            }
+            j.advance(&mut w).unwrap();
+        }
+        assert_eq!(fort, Some(64));
+        assert_eq!(w.tick(), 65);
+        assert_eq!(w.civilizations().relation(1, 2), Some(Relation::War));
+        assert!(w.civilizations().is_fortified(1));
+        (j, w)
+    }
+
+    #[test]
+    fn wardglint_hud_rejects_stack_cancel_pause_and_stale_then_records_one_exact_hit() {
+        for pane in [[640, 640], [320, 440]] {
+            exercise_wardglint(pane);
+        }
+    }
+
+    fn exercise_wardglint(pane: [u16; 2]) {
+        let (mut journal, mut world) = public_encounter();
+        let initial = journal.encode();
+        let initial_state = world.canonical_bytes().unwrap();
+        let camera = Camera::fit(world.side(), pane);
+        let mut ui = WorldUi::default();
+        let tap = |ui: &mut WorldUi, world: &mut World, journal: &mut Journal, point| {
+            ui.tap(world, journal, camera, pane, point).unwrap()
+        };
+        let control = |ui: &mut WorldUi, world: &mut World, journal: &mut Journal, action| {
+            for _ in 0..16 {
+                let (p, wanted) = ui.hud.wardglint_test_control(pane, action);
+                let result = tap(ui, world, journal, p);
+                if wanted {
+                    return result;
+                }
+                assert_eq!(result, Tap::Consumed, "pager is not a world action");
+            }
+            panic!("Wardglint control {action} unreachable for {pane:?}");
+        };
+        for action in [0, 1] {
+            assert_eq!(
+                control(&mut ui, &mut world, &mut journal, action),
+                Tap::Consumed
+            );
+        }
+        let [origin_x, origin_y] = camera.origin(pane);
+        let tile = |x: f32, y: f32| {
+            [
+                origin_x + camera.pitch() * (x + 0.5),
+                origin_y + camera.pitch() * (y + 0.5),
+            ]
+        };
+        let emitter = tile(8.0, 8.0);
+        let ambiguous = tile(12.0, 8.0);
+        let hostile = tile(11.0, 8.0);
+
+        // True selected-world screen-space input. The stacked #4/#5 tile
+        // cannot arm a preview and does not choose either lesser ID.
+        for p in [emitter, ambiguous] {
+            assert_eq!(tap(&mut ui, &mut world, &mut journal, p), Tap::Consumed);
+        }
+        assert_eq!(control(&mut ui, &mut world, &mut journal, 2), Tap::Consumed);
+        assert_eq!(journal.encode(), initial);
+        assert_eq!(world.canonical_bytes().unwrap(), initial_state);
+
+        for p in [emitter, hostile] {
+            assert_eq!(tap(&mut ui, &mut world, &mut journal, p), Tap::Consumed);
+        }
+        for action in [3, 2] {
+            assert_eq!(
+                control(&mut ui, &mut world, &mut journal, action),
+                Tap::Consumed
+            );
+        }
+        for p in [emitter, hostile] {
+            assert_eq!(tap(&mut ui, &mut world, &mut journal, p), Tap::Consumed);
+        }
+        ui.set_paused(false);
+        ui.set_paused(true);
+        assert_eq!(control(&mut ui, &mut world, &mut journal, 2), Tap::Consumed);
+        assert_eq!(journal.encode(), initial);
+        assert_eq!(world.canonical_bytes().unwrap(), initial_state);
+
+        let (mut older, mut changed) = Journal::reopen(&initial).unwrap();
+        for p in [emitter, hostile] {
+            assert_eq!(tap(&mut ui, &mut changed, &mut older, p), Tap::Consumed);
+        }
+        older.advance(&mut changed).unwrap();
+        let advanced = older.encode();
+        let advanced_world = changed.canonical_bytes().unwrap();
+        assert_eq!(control(&mut ui, &mut changed, &mut older, 2), Tap::Consumed);
+        assert_eq!(older.encode(), advanced);
+        assert_eq!(changed.canonical_bytes().unwrap(), advanced_world);
+
+        for p in [emitter, hostile] {
+            assert_eq!(tap(&mut ui, &mut world, &mut journal, p), Tap::Consumed);
+        }
+        assert_eq!(journal.encode(), initial);
+        assert_eq!(world.canonical_bytes().unwrap(), initial_state);
+        assert!(
+            ui.wardglint_cue.is_none(),
+            "selecting/previewing never draws a strike"
+        );
+        let Tap::Action(Receipt::Wardglint(plan)) = control(&mut ui, &mut world, &mut journal, 2)
+        else {
+            panic!("explicit in-HUD confirmation did not record the native hit");
+        };
+        assert_eq!(
+            plan.request,
+            Request {
+                town: 1,
+                defender: 8,
+                hostile: 6
+            }
+        );
+        assert_eq!(
+            plan.outcome,
+            Outcome::Hit {
+                victim: 6,
+                amount: 8
+            }
+        );
+        assert_eq!(world.civilizations().towns()[0].wood, 2);
+        let after = journal.encode();
+        let now = ui.wardglint_cue.unwrap().started;
+        let cue = ui.wardglint_cue.take().unwrap();
+        assert_eq!(cue.tiles, [(8, 8), (11, 8)]);
+        let atlas = StudioAtlas::bake(world.seed()).unwrap();
+        let no_effect = ui.frame(&world, &atlas, camera, pane);
+        let mut art = Vec::new();
+        cue.append(world.tick(), now, camera, pane, &mut art);
+        assert_eq!(art.len(), 10);
+        assert!(art.iter().all(|q| q.flags == 0
+            && q.x0 >= 0.0
+            && q.y0 >= 0.0
+            && q.x1 <= f32::from(pane[0])
+            && q.y1 <= f32::from(pane[1])));
+        let mut expired = Vec::new();
+        cue.append(
+            world.tick(),
+            now + WardglintCue::LIFETIME,
+            camera,
+            pane,
+            &mut expired,
+        );
+        cue.append(world.tick() + 1, now, camera, pane, &mut expired);
+        assert!(expired.is_empty());
+        ui.wardglint_cue = Some(WardglintCue {
+            started: now - WardglintCue::LIFETIME,
+            ..cue
+        });
+        assert_eq!(ui.frame(&world, &atlas, camera, pane), no_effect);
+        ui.wardglint_cue = Some(cue);
+        ui.cancel_wardglint();
+        assert!(ui.wardglint_cue.is_none());
+        assert_eq!(journal.encode(), after);
+        assert_eq!(&after[..4], b"ABJ3");
+        assert_eq!(control(&mut ui, &mut world, &mut journal, 2), Tap::Consumed);
+        assert_eq!(journal.encode(), after);
+        let (mut cold_log, mut cold) = Journal::reopen(&after).unwrap();
+        assert_eq!(cold_log.encode(), after);
+        assert_eq!(
+            cold.canonical_bytes().unwrap(),
+            world.canonical_bytes().unwrap()
+        );
+        cold_log.advance(&mut cold).unwrap();
+        journal.advance(&mut world).unwrap();
+        assert_eq!(
+            cold.canonical_bytes().unwrap(),
+            world.canonical_bytes().unwrap()
+        );
     }
 }

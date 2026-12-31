@@ -1146,6 +1146,7 @@ pub unsafe extern "C" fn ab_android_action(
             host.ui.set_layer(layer);
             return 1;
         }
+        if matches!(action, 0 | 1 | 2 | 4 | 5) { host.ui.cancel_wardglint(); }
         // Normal simulation may advance during a stroke. Other inputs change
         // its camera, tool or presentation context and discard the candidate.
         if action != 0 { host.paint_gesture=None; }
@@ -1960,6 +1961,113 @@ mod tests {
                 ab_android_destroy(candidate);
                 ab_android_destroy(owner);
             }
+        }
+    }
+
+    /// Real seed-7 fixture: only public journal commands; the staging paint
+    /// rolls give two living towns resources and scarcity, then native war.
+    fn native_paid_wardglint_fixture() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        use aetherbox::{biome_brush::{transform, Profile}, civilizations::{Culture, Relation}, wardglint::{Outcome, Request}, Tool};
+        let mut world = World::new(7, Preset::BoxWorld, 32).unwrap();
+        let mut log = Journal::new(7, Preset::BoxWorld, 32).unwrap();
+        let (x,y) = (8..20).flat_map(|y| (8..18).map(move |x| (x,y))).find(|&(x,y)| {
+            (x..=x+6).all(|nx| world.cell(nx,y).is_some_and(|c| {
+                c.material.is_solid() && c.water_mu==0 && c.lava_mu==0
+                    && c.ice_mu==0 && !c.burning && c.temp_d10<420
+            }))
+        }).expect("known open terrain");
+        let original = world.cell(x,y).unwrap();
+        // Use the public biome palette solely to obtain canonical material
+        // identifiers, not to modify or initialize any live cells.
+        let [stone,timber,sand] = [Profile::ShaleStep, Profile::CanopyHollow, Profile::Sunbarrow]
+            .map(|p| transform(p,original).unwrap().after.material);
+        for (id,dx,culture) in [(1,0,Culture::Stonekin),(2,6,Culture::Emberborn)] {
+            assert_eq!(log.commit(&mut world,Command::Found{x:x+dx,y,culture}).unwrap(),Receipt::Found(id));
+        }
+        let mut fort = None;
+        for tick in 0..=64 {
+            if fort.is_none() && log.commit(&mut world,Command::Fortify(1)).is_ok() {fort=Some(tick);}
+            let civ=world.civilizations();
+            let mut soil=std::collections::BTreeMap::new();
+            for worker in civ.workers() {
+                let town=civ.towns()[(worker.town-1) as usize];
+                let cell=world.cell(worker.x,worker.y).unwrap();
+                let material=if worker.town!=1 {sand}
+                    else if town.food>=u16::from(town.residents)*6+8 && town.stone<170 && tick%6!=0 && cell.durability>=20 {stone}
+                    else {timber};
+                soil.entry((worker.x,worker.y)).or_insert(material);
+            }
+            for ((x,y),material) in soil {
+                let c=world.cell(x,y).unwrap();
+                if c.material!=material || (material==timber&&c.vegetation_mu<25) {
+                    log.commit(&mut world,Command::Terrain{x,y,tool:Tool::Paint(material)}).unwrap();
+                }
+            }
+            log.advance(&mut world).unwrap();
+        }
+        assert_eq!(fort,Some(64));
+        assert_eq!(world.civilizations().relation(1,2),Some(Relation::War));
+        let old=log.encode();
+        assert_eq!(&old[..4],b"ABJ1");
+        let paid=world.civilizations().towns()[0].wood;
+        assert_eq!(paid,3);
+        let Receipt::Wardglint(r)=log.commit(&mut world,Command::Wardglint(Request{
+            town:1,defender:8,hostile:4,
+        })).unwrap() else {panic!("missing native Wardglint receipt")};
+        assert_eq!(r.outcome,Outcome::Hit{victim:4,amount:8});
+        assert_eq!(world.civilizations().towns()[0].wood,paid-1);
+        let bytes=log.encode();
+        assert_eq!(&bytes[..4],b"ABJ3");
+        assert_eq!(&bytes[28..old.len()-4],&old[28..old.len()-4]);
+        (old,bytes,world.canonical_bytes().unwrap())
+    }
+
+    #[test]
+    fn wardglint_abj3_real_positive_ffi_reopens_saves_and_never_uses_private_cache() {
+        let (before, abj3, canonical)=native_paid_wardglint_fixture();
+        unsafe {
+            let owner=ab_android_reopen(before.as_ptr(),before.len());
+            assert!(!owner.is_null());
+            let staged=ab_android_reopen(abj3.as_ptr(),abj3.len());
+            assert!(!staged.is_null());
+            let save=|host| {
+                let size=ab_android_save(host,ptr::null_mut(),0);
+                let mut result=vec![0;size];
+                assert_eq!(ab_android_save(host,result.as_mut_ptr(),size),size);
+                result
+            };
+            let owner_canonical=own(owner).unwrap().world.canonical_bytes().unwrap();
+            assert_eq!(save(staged),abj3);
+            assert_eq!(own(staged).unwrap().world.canonical_bytes().unwrap(),canonical);
+            assert_eq!(ab_android_prepare_checkpoint(staged),0);
+            // A valid cache from a real legacy owner, not arbitrary foreign
+            // host bytes. ABJ3 must never populate the local candidate lane.
+            let control=ab_android_create(7,3,false);
+            assert!(!control.is_null());
+            let length=ab_android_prepare_checkpoint(control);
+            assert!(length>=12);
+            let mut cache=vec![0;length];
+            assert_eq!(ab_android_take_checkpoint(control,cache.as_mut_ptr(),length),length);
+            let control_save=save(control);
+            let legacy_cache=ab_android_reopen_local(control_save.as_ptr(),control_save.len(),cache.as_ptr(),length);
+            assert!(!legacy_cache.is_null());
+            ab_android_destroy(legacy_cache);
+            assert!(ab_android_reopen_local(abj3.as_ptr(),abj3.len(),cache.as_ptr(),length).is_null());
+            let mut corrupt=abj3.clone();
+            let end=corrupt.len()-1;
+            corrupt[end]^=1;
+            let mut newer=abj3.clone();
+            newer[3]=b'4';
+            for invalid in [&corrupt[..], &newer[..], &abj3[..abj3.len()-1]] {
+                assert!(ab_android_reopen(invalid.as_ptr(),invalid.len()).is_null());
+                assert_eq!(save(owner),before);
+                assert_eq!(save(staged),abj3);
+                assert_eq!(own(owner).unwrap().world.canonical_bytes().unwrap(),owner_canonical);
+                assert_eq!(own(staged).unwrap().world.canonical_bytes().unwrap(),canonical);
+            }
+            ab_android_destroy(control);
+            ab_android_destroy(staged);
+            ab_android_destroy(owner);
         }
     }
 

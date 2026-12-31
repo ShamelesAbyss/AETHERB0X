@@ -69,6 +69,7 @@ pub mod trait_book;
 pub mod trait_cards;
 pub mod view;
 pub mod voyage_wakes;
+pub mod wardglint;
 pub mod waves;
 pub mod wildsong;
 pub mod world_fx;
@@ -100,6 +101,7 @@ pub enum WorldError {
     VoyageRejected(civilizations::VoyageError),
     CaravanRejected(civilizations::CaravanError),
     CaravanNotCancellable,
+    WardglintRejected(wardglint::Reject),
     TraitRejected(bestiary::BestiaryError),
     CalamityRejected(calamities::CalamityError),
     CharterRejected,
@@ -1429,6 +1431,16 @@ impl World {
 
     pub fn road_trails(&self) -> Option<&road_traffic::RoadTraffic> {
         self.trails.as_ref()
+    }
+
+    pub fn cast_wardglint(
+        &mut self,
+        request: wardglint::Request,
+    ) -> Result<wardglint::Plan, WorldError> {
+        let surface = &self.surface;
+        self.civilizations
+            .wardglint(request, |x, y| surface.get_cell(i32::from(x), i32::from(y)))
+            .map_err(WorldError::WardglintRejected)
     }
 
     pub fn launch_caravan(&mut self, origin: u32, destination: u32) -> Result<u32, WorldError> {

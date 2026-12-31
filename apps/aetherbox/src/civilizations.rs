@@ -837,6 +837,133 @@ impl Civilizations {
         Ok(())
     }
 
+    fn wardglint_fort(&self, town_id: u32) -> Option<crate::wardglint::Fort> {
+        let i = self.index(town_id)?;
+        let town = self.towns[i];
+        Some(crate::wardglint::Fort {
+            town: town.id,
+            tile: (town.x, town.y),
+            fortified: self.fortified[i] && town.residents > 0,
+            charge: town.wood,
+        })
+    }
+
+    fn wardglint_unit(&self, w: &Worker) -> crate::wardglint::Unit {
+        crate::wardglint::Unit {
+            id: w.id,
+            town: w.town,
+            tile: (w.x, w.y),
+            hp: w.hp,
+            away: self.worker_away(w.id),
+        }
+    }
+
+    pub(crate) fn wardglint_unit_at(
+        &self,
+        tile: crate::wardglint::Tile,
+    ) -> Option<crate::wardglint::Unit> {
+        let mut at = self
+            .workers
+            .iter()
+            .filter(|w| w.hp > 0 && (w.x, w.y) == tile && !self.worker_away(w.id));
+        match (at.next(), at.next()) {
+            (Some(w), None) => Some(self.wardglint_unit(w)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn wardglint_emitter(
+        &self,
+        unit: crate::wardglint::Unit,
+        terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
+    ) -> Result<crate::wardglint::Unit, crate::wardglint::Reject> {
+        use crate::wardglint::{self, Reject};
+        let fort = self.wardglint_fort(unit.town).ok_or(Reject::DormantFort)?;
+        let defender = self
+            .workers
+            .iter()
+            .find(|w| w.id == unit.id)
+            .map(|w| self.wardglint_unit(w));
+        let exact = wardglint::emitter(unit.town, self.side, fort, defender, &terrain)?;
+        if fort.charge < wardglint::CHARGE_COST {
+            return Err(Reject::NoCharge);
+        }
+        Ok(exact)
+    }
+
+    pub(crate) fn preview_wardglint(
+        &self,
+        request: crate::wardglint::Request,
+        terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
+    ) -> Result<crate::wardglint::Plan, crate::wardglint::Reject> {
+        use crate::wardglint::{self, Outcome, Reject};
+        let fort = self
+            .wardglint_fort(request.town)
+            .ok_or(Reject::DormantFort)?;
+        let plan = wardglint::plan(
+            request,
+            self.side,
+            fort,
+            |id| {
+                self.workers
+                    .iter()
+                    .find(|w| w.id == id)
+                    .map(|w| self.wardglint_unit(w))
+            },
+            |a, b| self.relation(a, b) == Some(Relation::War),
+            terrain,
+        )?;
+        match plan.outcome {
+            Outcome::Hit { victim, amount } if amount > 0 => {
+                let victim = self
+                    .workers
+                    .iter()
+                    .find(|w| w.id == victim && w.hp >= amount)
+                    .ok_or(Reject::NotHostile)?;
+                self.index(victim.town).ok_or(Reject::NotHostile)?;
+                Ok(plan)
+            }
+            other => Err(Reject::NoHit(other)),
+        }
+    }
+
+    pub(crate) fn wardglint(
+        &mut self,
+        request: crate::wardglint::Request,
+        terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
+    ) -> Result<crate::wardglint::Plan, crate::wardglint::Reject> {
+        use crate::wardglint::{Outcome, Reject};
+        let i = self.index(request.town).ok_or(Reject::DormantFort)?;
+        let town = self.towns[i];
+        let upgrade = self.preview_wardglint(request, terrain)?;
+        // No intervening mutation occurs between that live, read-only
+        // authorization and this atomic civic commit.
+        let (slot, bi, hostile, amount) = match upgrade.outcome {
+            Outcome::Hit { victim, amount } if amount > 0 => {
+                let slot = self
+                    .workers
+                    .iter()
+                    .position(|w| w.id == victim && w.hp >= amount)
+                    .ok_or(Reject::NotHostile)?;
+                let hostile = self.workers[slot].town;
+                let bi = self.index(hostile).ok_or(Reject::NotHostile)?;
+                if self.relation(town.id, hostile) != Some(Relation::War) {
+                    return Err(Reject::NotHostile);
+                }
+                (slot, bi, hostile, amount)
+            }
+            other => return Err(Reject::NoHit(other)),
+        };
+        self.towns[i].wood -= upgrade.cost;
+        self.workers[slot].hp -= amount;
+        self.grievances[bi][i] = self.grievances[bi][i]
+            .saturating_add(amount)
+            .min(MAX_GRIEVANCE);
+        self.remember(town.id, hostile, EventKind::Strike, u32::from(amount));
+        self.remove_lost();
+        Ok(upgrade)
+    }
+
     fn protected_contact(
         &self,
         defender: Worker,
@@ -3239,6 +3366,62 @@ mod tests {
             })
         });
         assert_eq!(wall_inactive.workers[3].hp, open.workers[3].hp);
+    }
+    #[test]
+    fn wardglint_civic_owner_charges_exactly_the_confirmed_native_hit() {
+        use crate::wardglint::{Outcome, Reject, Request};
+        let mut civ = Civilizations::new(7, 64);
+        civ.found(Culture::Stonekin, 20, 20, meadow).unwrap();
+        civ.found(Culture::Dawnfolk, 26, 20, meadow).unwrap();
+        civ.towns[0].wood = FORT_WOOD_COST + 4;
+        civ.towns[0].stone = FORT_STONE_COST;
+        civ.build_fort(1, meadow).unwrap();
+        // Controlled civ fixture isolates the consumer of a real native
+        // hit; does not assert these factions naturally began a war.
+        civ.workers[3].x = 23;
+        let (owner, hostile) = (civ.workers[0].id, civ.workers[3].id);
+        let request = Request {
+            town: 1,
+            defender: owner,
+            hostile,
+        };
+        let neutral = civ.state_hash();
+        assert_eq!(civ.wardglint(request, meadow), Err(Reject::NotHostile));
+        assert_eq!(civ.state_hash(), neutral);
+        civ.relations[0][1] = Relation::War;
+        civ.relations[1][0] = Relation::War;
+        let before = civ.state_hash();
+        let wall = |x, y| {
+            meadow(x, y).map(|cell| {
+                if (x, y) == (22, 20) {
+                    EntropyCell {
+                        material: EntropyMaterial::FirebreakStone,
+                        ..cell
+                    }
+                } else {
+                    cell
+                }
+            })
+        };
+        assert_eq!(
+            civ.wardglint(request, wall),
+            Err(Reject::NoHit(Outcome::Obstructed { tile: (22, 20) }))
+        );
+        assert_eq!(civ.state_hash(), before);
+        let baseline = (civ.towns[0].wood, civ.workers[3].hp);
+        let result = civ.wardglint(request, meadow).unwrap();
+        assert_eq!(
+            result.outcome,
+            Outcome::Hit {
+                victim: hostile,
+                amount: 8
+            }
+        );
+        assert_eq!(civ.towns[0].wood, baseline.0 - 1);
+        assert_eq!(civ.workers[3].hp, baseline.1 - 8);
+        assert!(civ
+            .events()
+            .any(|event| event.kind == EventKind::Strike && event.value == 8));
     }
 }
 

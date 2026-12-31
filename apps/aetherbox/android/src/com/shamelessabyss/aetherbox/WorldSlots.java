@@ -34,11 +34,47 @@ final class WorldSlots {
         }catch(IllegalArgumentException ignored){return false;}
     }
 
+    enum CheckpointStatus { READY, RECOVERY, NEWER_FORMAT }
+
+    // Cheap header/shape preflight only: the Rust journal decoder still owns
+    // checksum, command versions/opcodes, replay authorization and world state.
+    static CheckpointStatus checkpointStatus(byte[] head,long length) {
+        if(head==null||head.length<28||length<32||length>MAX_JOURNAL||
+                head[0]!='A'||head[1]!='B'||head[2]!='J')return CheckpointStatus.RECOVERY;
+        final int version=head[3]&255;
+        if(version>='4'&&version<='9')return CheckpointStatus.NEWER_FORMAT;
+        if(version!='1'&&version!='2'&&version!='3')return CheckpointStatus.RECOVERY;
+        if((head[14]&255)>=PRESETS.length||head[15]!=0)return CheckpointStatus.RECOVERY;
+        long count=0;
+        for(int i=0;i<4;i++)count|=((long)head[24+i]&255)<<(8*i);
+        final long extra=length-32-count*32;
+        if(count>8192||extra<0)return CheckpointStatus.RECOVERY;
+        if((version=='1'&&extra!=0)||(version=='2'&&extra==0)||
+                (version=='3'&&count==0)||extra%228!=0||extra/228>count)
+            return CheckpointStatus.RECOVERY;
+        return CheckpointStatus.READY;
+    }
+
+    static boolean canUseLocalCache(byte[] journal) {
+        // ABJ3 deliberately uses full native replay until cache equivalence
+        // has separately been established. Existing ABJ1/2 policy is unchanged.
+        return journal!=null&&journal.length>=32&&(journal[3]=='1'||journal[3]=='2');
+    }
+
     static final class Entry {
         final String id, label;
         final boolean recover;
-        Entry(String id,String label,boolean recover){this.id=id;this.label=label;this.recover=recover;}
-        String display(){return recover?label+" · Needs recovery":label;}
+        final CheckpointStatus status;
+        Entry(String id,String label,boolean recover){
+            this(id,label,recover?CheckpointStatus.RECOVERY:CheckpointStatus.READY);
+        }
+        Entry(String id,String label,CheckpointStatus status){
+            this.id=id;this.label=label;this.status=status;this.recover=status!=CheckpointStatus.READY;
+        }
+        String display() {
+            if(status==CheckpointStatus.NEWER_FORMAT)return label+" · Newer save format";
+            return recover?label+" · Needs recovery":label;
+        }
     }
 
     private static File child(File parent,String leaf) throws IOException {
@@ -111,15 +147,10 @@ final class WorldSlots {
                     pos+=n;
                 }
             }
-            if(head[0]!='A'||head[1]!='B'||head[2]!='J'||(head[3]!='1'&&head[3]!='2')||(head[14]&255)>=PRESETS.length)
-                return new Entry(id,label,true);
+            final CheckpointStatus status=checkpointStatus(head,file.length());
+            if(status!=CheckpointStatus.READY)return new Entry(id,label,status);
             long seed=0;
             for(int i=0;i<8;i++)seed|=((long)head[4+i]&255)<<(8*i);
-            long count=0;
-            for(int i=0;i<4;i++)count|=((long)head[24+i]&255)<<(8*i);
-            long extra=file.length()-32-count*32;
-            if(count>8192||(head[3]=='1'?extra!=0:extra<=0||extra%228!=0||extra/228>count))
-                return new Entry(id,label,true);
             return new Entry(id,label+" · "+PRESETS[head[14]&255]+" · "+Long.toUnsignedString(seed),false);
         }catch(IOException failure){return new Entry(id,label,true);}
     }

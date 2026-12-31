@@ -227,6 +227,7 @@ pub enum Action {
     Found(Culture),
     SendSettlers(Culture),
     Fortify,
+    Wardglint,
     PlantCrop,
     HarvestCrop,
     Naval(VoyagePurpose),
@@ -250,6 +251,8 @@ pub enum HudCommand {
     SetAge(Age),
     Step,
     TogglePause,
+    ConfirmWardglint,
+    CancelWardglint,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HudHit {
@@ -524,8 +527,25 @@ pub fn run_command(world: &mut World, command: HudCommand) -> Result<bool, World
             Ok(true)
         }
         // Continuous scheduling belongs to the input/render host.
-        HudCommand::TogglePause | HudCommand::ToggleAgeCycle => Ok(false),
+        HudCommand::TogglePause
+        | HudCommand::ToggleAgeCycle
+        | HudCommand::ConfirmWardglint
+        | HudCommand::CancelWardglint => Ok(false),
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WardglintStage {
+    Emitter {
+        unit: crate::wardglint::Unit,
+        tick: u64,
+    },
+    Ready {
+        emitter: crate::wardglint::Unit,
+        target: crate::wardglint::Unit,
+        tick: u64,
+        plan: crate::wardglint::Plan,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -544,6 +564,8 @@ pub struct Hud {
     scene_page_ready: bool,
     age_cycle_enabled: bool,
     trait_value_permille: u16,
+    wardglint: Option<WardglintStage>,
+    wardglint_notice: Option<&'static str>,
     breeding_parents: [Option<u64>; 2],
     breeding_notice: Option<&'static str>,
     accessibility_scale_tenths: Option<u8>,
@@ -565,6 +587,8 @@ impl Default for Hud {
             scene_page_ready: false,
             age_cycle_enabled: false,
             trait_value_permille: 500,
+            wardglint: None,
+            wardglint_notice: None,
             breeding_parents: [None; 2],
             breeding_notice: None,
             accessibility_scale_tenths: None,
@@ -850,6 +874,14 @@ fn entries(category: Category, paused: bool, scene_page_ready: bool) -> Vec<Entr
                 .into_iter()
                 .map(|slot| (Select(Action::EditTrait(slot)), trait_label(slot))),
         )
+        .chain([
+            (Select(Action::Wardglint), "Wardglint"),
+            (
+                Target::Command(HudCommand::ConfirmWardglint),
+                "Confirm ward",
+            ),
+            (Target::Command(HudCommand::CancelWardglint), "Cancel ward"),
+        ])
         .collect(),
     }
 }
@@ -936,6 +968,7 @@ impl Hud {
         self.selected
     }
     pub fn set_paused(&mut self, paused: bool) {
+        self.cancel_wardglint();
         self.paused = paused
     }
     pub fn direction(self) -> Direction {
@@ -1163,6 +1196,126 @@ impl Hud {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn wardglint_test_control(self, pane: [u16; 2], action: u8) -> ([f32; 2], bool) {
+        let layout = self.layout(pane).unwrap();
+        let wanted = layout.buttons.iter().find(|b| {
+            matches!(
+                (action, b.target),
+                (0, Target::Category(Category::Inspect))
+                    | (1, Target::Select(Action::Wardglint))
+                    | (2, Target::Command(HudCommand::ConfirmWardglint))
+                    | (3, Target::Command(HudCommand::CancelWardglint))
+            )
+        });
+        let button = wanted
+            .or_else(|| {
+                layout
+                    .buttons
+                    .iter()
+                    .find(|b| matches!(b.target, Target::Next))
+            })
+            .expect("visible Wardglint control or pager");
+        (
+            [
+                f32::from(button.rect.x) + 1.0,
+                f32::from(button.rect.y) + 1.0,
+            ],
+            wanted.is_some(),
+        )
+    }
+
+    pub(crate) fn cancel_wardglint(&mut self) {
+        self.wardglint = None;
+        self.wardglint_notice = None;
+    }
+
+    pub(crate) fn wardglint_tile(&mut self, world: &World, x: u16, y: u16) {
+        use WardglintStage::*;
+        self.wardglint_notice = None;
+        if !self.paused {
+            self.cancel_wardglint();
+            self.wardglint_notice = Some("Pause before choosing a ward.");
+            return;
+        }
+        let civ = world.civilizations();
+        let terrain = |x, y| world.cell(x, y);
+        let tick = world.tick();
+        match self.wardglint {
+            None => {
+                let Some(unit) = civ.wardglint_unit_at((x, y)) else {
+                    self.wardglint_notice = Some("Tap one present fort defender.");
+                    return;
+                };
+                if civ.wardglint_emitter(unit, terrain) == Ok(unit) {
+                    self.wardglint = Some(Emitter { unit, tick });
+                } else {
+                    self.wardglint_notice = Some("Needs a ready fort defender and wood.");
+                }
+            }
+            Some(Emitter { unit, tick: picked }) => {
+                if tick != picked || civ.wardglint_unit_at(unit.tile) != Some(unit) {
+                    self.cancel_wardglint();
+                    self.wardglint_notice = Some("Defender changed. Select again.");
+                    return;
+                }
+                let Some(target) = civ.wardglint_unit_at((x, y)) else {
+                    self.wardglint_notice = Some("Tap one present hostile worker.");
+                    return;
+                };
+                let request = crate::wardglint::Request {
+                    town: unit.town,
+                    defender: unit.id,
+                    hostile: target.id,
+                };
+                if let Ok(plan) = civ.preview_wardglint(request, terrain) {
+                    self.wardglint = Some(Ready {
+                        emitter: unit,
+                        target,
+                        tick,
+                        plan,
+                    });
+                } else {
+                    self.wardglint_notice = Some("No ward path. Choose another hostile.");
+                }
+            }
+            Some(Ready { .. }) => {
+                self.cancel_wardglint();
+                self.wardglint_notice = Some("Ward cleared. Select a defender.");
+            }
+        }
+    }
+
+    pub(crate) fn confirm_wardglint(
+        &mut self,
+        world: &World,
+    ) -> Option<(crate::wardglint::Request, [crate::wardglint::Tile; 2])> {
+        let ready = self.wardglint;
+        self.cancel_wardglint();
+        let Some(WardglintStage::Ready {
+            emitter,
+            target,
+            tick,
+            plan,
+        }) = ready
+        else {
+            return None;
+        };
+        let civ = world.civilizations();
+        if self.selected == Action::Wardglint
+            && self.paused
+            && world.tick() == tick
+            && civ.wardglint_unit_at(emitter.tile) == Some(emitter)
+            && civ.wardglint_unit_at(target.tile) == Some(target)
+            && civ.preview_wardglint(plan.request, |x, y| world.cell(x, y)) == Ok(plan)
+        {
+            Some((plan.request, [emitter.tile, target.tile]))
+        } else {
+            self.wardglint_notice = Some("Ward changed. Select again.");
+            None
+        }
+    }
+
     pub(crate) fn finish_breeding(&mut self) {
         self.breeding_parents = [None; 2];
         self.breeding_notice = None;
@@ -1322,6 +1475,7 @@ impl Hud {
             Found(c) => c.name(),
             SendSettlers(c) => settler_label(c),
             Fortify => "Fortify",
+            Wardglint => "Wardglint",
             PlantCrop => "Plant crop",
             HarvestCrop => "Harvest crop",
             Naval(VoyagePurpose::Migration) => "Migration",
@@ -1350,6 +1504,31 @@ impl Hud {
         };
         if matches!(self.selected, EditTrait(_)) {
             return format!("{name} {}%: Tap live beast", self.trait_value_permille / 10);
+        }
+        if self.selected == Wardglint {
+            if let Some(text) = self.wardglint_notice {
+                return text.into();
+            }
+            if !self.paused {
+                return "Wardglint: Pause to select".into();
+            }
+            return match self.wardglint {
+                None => "Wardglint: Tap one fort defender".into(),
+                Some(WardglintStage::Emitter { unit, .. }) => {
+                    format!("#{}: Tap one hostile worker", unit.id)
+                }
+                Some(WardglintStage::Ready {
+                    emitter,
+                    target,
+                    plan,
+                    ..
+                }) => {
+                    format!(
+                        "#{} to #{} · {} wood · Confirm ward",
+                        emitter.id, target.id, plan.cost
+                    )
+                }
+            };
         }
         if self.selected == Breed {
             if let Some(notice) = self.breeding_notice {
@@ -1622,6 +1801,10 @@ impl Hud {
         };
         match b.target {
             Target::Category(cat) => {
+                self.cancel_wardglint();
+                if self.selected == Action::Wardglint {
+                    self.selected = Action::Inspect;
+                }
                 if self.selected == Action::Breed {
                     self.finish_breeding();
                     self.selected = Action::Inspect;
@@ -1636,6 +1819,7 @@ impl Hud {
                 self.page = 0;
             }
             Target::Select(action) => {
+                self.cancel_wardglint();
                 // Retapping Pair wildlife is an explicit cancel/restart.
                 self.finish_breeding();
                 if self.selected != action
@@ -1836,6 +2020,8 @@ impl Hud {
             Action::SendSettlers(culture) => {
                 ActionResult::Settlers(world.send_settlers(culture, x, y)?)
             }
+            // This explicit command is journal-only, never raw HUD dispatch.
+            Action::Wardglint => ActionResult::Rejected,
             Action::Fortify => {
                 let Some(town) = town_target(world, x, y) else {
                     return Ok(ActionResult::Rejected);
@@ -2027,6 +2213,9 @@ impl Hud {
                 Target::Select(action) => action == self.selected,
                 Target::Command(HudCommand::SetAge(a)) => a == age,
                 Target::Command(HudCommand::ToggleAgeCycle) => self.age_cycle_enabled,
+                Target::Command(HudCommand::ConfirmWardglint) => {
+                    matches!(self.wardglint, Some(WardglintStage::Ready { .. }))
+                }
                 Target::Shape | Target::Radius | Target::Intensity => self.brush.is_some(),
                 _ => false,
             };

@@ -1,4 +1,4 @@
-//! ABJ1/ABJ2 bounded replay saves. Serialization contains world-space accepted
+//! ABJ1/ABJ2/ABJ3 bounded replay saves. Serialization contains world-space accepted
 //! commands, not view state, engine pointers, queued audio or widget actions.
 use crate::{
     bestiary::{BestiaryError, Kind},
@@ -31,6 +31,7 @@ pub struct Brush {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(clippy::large_enum_variant)] // Import owns fixed bytes; no borrowed data or extra allocation.
 pub enum Command {
+    Wardglint(crate::wardglint::Request),
     Tornado(crate::tornadoes::StormSpec),
     StarfallScatter {
         x: u16,
@@ -209,6 +210,7 @@ pub enum Command {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Receipt {
+    Wardglint(crate::wardglint::Plan),
     Tornado(u32),
     StarfallScattered(crate::StarfallScatterReceipt),
     FootbridgeBuilt(u32),
@@ -406,7 +408,17 @@ impl Journal {
 
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(encoded_len(self.entries.len(), self.imports));
-        out.extend_from_slice(if self.imports == 0 { b"ABJ1" } else { b"ABJ2" });
+        let wardglint = self
+            .entries
+            .iter()
+            .any(|e| matches!(e.command, Command::Wardglint(_)));
+        out.extend_from_slice(if wardglint {
+            b"ABJ3"
+        } else if self.imports == 0 {
+            b"ABJ1"
+        } else {
+            b"ABJ2"
+        });
         out.extend_from_slice(&self.seed.to_le_bytes());
         out.extend_from_slice(&self.side.to_le_bytes());
         out.push(encode_enum(&PRESETS, self.preset));
@@ -423,7 +435,7 @@ impl Journal {
         out
     }
 
-    /// Reads a complete bounded ABJ1/ABJ2 history through the existing
+    /// Reads a complete bounded ABJ1/ABJ2/ABJ3 history through the existing
     /// canonical decoder. Does not start a World, execute a tick, authorize
     /// snapshot activation, or substitute for behavioral replay validation.
     pub(crate) fn describe(bytes: &[u8]) -> Result<JournalDescriptor, JournalError> {
@@ -467,12 +479,14 @@ impl Journal {
 
     fn decode(bytes: &[u8]) -> Result<Self, JournalError> {
         if !(HEADER + CHECKSUM..=MAX_BYTES).contains(&bytes.len())
-            || !matches!(&bytes[..4], b"ABJ1" | b"ABJ2")
+            || !matches!(&bytes[..4], b"ABJ1" | b"ABJ2" | b"ABJ3")
             || bytes[15] != 0
         {
             return Err(JournalError::Envelope);
         }
+        let abj3 = &bytes[..4] == b"ABJ3";
         let abj2 = &bytes[..4] == b"ABJ2";
+        let imports_allowed = abj2 || abj3;
         let end = bytes.len() - CHECKSUM;
         if crc32_ieee(&bytes[..end]) != u32_at(bytes, end) {
             return Err(JournalError::Checksum);
@@ -489,9 +503,9 @@ impl Journal {
         let minimum_end = HEADER + count * RECORD;
         let extra = end.checked_sub(minimum_end).ok_or(JournalError::Envelope)?;
         let expected_imports = extra / CARD_BYTES;
-        if (!abj2 && extra != 0)
-            || (abj2
-                && (extra % CARD_BYTES != 0 || expected_imports == 0 || expected_imports > count))
+        if (!imports_allowed && extra != 0)
+            || (abj2 && expected_imports == 0)
+            || (imports_allowed && (extra % CARD_BYTES != 0 || expected_imports > count))
         {
             return Err(JournalError::Envelope);
         }
@@ -507,7 +521,7 @@ impl Journal {
                 .get(pos..pos + RECORD)
                 .ok_or(JournalError::Envelope)?;
             pos += RECORD;
-            let e = if abj2 && head[8] == IMPORT_TAG {
+            let e = if imports_allowed && head[8] == IMPORT_TAG {
                 let card = bytes[..end]
                     .get(pos..pos + CARD_BYTES)
                     .ok_or(JournalError::Envelope)?
@@ -537,7 +551,13 @@ impl Journal {
             check_command(e.command, side)?;
             entries.push(e);
         }
-        if pos != end || imports != expected_imports {
+        if pos != end
+            || imports != expected_imports
+            || abj3
+                != entries
+                    .iter()
+                    .any(|e| matches!(e.command, Command::Wardglint(_)))
+        {
             return Err(JournalError::Envelope);
         }
         Ok(Self {
@@ -567,6 +587,17 @@ fn check_budget(side: u16, tick: u64) -> Result<(), JournalError> {
 
 fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
     let (x, y) = match c {
+        Command::Wardglint(r) => {
+            return if (1..=12).contains(&r.town)
+                && r.defender > 0
+                && r.hostile > 0
+                && r.hostile != r.defender
+            {
+                Ok(())
+            } else {
+                Err(JournalError::InvalidRecord)
+            }
+        }
         Command::Fortify(town) | Command::CancelLandCaravan(town) => {
             return if town > 0 {
                 Ok(())
@@ -822,6 +853,7 @@ fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
 fn apply(w: &mut World, e: Entry) -> Result<Receipt, JournalError> {
     let tick = e.tick;
     Ok(match e.command {
+        Command::Wardglint(r) => Receipt::Wardglint(w.cast_wardglint(r)?),
         Command::BuildFootbridge(spec) => Receipt::FootbridgeBuilt(w.build_footbridge(spec)?),
         Command::BridgeCaravan {
             origin,
@@ -1081,6 +1113,12 @@ fn encode_entry(e: Entry) -> [u8; RECORD] {
     let mut out = [0u8; RECORD];
     out[..8].copy_from_slice(&e.tick.to_le_bytes());
     let (kind, x, y) = match e.command {
+        Command::Wardglint(r) => {
+            out[16..20].copy_from_slice(&r.town.to_le_bytes());
+            out[20..24].copy_from_slice(&r.defender.to_le_bytes());
+            out[24..28].copy_from_slice(&r.hostile.to_le_bytes());
+            (44, 0, 0)
+        }
         Command::LandCaravan {
             origin,
             destination,
@@ -1426,6 +1464,11 @@ fn decode_entry(bytes: &[u8]) -> Result<Entry, JournalError> {
                 1 => crate::footbridges::BridgeAxis::NorthSouth,
                 _ => return Err(JournalError::InvalidRecord),
             },
+        }),
+        44 => Command::Wardglint(crate::wardglint::Request {
+            town: u32_at(bytes, 16),
+            defender: u32_at(bytes, 20),
+            hostile: u32_at(bytes, 24),
         }),
         42 => Command::BridgeCaravan {
             bridge: u32::from(bytes[13]),
@@ -2215,6 +2258,46 @@ mod tests {
             j.advance(&mut w),
             Err(JournalError::WorldMismatch)
         ));
+    }
+    #[test]
+    fn wardglint_abj3_wire_is_opt_in_and_old_prefix_stays_identical() {
+        let mut plain = Journal::new(9181, Preset::BoxWorld, 16).unwrap();
+        let mut w = World::new(9181, Preset::BoxWorld, 16).unwrap();
+        plain.commit(&mut w, Command::Age(Age::Veilrain)).unwrap();
+        let original = plain.encode();
+        assert_eq!(&original[..4], b"ABJ1");
+        assert_eq!(Journal::reopen(&original).unwrap().0.encode(), original);
+        let r = crate::wardglint::Request {
+            town: 1,
+            defender: 1,
+            hostile: 2,
+        };
+        assert!(plain.commit(&mut w, Command::Wardglint(r)).is_err());
+        assert_eq!(plain.encode(), original);
+        // Wire fixture only. Valid framing must not counterfeit civic authorization.
+        plain.entries.push(Entry {
+            tick: 0,
+            command: Command::Wardglint(r),
+        });
+        let raw = plain.encode();
+        assert_eq!(&raw[..4], b"ABJ3");
+        assert_eq!(
+            &raw[HEADER..HEADER + RECORD],
+            &original[HEADER..HEADER + RECORD]
+        );
+        assert_eq!(raw[HEADER + RECORD + 8], 44);
+        assert_eq!(Journal::decode(&raw).unwrap().encode(), raw);
+        assert!(Journal::reopen(&raw).is_err());
+        for (idx, v) in [
+            (3, b'1'),
+            (HEADER + RECORD + 10, 1),
+            (HEADER + RECORD + 29, 1),
+        ] {
+            let mut corrupt = raw.clone();
+            corrupt[idx] = v;
+            repair_crc(&mut corrupt);
+            assert!(Journal::decode(&corrupt).is_err());
+        }
     }
 }
 
