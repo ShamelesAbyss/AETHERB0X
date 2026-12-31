@@ -41,6 +41,7 @@ pub mod specimen_gallery;
 pub mod specimen_studio;
 pub mod staged_land_owners;
 pub mod staged_life_owners;
+pub mod staged_population_report;
 pub mod staged_presentation_cursors;
 pub mod staged_realm_history;
 pub mod staged_realm_identity;
@@ -192,7 +193,7 @@ pub struct World {
     previous_animals: BTreeMap<u64, (u16, u16)>,
     previous_exotics: BTreeMap<u32, (u16, u16)>,
     previous_boats: BTreeMap<u32, (u16, u16)>,
-    calamities: calamities::Calamities,
+    calamities: calamity_tape::CalamityTape,
     extinctions: VecDeque<(u64, bestiary::Kind)>,
     charters: BTreeMap<u64, u32>,
     industry: industry::Industry,
@@ -273,7 +274,8 @@ impl World {
             previous_animals: BTreeMap::new(),
             previous_exotics: BTreeMap::new(),
             previous_boats: BTreeMap::new(),
-            calamities: calamities::Calamities::new(side),
+            calamities: calamity_tape::CalamityTape::new(side)
+                .map_err(|_| WorldError::InvalidSide)?,
             extinctions: VecDeque::new(),
             charters: BTreeMap::new(),
             industry: industry::Industry::default(),
@@ -1000,6 +1002,10 @@ impl World {
     }
 
     pub fn calamities(&self) -> &calamities::Calamities {
+        self.calamities.scene()
+    }
+
+    pub(crate) fn staged_calamities(&self) -> &calamity_tape::CalamityTape {
         &self.calamities
     }
 
@@ -1433,7 +1439,7 @@ impl World {
         // Ignition requests come from the engine's projectile outcome or expiry,
         // not from a guessed render position. Limit max per authoritative tick.
         let effects: Vec<_> = self
-            .calamities
+            .calamities()
             .terrain_reactions()
             .iter()
             .take(16)
@@ -1479,7 +1485,7 @@ impl World {
         let digest = self.surface.state_hash()
             ^ self.clock.state_hash()
             ^ self.civilizations.state_hash()
-            ^ self.calamities.state_hash();
+            ^ self.calamities().state_hash();
         self.nexus.advance_tick(digest)?;
         self.last_nexus_digest = Some(digest);
         Ok(())
@@ -1515,7 +1521,7 @@ impl World {
         out.extend_from_slice(&self.age.encode());
         out.extend_from_slice(&self.biome_creep.substrate_hash().to_le_bytes());
         out.extend_from_slice(&self.civilizations.state_hash().to_le_bytes());
-        out.extend_from_slice(&self.calamities.state_hash().to_le_bytes());
+        out.extend_from_slice(&self.calamities().state_hash().to_le_bytes());
         out.extend_from_slice(&(self.charters.len() as u16).to_le_bytes());
         for (&lineage, &town) in &self.charters {
             out.extend_from_slice(&lineage.to_le_bytes());

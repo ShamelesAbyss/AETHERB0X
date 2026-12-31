@@ -1,11 +1,12 @@
 //! Internal producer and partial core reader for bounded live owners.
 //! This stages data only, not an ABJ replacement or World restore.
-//! Host state and histories not claimed by individual codecs are
-//! deliberately excluded. Active/previous calamities need the opt-in tape
-//! recorder before they can be accepted here.
+//! Host state and histories not claimed by individual codecs are excluded.
+//! Calamities restore from observed CAL1 authority, never current terrain
+//! replayed as if it were historical terrain.
 use crate::{
     atlas_projection::{AtlasProjection, ProjectionError},
     biome_creep::BiomeCreep,
+    calamity_tape::{CalamityTape, TapeError},
     checkpoint_sections::{
         decode_sections, encode_sections, Binding, SectionError, SectionTag, Sections,
     },
@@ -14,6 +15,7 @@ use crate::{
     industry::{CraftReceipt, Industry, IndustryCheckpointError},
     nexus_cursor::{CursorError, NexusCursor},
     realm_capsule::{decode_realm_capsule, encode_realm_capsule, CapsuleError, RealmCapsule},
+    staged_population_report::{ReportError, StagedPopulationReport},
     staged_presentation_cursors::{CursorError as PresentationCursorError, PresentationCursors},
     staged_realm_history::{HistoryError, RealmHistory},
     staged_realm_identity::{IdentityError, RealmIdentity},
@@ -22,9 +24,15 @@ use crate::{
 use eidolith::{atlas::AtlasStreamer, nexus::NexusEngine};
 use std::fmt;
 
+// ACS1 reserves 256 KiB for this section. The standalone CAL1 diagnostic
+// allows larger tapes, but those cannot be placed in this world envelope.
+const MAX_STAGED_CALAMITY_BYTES: usize = 256 * 1024;
+
 #[derive(Debug)]
 pub enum StagedWorldError {
-    CalamityHistory,
+    Calamity(TapeError),
+    CalamityTooLarge,
+    CalamityClock,
     GroundCivic(CapsuleError),
     Atlas(ProjectionError),
     Era(EraCheckpointError),
@@ -40,6 +48,7 @@ pub enum StagedWorldError {
     CivicFlight(CivicHistoryError),
     Identity(IdentityError),
     Presentation(PresentationCursorError),
+    PopulationReport(ReportError),
 }
 impl fmt::Display for StagedWorldError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -51,15 +60,19 @@ impl std::error::Error for StagedWorldError {}
 /// Capture authoritative owned values without changing the live world or
 /// paying any receipt again. Derived caches are intentionally omitted.
 pub fn capture_staged_world(world: &World) -> Result<Vec<u8>, StagedWorldError> {
-    if !world.calamities().encounters().is_empty() || world.calamities().receipts().next().is_some()
-    {
-        return Err(StagedWorldError::CalamityHistory);
-    }
     let binding = Binding {
         side: world.side(),
         seed: world.seed(),
         tick: world.tick(),
     };
+    let tape = world.staged_calamities();
+    if tape.tick() != binding.tick {
+        return Err(StagedWorldError::CalamityClock);
+    }
+    let calamities = tape.encode().map_err(StagedWorldError::Calamity)?;
+    if calamities.len() > MAX_STAGED_CALAMITY_BYTES {
+        return Err(StagedWorldError::CalamityTooLarge);
+    }
     let base = encode_realm_capsule(
         binding.side,
         binding.seed,
@@ -107,6 +120,7 @@ pub fn capture_staged_world(world: &World) -> Result<Vec<u8>, StagedWorldError> 
     sections.push((SectionTag::Mire, world.mire().encode()));
     sections.push((SectionTag::Rune, world.runes().encode()));
     sections.push((SectionTag::Industry, world.industry().encode_checkpoint()));
+    sections.push((SectionTag::CalamityTranscript, calamities));
     sections.push((SectionTag::EraHistory, era.encode()));
     let cursor = world
         .staged_nexus_cursor()
@@ -124,6 +138,11 @@ pub fn capture_staged_world(world: &World) -> Result<Vec<u8>, StagedWorldError> 
     let presentation =
         PresentationCursors::capture(world).map_err(StagedWorldError::Presentation)?;
     sections.push((SectionTag::PresentationCursor, presentation.encode()));
+    if world.population().is_some() {
+        let report =
+            StagedPopulationReport::capture(world).map_err(StagedWorldError::PopulationReport)?;
+        sections.push((SectionTag::PopulationReport, report.encode().to_vec()));
+    }
     let borrowed: Vec<_> = sections
         .iter()
         .map(|(tag, v)| (*tag, v.as_slice()))
@@ -143,6 +162,8 @@ pub struct StagedCore<'a> {
     pub industry: Option<Industry>,
     pub nexus: Option<NexusEngine>,
     pub history: Option<RealmHistory>,
+    /// Absent only for legacy envelopes from the empty-only producer.
+    pub calamity_tape: Option<CalamityTape>,
     sections: Sections<'a>,
 }
 
@@ -161,6 +182,7 @@ impl<'a> StagedCore<'a> {
                     | SectionTag::NexusCursor
                     | SectionTag::RealmHistory
                     | SectionTag::CivicFlight
+                    | SectionTag::CalamityTranscript
             )
         })
     }
@@ -175,9 +197,6 @@ pub fn decode_core<'a>(
     verify_debit: Option<&dyn Fn(&CraftReceipt) -> bool>,
 ) -> Result<StagedCore<'a>, StagedWorldError> {
     let sections = decode_sections(bytes, binding).map_err(StagedWorldError::Envelope)?;
-    if sections.get(SectionTag::CalamityTranscript).is_some() {
-        return Err(StagedWorldError::CalamityHistory);
-    }
     let needed = |tag| {
         sections
             .get(tag)
@@ -254,6 +273,17 @@ pub fn decode_core<'a>(
             .restore_civic_flight_history(payload)
             .map_err(StagedWorldError::CivicFlight)?;
     }
+    let calamity_tape = sections
+        .get(SectionTag::CalamityTranscript)
+        .map(|payload| {
+            let tape = CalamityTape::decode(payload, binding.side, binding.tick)
+                .map_err(StagedWorldError::Calamity)?;
+            if tape.encode().map_err(StagedWorldError::Calamity)? != payload {
+                return Err(StagedWorldError::Calamity(TapeError::Diverged));
+            }
+            Ok(tape)
+        })
+        .transpose()?;
     let atlas = atlas_projection
         .restore(binding.seed, binding.side)
         .map_err(StagedWorldError::Atlas)?;
@@ -266,6 +296,7 @@ pub fn decode_core<'a>(
         industry,
         nexus,
         history,
+        calamity_tape,
         sections,
     })
 }
@@ -308,6 +339,15 @@ mod tests {
             side: 32,
             tick: 2,
         };
+        let staged = decode_core(&bytes, binding, None).unwrap();
+        let tape = staged.calamity_tape.unwrap();
+        assert_eq!(tape.tick(), 2);
+        assert_eq!(
+            tape.encode().unwrap(),
+            world.staged_calamities().encode().unwrap()
+        );
+        assert!(tape.scene().encounters().is_empty());
+
         let stored = decode_sections(&bytes, binding).unwrap();
         let reopened =
             decode_realm_capsule(stored.get(SectionTag::GroundCivicAge).unwrap(), 32, seed)
@@ -472,15 +512,106 @@ mod tests {
             ),
             Err(StagedWorldError::EraPowerMismatch)
         ));
-        let mut forbidden: Vec<_> = view.iter().collect();
-        let pos = forbidden
-            .partition_point(|(tag, _)| (*tag as u8) < (SectionTag::CalamityTranscript as u8));
-        forbidden.insert(pos, (SectionTag::CalamityTranscript, b"TEST"));
-        let forbidden = encode_sections(binding, &forbidden).unwrap();
         assert!(matches!(
-            decode_core(&forbidden, binding, None),
-            Err(StagedWorldError::CalamityHistory)
+            decode_core(
+                &replacing(SectionTag::CalamityTranscript, b"TEST"),
+                binding,
+                None,
+            ),
+            Err(StagedWorldError::Calamity(TapeError::Invalid))
         ));
+        let legacy = view
+            .iter()
+            .filter(|(tag, _)| *tag != SectionTag::CalamityTranscript)
+            .collect::<Vec<_>>();
+        let legacy = encode_sections(binding, &legacy).unwrap();
+        assert!(decode_core(&legacy, binding, None)
+            .unwrap()
+            .calamity_tape
+            .is_none());
+    }
+
+    #[test]
+    fn actual_world_capture_stages_live_calamity_tape_and_keeps_mass_report_borrowed() {
+        use crate::{calamities::CalamityKind, staged_life_owners::decode_life_owners};
+        use eidolith::entropy::EntropyMaterial;
+
+        let seed = 7;
+        let mut world = World::new(seed, Preset::BoxWorld, 48).unwrap();
+        let (x, y) = (13..35)
+            .flat_map(|y| (13..35).map(move |x| (x, y)))
+            .find(|&(x, y)| {
+                world.cell(x, y).is_some_and(|c| {
+                    c.material.is_solid()
+                        && !c.burning
+                        && c.lava_mu == 0
+                        && c.water_mu <= 32
+                        && !matches!(
+                            c.material,
+                            EntropyMaterial::Bedrock | EntropyMaterial::FirebreakStone
+                        )
+                        && (c.material != EntropyMaterial::Stone || c.elevation_cm < 2_200)
+                })
+            })
+            .expect("real dry interior");
+        let id = world.summon(CalamityKind::Cindercoil, x, y).unwrap();
+        let fired = |world: &World| {
+            world.calamities().receipts().any(
+                |r| matches!(r.kind, crate::calamities::ReceiptKind::Pattern { count } if count>0),
+            )
+        };
+        for _ in 0..96 {
+            world.advance().unwrap();
+            if fired(&world) {
+                break;
+            }
+        }
+        assert_eq!(world.calamities().encounters()[0].boss.id, id);
+        assert!(fired(&world));
+        let binding = Binding {
+            seed,
+            side: 48,
+            tick: world.tick(),
+        };
+        let bytes = capture_staged_world(&world).unwrap();
+        let staged = decode_core(&bytes, binding, None).unwrap();
+        let tape = staged.calamity_tape.unwrap();
+        assert_eq!(tape.scene().state_hash(), world.calamities().state_hash());
+        assert!(tape.scene().receipts().eq(world.calamities().receipts()));
+        assert_eq!(tape.scene().projectiles(), world.calamities().projectiles());
+        assert_eq!(
+            tape.scene().terrain_reactions(),
+            world.calamities().terrain_reactions()
+        );
+        let view = decode_sections(&bytes, binding).unwrap();
+        assert!(view.get(SectionTag::PopulationReport).is_none());
+
+        let mut mass = World::new(seed, Preset::BoxWorld, 32).unwrap();
+        assert!(mass.populate(100).unwrap() > 0);
+        mass.advance().unwrap();
+        let binding = Binding {
+            seed,
+            side: 32,
+            tick: mass.tick(),
+        };
+        let bytes = capture_staged_world(&mass).unwrap();
+        let staged = decode_core(&bytes, binding, None).unwrap();
+        assert!(staged
+            .unrestored_sections()
+            .any(|(tag, _)| tag == SectionTag::PopulationReport));
+        let owners = decode_life_owners(&staged).unwrap();
+        let report = decode_sections(&bytes, binding)
+            .unwrap()
+            .get(SectionTag::PopulationReport)
+            .unwrap();
+        assert_eq!(
+            report,
+            StagedPopulationReport::capture(&mass).unwrap().encode()
+        );
+        assert_eq!(
+            owners.population.unwrap().encode(),
+            mass.population().unwrap().encode()
+        );
     }
 
     #[test]

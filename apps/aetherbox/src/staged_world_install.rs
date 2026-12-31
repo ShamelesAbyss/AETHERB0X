@@ -1,4 +1,4 @@
-//! Experimental cold resume for validated non-calamity, non-mass realms.
+//! Experimental cold resume for validated local realms.
 //! Not an Android slot format. Presentation interpolation and ephemeral FX
 //! restart cold; authoritative game clocks, state and queues do not.
 use crate::{
@@ -7,6 +7,7 @@ use crate::{
     nexus_cursor::{CursorError, NexusCursor},
     staged_land_owners::{decode_land_owners, LandOwnerError},
     staged_life_owners::{decode_life_owners, LifeOwnerError},
+    staged_population_report::{ReportError, StagedPopulationReport},
     staged_presentation_cursors::{CursorError as PresentationError, PresentationCursors},
     staged_realm_identity::{IdentityError, RealmIdentity},
     staged_world_checkpoint::{decode_core, StagedWorldError},
@@ -25,7 +26,8 @@ pub enum InstallError {
     Presentation(PresentationError),
     Nexus(CursorError),
     Missing(SectionTag),
-    MassRealmUnqualified,
+    Population(ReportError),
+    UnexpectedPopulationReport,
 }
 
 impl fmt::Display for InstallError {
@@ -48,9 +50,6 @@ pub fn reopen_world(
 ) -> Result<World, InstallError> {
     let layout = decode_sections(bytes, binding).map_err(InstallError::Envelope)?;
     let need = |tag| layout.get(tag).ok_or(InstallError::Missing(tag));
-    if layout.get(SectionTag::Population).is_some() {
-        return Err(InstallError::MassRealmUnqualified);
-    }
     need(SectionTag::CivicFlight)?;
     let witness = RefCell::new(Vec::new());
     let verify = |receipt: &CraftReceipt| {
@@ -68,6 +67,17 @@ pub fn reopen_world(
     )
     .map_err(InstallError::Core)?;
     let life = decode_life_owners(&core).map_err(InstallError::Life)?;
+    let population_report = match (
+        life.population.as_ref(),
+        layout.get(SectionTag::PopulationReport),
+    ) {
+        (Some(owner), Some(report)) => StagedPopulationReport::decode(report, binding, owner)
+            .map_err(InstallError::Population)?
+            .report(),
+        (Some(_), None) => return Err(InstallError::Missing(SectionTag::PopulationReport)),
+        (None, Some(_)) => return Err(InstallError::UnexpectedPopulationReport),
+        (None, None) => Default::default(),
+    };
     let land = decode_land_owners(&core).map_err(InstallError::Land)?;
     let identity = RealmIdentity::decode(
         need(SectionTag::Identity)?,
@@ -105,10 +115,11 @@ pub fn reopen_world(
         .ok_or(InstallError::Missing(SectionTag::RealmHistory))?;
     let mut paid = witness.into_inner();
     paid.sort_unstable_by_key(|r| (r.tick, r.town_id, r.tier as u8));
-    let mut calm = crate::calamities::Calamities::new(binding.side);
-    // No encounters are admitted. Advance just this empty owner's logical
-    // clock via its native authority; no terrain reactions are produced.
-    calm.step(binding.tick, |_, _| None);
+    // A legacy staged core may be inspected, but live installation never
+    // guesses whether an absent tape means the source had no calamity.
+    let calm = core
+        .calamity_tape
+        .ok_or(InstallError::Missing(SectionTag::CalamityTranscript))?;
     Ok(World {
         seed: binding.seed,
         preset: identity.preset(),
@@ -137,8 +148,8 @@ pub fn reopen_world(
             .industry
             .ok_or(InstallError::Missing(SectionTag::Industry))?,
         craft_receipts: paid,
-        population: None,
-        population_report: Default::default(),
+        population: life.population,
+        population_report,
         biome_creep: core.biome,
         geology: Default::default(),
         exotics: life.exotics,
@@ -231,19 +242,93 @@ mod tests {
         }
     }
     #[test]
-    fn staged_mass_realm_is_not_silently_loaded_as_an_empty_bestiary() {
-        let mut world = World::new(4507, Preset::BoxWorld, 32).unwrap();
-        assert_eq!(world.populate(16).unwrap(), 16);
+    fn ten_thousand_actor_cold_resume_preserves_scheduler_and_late_lod_edit() {
+        use crate::population::Lod;
+        let mut world = World::new(4507, Preset::BoxWorld, 64).unwrap();
+        assert_eq!(world.populate(10_000).unwrap(), 10_000);
+        for _ in 0..4 {
+            world.advance().unwrap();
+        }
+        world.set_population_lod(1, 0, Lod::Dormant).unwrap();
         let bytes = capture_staged_world(&world).unwrap();
         let binding = Binding {
             seed: 4507,
-            side: 32,
-            tick: 0,
+            side: 64,
+            tick: 4,
         };
+        let mut cold = reopen_world(&bytes, binding, Preset::BoxWorld, None).unwrap();
+        assert_eq!(cold.population().unwrap().len(), 10_000);
+        assert_eq!(cold.population_report(), world.population_report());
+        assert_eq!(capture_staged_world(&cold).unwrap(), bytes);
+        for _ in 0..6 {
+            cold.advance().unwrap();
+            world.advance().unwrap();
+            assert_eq!(cold.population_report(), world.population_report());
+            assert_eq!(
+                cold.canonical_bytes().unwrap(),
+                world.canonical_bytes().unwrap()
+            );
+            assert_eq!(
+                capture_staged_world(&cold).unwrap(),
+                capture_staged_world(&world).unwrap()
+            );
+        }
+        let mut pieces: Vec<_> = decode_sections(&bytes, binding).unwrap().iter().collect();
+        pieces.retain(|(t, _)| *t != SectionTag::PopulationReport);
+        let missing = crate::checkpoint_sections::encode_sections(binding, &pieces).unwrap();
         assert!(matches!(
-            reopen_world(&bytes, binding, Preset::BoxWorld, None),
-            Err(InstallError::MassRealmUnqualified)
+            reopen_world(&missing, binding, Preset::BoxWorld, None),
+            Err(InstallError::Missing(SectionTag::PopulationReport))
         ));
-        assert_eq!(world.population().unwrap().len(), 16);
+    }
+
+    #[test]
+    fn active_calamity_loops_resume_without_reapplying_terrain_reactions() {
+        use crate::calamities::CalamityKind;
+        let mut world = World::new(9, Preset::BoxWorld, 64).unwrap();
+        for y in 19..32 {
+            for x in 18..39 {
+                world
+                    .apply(Input {
+                        tick: 0,
+                        x,
+                        y,
+                        tool: Tool::Paint(EntropyMaterial::Soil),
+                    })
+                    .unwrap();
+            }
+        }
+        let boss = world.summon(CalamityKind::Flintskitter, 24, 25).unwrap();
+        world.summon(CalamityKind::Cindercoil, 30, 24).unwrap();
+        world.drive_calamity(boss, 1, 0).unwrap();
+        for _ in 0..6 {
+            world.advance().unwrap();
+        }
+        world.release_calamity(boss).unwrap();
+        let binding = Binding {
+            seed: 9,
+            side: 64,
+            tick: 6,
+        };
+        let bytes = capture_staged_world(&world).unwrap();
+        let mut cold = reopen_world(&bytes, binding, Preset::BoxWorld, None).unwrap();
+        assert_eq!(cold.calamities().encounters().len(), 2);
+        assert_eq!(
+            cold.calamities().state_hash(),
+            world.calamities().state_hash()
+        );
+        assert_eq!(capture_staged_world(&cold).unwrap(), bytes);
+        for _ in 0..40 {
+            cold.advance().unwrap();
+            world.advance().unwrap();
+            assert_eq!(
+                cold.canonical_bytes().unwrap(),
+                world.canonical_bytes().unwrap()
+            );
+            assert_eq!(
+                cold.calamities().terrain_reactions().len(),
+                world.calamities().terrain_reactions().len()
+            );
+        }
     }
 }

@@ -215,3 +215,17 @@ fresh. No public ABJ format, Android save slot, or APK behavior is changed
 by this proof. The last complete frozen host qualification was `e980dce`
 with 229 app tests and 15 attempted gates passing; the newer cold path has
 18 focused staged tests, not a new hardware qualification.
+
+A later internal cold-resume pass lifts both test exclusions above. With
+10,000 real live actors, APR1 preserves the last measured scheduler report
+independently of later LOD edits and refuses a missing or mismatched report.
+The reconstructed world matched exact complete checkpoints, canonical state
+and scheduler reports for six further ticks. CAL1 records the real native
+calamity actions and terrain queries: two live encounters matched the
+original for 40 further native ticks after reopening. A separate active
+native attack fixture verifies a nonzero attack pattern, projectiles,
+receipts and terrain reactions rather than merely two retained actor IDs.
+Calamity capture is bounded, and oversized or incomplete combat history
+fails instead of silently omitting it; a legacy staged core without the
+explicit tape can be examined but cannot be installed. This is still a
+host test path, not Android save-slot migration or a released build.
