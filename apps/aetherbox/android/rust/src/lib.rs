@@ -40,6 +40,11 @@ static AMBIENCE: Mutex<Option<(u64, u64, AmbienceObservation)>> = Mutex::new(Non
 const AUDITION_BLOCKS: usize = 8;
 const AUDITION_SAMPLES: usize = AUDITION_BLOCKS * living_ambience::MAX_FRAMES * 2;
 
+/// # Safety
+/// A non-null `p` must be a live handle returned by this module, used on
+/// its creating thread. The call must have exclusive access to the
+/// handle and its contents for its duration; null is rejected.
+/// The returned ticket is a value, not a borrowed pointer to the World.
 #[no_mangle]
 pub unsafe extern "C" fn ab_android_ambience_ticket(p: *mut Host) -> u64 {
     boundary(0, || {
@@ -54,6 +59,11 @@ pub unsafe extern "C" fn ab_android_ambience_ticket(p: *mut Host) -> u64 {
     })
 }
 
+/// # Safety
+/// For an accepted non-null output, `out` must point to one aligned,
+/// writable allocation of `cap` initialized `f32` elements, exclusively
+/// accessible for the call. This function does not borrow a Host. Treat
+/// the buffer as a complete preview only on the exact sample count.
 #[no_mangle]
 pub unsafe extern "C" fn ab_android_ambience_pcm(ticket:u64, out:*mut f32, cap:usize) -> usize {
     boundary(0, || {
@@ -88,6 +98,12 @@ thread_local! {
 }
 
 /// Owner-thread publication; no world data is accessed by the mixer worker.
+///
+/// # Safety
+/// A non-null `p` must be a live handle returned by this module, used on
+/// its creating thread. The call must have exclusive access to the
+/// handle and its contents for its duration; null is rejected.
+/// A successful publication copies the observation and retains no Host borrow.
 #[no_mangle]
 pub unsafe extern "C" fn ab_android_score_observe(p:*mut Host, ticket:u64) -> bool {
     boundary(false, || {
@@ -101,6 +117,13 @@ pub unsafe extern "C" fn ab_android_score_observe(p:*mut Host, ticket:u64) -> bo
 }
 
 /// The audio worker copies one observation, releases the lock, then synthesizes.
+///
+/// # Safety
+/// For an accepted non-null output, `out` must point to one aligned,
+/// writable allocation of `cap` initialized `f32` elements, exclusively
+/// accessible for the call. This function does not borrow a Host.
+/// Success is required before consuming a complete block; consecutive
+/// blocks for one ticket should use the same mixer thread.
 #[no_mangle]
 pub unsafe extern "C" fn ab_android_score_pcm(ticket:u64, out:*mut f32, cap:usize) -> bool {
     boundary(false, || {
@@ -237,6 +260,11 @@ pub extern "C" fn ab_android_create_sized(
 
 // Load is side-effect-free for an existing host. The caller may stage the
 // candidate's atlas, then swap handles only after the complete replay succeeds.
+/// # Safety
+/// For a non-null input of accepted length, `data` must point to `len`
+/// initialized, readable bytes in one allocation, with no mutation during
+/// the call. The returned non-null handle is owned by the caller and must
+/// be used and destroyed only on the thread that called this function.
 #[no_mangle]
 pub unsafe extern "C" fn ab_android_reopen(data: *const u8, len: usize) -> *mut Host {
     boundary(ptr::null_mut(), || {
@@ -268,6 +296,13 @@ pub unsafe extern "C" fn ab_android_reopen(data: *const u8, len: usize) -> *mut 
 
 // This JNI lane is reachable only after app-private storage authenticated
 // the precise ABJ/cache pair. SAF/import continues using ab_android_reopen.
+/// # Safety
+/// For accepted non-null inputs, both `journal` and `payload` must point
+/// to initialized readable allocations spanning their respective lengths,
+/// without mutation for the call. Supply only the app-private cache
+/// payload already authenticated and bound to that journal, not arbitrary
+/// imported bytes. A returned non-null handle is owned by the caller and
+/// must be used and destroyed on the thread that called this function.
 #[no_mangle]
 pub unsafe extern "C" fn ab_android_reopen_local(
     journal: *const u8, journal_len: usize, payload: *const u8, payload_len: usize,
@@ -291,6 +326,11 @@ pub unsafe extern "C" fn ab_android_reopen_local(
     })
 }
 
+/// # Safety
+/// A non-null `p` must be a live handle returned by this module, used on
+/// its creating thread. The call must have exclusive access to the
+/// handle and its contents for its duration; null is rejected.
+/// The returned length is a value; it does not borrow the prepared bytes.
 #[no_mangle]
 pub unsafe extern "C" fn ab_android_prepare_checkpoint(p: *mut Host) -> usize {
     boundary(0, || {
@@ -302,6 +342,13 @@ pub unsafe extern "C" fn ab_android_prepare_checkpoint(p: *mut Host) -> usize {
     })
 }
 
+/// # Safety
+/// A non-null `p` must be a live handle returned by this module, used on
+/// its creating thread. The call must have exclusive access to the
+/// handle and its contents for its duration; null is rejected.
+/// A non-null `out` must be aligned and writable for `cap` bytes in one
+/// allocation, with exclusive access for the call. It may not alias Host storage.
+/// A successful copy consumes the prepared snapshot.
 #[no_mangle]
 pub unsafe extern "C" fn ab_android_take_checkpoint(p: *mut Host, out: *mut u8, cap: usize) -> usize {
     boundary(0, || {
@@ -313,6 +360,13 @@ pub unsafe extern "C" fn ab_android_take_checkpoint(p: *mut Host, out: *mut u8, 
     })
 }
 
+/// # Safety
+/// A non-null `p` must be a live handle returned by this module, used on
+/// its creating thread. The call must have exclusive access to the
+/// handle and its contents for its duration; null is rejected.
+/// A non-null `out` must be aligned and writable for `cap` bytes in one
+/// allocation, with exclusive access for the call. It may not alias Host storage.
+/// A null output queries the size without writing to any buffer.
 #[no_mangle]
 pub unsafe extern "C" fn ab_android_save(p: *mut Host, out: *mut u8, cap: usize) -> usize {
     boundary(0, || {
@@ -338,6 +392,13 @@ pub unsafe extern "C" fn ab_android_save(p: *mut Host, out: *mut u8, cap: usize)
 // A null output explicitly discards pending cues (mute, pause or world switch).
 // Restore never carries old audio state. A single real event becomes one bounded
 // nonmusical 360ms stereo clip; no choir, background music or render-triggered cues.
+/// # Safety
+/// A non-null `p` must be a live handle returned by this module, used on
+/// its creating thread. The call must have exclusive access to the
+/// handle and its contents for its duration; null is rejected.
+/// A non-null `out` must be aligned and writable for `cap` `f32` elements in one
+/// allocation, with exclusive access for the call. It may not alias Host storage.
+/// A null output intentionally discards queued sound events.
 #[no_mangle]
 pub unsafe extern "C" fn ab_android_cue(p: *mut Host, out: *mut f32, cap: usize) -> usize {
     boundary(0, || {
@@ -355,12 +416,20 @@ pub unsafe extern "C" fn ab_android_cue(p: *mut Host, out: *mut f32, cap: usize)
     })
 }
 
+/// # Safety
+/// A non-null `p` must be a live handle returned by this module, used on
+/// its creating thread. The call must have exclusive access to the
+/// handle and its contents for its duration; null is rejected.
 #[no_mangle]
 pub unsafe extern "C" fn ab_android_population_count(p: *mut Host) -> u32 {
     boundary(0, || unsafe { own(p) }.and_then(|host|host.world.population())
         .map_or(0, |population| population.assigned_rows() as u32))
 }
 
+/// # Safety
+/// A non-null `p` must be a live handle returned by this module, used on
+/// its creating thread. The call must have exclusive access to the
+/// handle and its contents for its duration; null is rejected.
 #[no_mangle]
 pub unsafe extern "C" fn ab_android_tick(p: *mut Host) -> u64 {
     boundary(0, || unsafe { own(p) }.map_or(0, |host| host.world.tick()))
@@ -389,6 +458,10 @@ fn rehearsal() -> Option<[u32; 4]> {
 }
 
 // Runs with no active world handle, surface, playback or storage path.
+/// # Safety
+/// For non-null output and `cap >= 4`, `out` must be aligned and
+/// writable for at least four `u32` elements in one allocation, with
+/// exclusive access for the call. Exactly four values are written on success.
 #[no_mangle]
 pub unsafe extern "C" fn ab_android_rehearse(out: *mut u32, cap: usize) -> bool {
     boundary(false, || {
@@ -400,6 +473,11 @@ pub unsafe extern "C" fn ab_android_rehearse(out: *mut u32, cap: usize) -> bool 
 }
 
 // Export bytes are prepared once on the game worker, then consumed by JNI.
+/// # Safety
+/// A non-null `p` must be a live handle returned by this module, used on
+/// its creating thread. The call must have exclusive access to the
+/// handle and its contents for its duration; null is rejected.
+/// The return value is a byte count, not a borrowed view of the export.
 #[no_mangle]
 pub unsafe extern "C" fn ab_android_prepare_export(p: *mut Host, kind: u32) -> usize {
     boundary(0, || {
@@ -428,6 +506,13 @@ pub unsafe extern "C" fn ab_android_prepare_export(p: *mut Host, kind: u32) -> u
     })
 }
 
+/// # Safety
+/// A non-null `p` must be a live handle returned by this module, used on
+/// its creating thread. The call must have exclusive access to the
+/// handle and its contents for its duration; null is rejected.
+/// A non-null `out` must be aligned and writable for `cap` bytes in one
+/// allocation, with exclusive access for the call. It may not alias Host storage.
+/// The prepared export is consumed even if the copy is rejected.
 #[no_mangle]
 pub unsafe extern "C" fn ab_android_take_export(p: *mut Host, out: *mut u8, cap: usize) -> usize {
     boundary(0, || {
@@ -510,6 +595,11 @@ fn append_worker(
 }
 
 /// Host-side proof gate; does not modify the world or its journal.
+///
+/// # Safety
+/// A non-null `p` must be a live handle returned by this module, used on
+/// its creating thread. The call must have exclusive access to the
+/// handle and its contents for its duration; null is rejected.
 #[no_mangle]
 pub unsafe extern "C" fn ab_android_scene_ready(p:*mut Host, ready:bool) {
     boundary((), || {
@@ -678,6 +768,14 @@ fn inspection_subject(world:&World, anchor_x:u16, anchor_y:u16, watched:Option<I
 }
 
 /// Copies a read-only UTF-8 snapshot, bound to the most recent hit token.
+///
+/// # Safety
+/// A non-null `p` must be a live handle returned by this module, used on
+/// its creating thread. The call must have exclusive access to the
+/// handle and its contents for its duration; null is rejected.
+/// A non-null `out` must be aligned and writable for `cap` bytes in one
+/// allocation, with exclusive access for the call. It may not alias Host storage.
+/// Only the returned bytes form the UTF-8 result; there is no NUL terminator.
 #[no_mangle]
 pub unsafe extern "C" fn ab_android_inspector(p:*mut Host, token:u32, out:*mut u8, cap:usize) -> usize {
     boundary(0, || {
@@ -693,11 +791,22 @@ pub unsafe extern "C" fn ab_android_inspector(p:*mut Host, token:u32, out:*mut u
     })
 }
 
+/// # Safety
+/// A non-null `p` must be a live handle returned by this module, used on
+/// its creating thread. The call must have exclusive access to the
+/// handle and its contents for its duration; null is rejected.
 #[no_mangle]
 pub unsafe extern "C" fn ab_android_inspection(p: *mut Host) -> u32 {
     boundary(0, || unsafe { own(p) }.and_then(|h| h.inspected).map_or(0,inspected_token))
 }
 
+/// # Safety
+/// A non-null `p` must be a live handle returned by this module, used on
+/// its creating thread. The call must have exclusive access to the
+/// handle and its contents for its duration; null is rejected.
+/// For an accepted non-null `bytes`, supply `len` initialized readable
+/// bytes in one allocation, disjoint from Host storage and not mutated
+/// during the call. No caller pointer is retained.
 #[no_mangle]
 pub unsafe extern "C" fn ab_android_import_eth1(p:*mut Host, token:u32, bytes:*const u8, len:usize) -> bool {
     boundary(false, || {
@@ -719,6 +828,9 @@ pub unsafe extern "C" fn ab_android_import_eth1(p:*mut Host, token:u32, bytes:*c
 const GALLERY_PAGE_BYTES: usize = PAGE_SIDE * PAGE_SIDE * 4;
 const GALLERY_QUADS: usize = 128;
 
+/// # Safety
+/// A non-null `out` must be aligned and writable for `cap` bytes in one
+/// allocation, with exclusive access for the call. It may not overlap the immutable gallery image.
 #[no_mangle]
 pub unsafe extern "C" fn ab_android_gallery_atlas(out: *mut u8, cap: usize) -> usize {
     boundary(0, || {
@@ -733,6 +845,13 @@ pub unsafe extern "C" fn ab_android_gallery_atlas(out: *mut u8, cap: usize) -> u
 
 // Deliberately not passed a World or Host: this preview cannot step simulation or
 // publish a species into the live game. Its page is immutable after the opt-in bake.
+/// # Safety
+/// When both pointers are non-null and the capacity is accepted, `floats`
+/// must provide `16 * cap` initialized `f32` elements and `flags`
+/// `cap` initialized `i32` elements. Each buffer must be aligned,
+/// writable and in one allocation, disjoint from the other and exclusively
+/// accessible for the call. Only the returned number of packet slots
+/// contains results from this invocation.
 #[no_mangle]
 pub unsafe extern "C" fn ab_android_gallery_frame(w:u32,h:u32,phase:u32,floats:*mut f32,flags:*mut i32,cap:usize)->usize {
     boundary(0, || {
@@ -759,6 +878,11 @@ unsafe fn own<'a>(p: *mut Host) -> Option<&'a mut Host> {
     (host.owner == thread::current().id()).then_some(host)
 }
 
+/// # Safety
+/// A non-null `p` must be an owned, live handle returned by this module
+/// and destroyed on its creating thread, without concurrent access or any
+/// outstanding borrows. This consumes that handle: never call again with
+/// the same pointer or use other copies of it. Null does nothing.
 #[no_mangle]
 pub unsafe extern "C" fn ab_android_destroy(p: *mut Host) {
     boundary((), || {
@@ -769,6 +893,15 @@ pub unsafe extern "C" fn ab_android_destroy(p: *mut Host) {
 }
 
 // Null out queries exact bytes. Non-null buffer points to cap writable bytes; metadata is separate.
+/// # Safety
+/// A non-null `p` must be a live handle returned by this module, used on
+/// its creating thread. The call must have exclusive access to the
+/// handle and its contents for its duration; null is rejected.
+/// `w` and `h` must be distinct aligned writable `u32` locations when
+/// both are non-null. A non-null `out` must be writable for `cap` bytes.
+/// All writable regions must be disjoint from each other and the Host,
+/// with exclusive access during the call. Null `out` queries size only;
+/// the two dimension outputs may be written even if a copy is rejected.
 #[no_mangle]
 pub unsafe extern "C" fn ab_android_atlas(
     p: *mut Host,
@@ -812,6 +945,17 @@ pub unsafe extern "C" fn ab_android_atlas(
     })
 }
 
+/// # Safety
+/// A non-null `p` must be a live handle returned by this module, used on
+/// its creating thread. The call must have exclusive access to the
+/// handle and its contents for its duration; null is rejected.
+/// When both pointers are non-null and the capacity is accepted, `floats`
+/// must provide `16 * cap` initialized `f32` elements and `flags`
+/// `cap` initialized `i32` elements. Each buffer must be aligned,
+/// writable and in one allocation, disjoint from the other and exclusively
+/// accessible for the call. Only the returned number of packet slots
+/// contains results from this invocation.
+/// The buffers must also be disjoint from Host storage.
 #[no_mangle]
 pub unsafe extern "C" fn ab_android_frame(
     p: *mut Host,
@@ -860,6 +1004,10 @@ fn step_status(remaining: u64, advance: impl FnOnce() -> bool) -> i32 {
     else { STEP_REFUSED }
 }
 
+/// # Safety
+/// A non-null `p` must be a live handle returned by this module, used on
+/// its creating thread. The call must have exclusive access to the
+/// handle and its contents for its duration; null is rejected.
 #[no_mangle]
 pub unsafe extern "C" fn ab_android_action(
     p: *mut Host,
