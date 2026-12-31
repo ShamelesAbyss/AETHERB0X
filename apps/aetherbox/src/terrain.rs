@@ -55,14 +55,16 @@ fn archipelago(fingerprint: u64) -> [Island; 9] {
     })
 }
 
-/// Seed-stable integer recipe, row-major. Sizes outside 16..=128 are rejected
-/// before allocation. `Custom` is a starter basin, not a separate editor/save.
+/// Seed-stable integer recipe, row-major. Accepts existing 16..=128 maps and
+/// the stock 256-square ground qualification size; this is not a playable-world
+/// size policy. `Custom` is a starter basin, not a separate editor/save.
 /// Determinism is for identical inputs and the pinned engine/recipe; changing
 /// the engine descriptor or any recipe constant may change a fresh world.
 pub fn build(seed: u64, preset: Preset, side: u16) -> Vec<EntropyCell> {
-    if !(16..=128).contains(&side) {
+    if !(16..=128).contains(&side) && side != 256 {
         return Vec::new();
     }
+    let capacity = usize::from(side).pow(2);
     let side = i32::from(side);
     // Retain the complete u64 bit pattern in the signed engine descriptor.
     let descriptor = WorldDescriptor::new(Size::Tiny, seed as i64, ModifierFlags::NONE);
@@ -72,7 +74,7 @@ pub fn build(seed: u64, preset: Preset, side: u16) -> Vec<EntropyCell> {
     let shape = hash_domain(fp, DOMAIN_PROVINCES, domain, 0, 0, 0);
     let major_dx = (shape & 127) as i32 - 63;
     let major_dy = ((shape >> 7) & 127) as i32 - 63;
-    let mut cells = Vec::with_capacity((side * side) as usize);
+    let mut cells = Vec::with_capacity(capacity);
     for row in 0..side {
         for col in 0..side {
             // Cell centers mapped onto the same fixed-point square for each size.
@@ -186,6 +188,8 @@ mod tests {
     fn validates_size_and_reproduces_full_seed_bits() {
         assert!(build(8, Preset::Ring, 15).is_empty());
         assert!(build(8, Preset::Ring, 129).is_empty());
+        assert!(build(8, Preset::Ring, 255).is_empty());
+        assert!(build(8, Preset::Ring, 257).is_empty());
         assert_eq!(build(8, Preset::Ring, 16).len(), 256);
         assert_eq!(build(8, Preset::Ring, 128).len(), 16384);
         let a = build(8, Preset::Continents, 47);

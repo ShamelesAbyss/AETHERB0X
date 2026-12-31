@@ -246,3 +246,11 @@ before close shore treatment and disables under higher AEGIS pressure. In
 an offscreen Vulkan full-map test, removing only 96 relief records changed
 1,100 pixels, all inside their footprints, and did not change the save.
 This is a shading refinement, not new geometry or device performance.
+
+The experimental 256×256 ground lane now builds all six actual terrain
+presets as distinct 65,536-cell stock ENTROPY grids, with real boundary
+ownership at tile (255,255). A repeat seeded wet edit and native four-tick
+ENTROPY/CHRONOS scenario matched AGC1 bytes before and after a cold reopen.
+Existing playable World, ABJ bounds and Android selectors are unchanged.
+256² is the pinned single ENTROPY domain ceiling, not a proof of large-world
+civilizations, ecology, Android frame timing, or portable save duration.
