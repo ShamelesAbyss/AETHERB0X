@@ -2293,6 +2293,63 @@ mod tests {
     }
 
     #[test]
+    fn real_siltweave_sounds_once_without_replay_or_failed_cast_noise() {
+        use aetherbox::{
+            powers::Intensity,
+            siltweave::{SiltweaveReceipt, SiltweaveSpec},
+            soundscape::EventKind,
+            Tool,
+        };
+        let mut journal = Journal::new(4507, Preset::BoxWorld, 32).unwrap();
+        let mut world = World::new(4507, Preset::BoxWorld, 32).unwrap();
+        for tool in [Tool::Raise, Tool::Rain] {
+            journal.commit(&mut world, Command::Terrain { x: 2, y: 21, tool }).unwrap();
+        }
+        journal.advance(&mut world).unwrap();
+        let before = journal.encode();
+        world.take_sound_events();
+        let command = Command::Siltweave(SiltweaveSpec {
+            x: 3, y: 21, radius: 0, intensity: Intensity::Grand,
+        });
+        let receipt = Receipt::SiltweaveSettled(SiltweaveReceipt {
+            settled_mu: 2, source_tiles: 1, bank_tiles: 1,
+        });
+        assert_eq!(journal.commit(&mut world, command).unwrap(), receipt);
+        let events = world.take_sound_events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, EventKind::SiltSettled);
+        let expected = soundscape::synthesize(4507, &events, &[], CUE_MS);
+        let mut rain = events[0];
+        rain.kind = EventKind::Water;
+        assert_ne!(expected, soundscape::synthesize(4507, &[rain], &[], CUE_MS));
+
+        let mut pcm = vec![0.; CUE_SAMPLES];
+        unsafe {
+            let owner = ab_android_reopen(before.as_ptr(), before.len());
+            assert!(!owner.is_null());
+            let cue = |host, out: &mut [f32]| ab_android_cue(host, out.as_mut_ptr(), out.len());
+            assert_eq!(cue(owner, &mut pcm), 0); // No old Rain or Raise after reopening.
+            let host = own(owner).unwrap();
+            assert_eq!(host.journal.commit(&mut host.world, command).unwrap(), receipt);
+            let encoded = host.journal.encode();
+            assert_eq!(encoded, journal.encode());
+            assert_eq!(cue(owner, &mut pcm), CUE_SAMPLES);
+            assert_eq!(pcm, expected);
+            assert!(pcm.iter().any(|s| s.abs() > 0.0001));
+            assert!(pcm.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+            assert_eq!(cue(owner, &mut pcm), 0);
+            let host = own(owner).unwrap();
+            assert!(host.journal.commit(&mut host.world, command).is_err());
+            assert_eq!(cue(owner, &mut pcm), 0);
+            let restored = ab_android_reopen(encoded.as_ptr(), encoded.len());
+            assert!(!restored.is_null());
+            assert_eq!(cue(restored, &mut pcm), 0);
+            ab_android_destroy(restored);
+            ab_android_destroy(owner);
+        }
+    }
+
+    #[test]
     fn ecology_candidate_reports_actual_admission_and_survives_cold_reopen() {
         let owner=ab_android_create(4507,0,true);
         assert!(!owner.is_null());

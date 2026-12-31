@@ -157,7 +157,9 @@ impl World {
         spec: SiltweaveSpec,
     ) -> Result<SiltweaveReceipt, SiltweaveError> {
         let plan = plan(spec, self.side(), |x, y| self.cell(x, y))?;
-        apply_native(&mut self.surface, plan)
+        let receipt = apply_native(&mut self.surface, plan)?;
+        self.note_sound(spec.x, crate::soundscape::EventKind::SiltSettled);
+        Ok(receipt)
     }
 }
 

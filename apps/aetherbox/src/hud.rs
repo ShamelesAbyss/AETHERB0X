@@ -45,10 +45,11 @@ pub enum FieldChoice {
     GladeMite,
     UmbralWalker,
     UmbralJelly,
+    CanopyShellback,
 }
 
 impl FieldChoice {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::VerdantHexapod,
         Self::RootedBotanical,
         Self::CrystallineOctopod,
@@ -62,6 +63,7 @@ impl FieldChoice {
         Self::GladeMite,
         Self::UmbralWalker,
         Self::UmbralJelly,
+        Self::CanopyShellback,
     ];
     pub const fn entry(self) -> CatalogEntry {
         let (kingdom, plan) = match self {
@@ -78,6 +80,7 @@ impl FieldChoice {
             Self::GladeMite => (KingdomId::MicrofaunaTinyLife, BodyPlan::HexapodArthropod),
             Self::UmbralWalker => (KingdomId::CorruptedAfflicted, BodyPlan::MyceloidBiped),
             Self::UmbralJelly => (KingdomId::XenomorphicUnknown, BodyPlan::GelatinousAmoeboid),
+            Self::CanopyShellback => (KingdomId::VerdantWoodlands, BodyPlan::ArmoredCarapace),
         };
         CatalogEntry { kingdom, plan }
     }
@@ -102,6 +105,7 @@ impl FieldChoice {
             Self::GladeMite => 11,
             Self::UmbralWalker => 12,
             Self::UmbralJelly => 13,
+            Self::CanopyShellback => 14,
         };
         let mut n = world_seed
             ^ tick.rotate_left(27)
@@ -127,13 +131,15 @@ impl FieldChoice {
             Self::GladeMite => "Glade mite",
             Self::UmbralWalker => "Umbral walker",
             Self::UmbralJelly => "Umbral jelly",
+            Self::CanopyShellback => "Canopy shellback",
         }
     }
     const fn hint(self) -> &'static str {
         match self {
-            Self::VerdantHexapod | Self::RootedBotanical | Self::VerdantCervid => {
-                "Tap temperate canopy"
-            }
+            Self::VerdantHexapod
+            | Self::RootedBotanical
+            | Self::VerdantCervid
+            | Self::CanopyShellback => "Tap temperate canopy",
             Self::CrystallineOctopod | Self::CrystalCarapace => "Tap mineral shelf",
             Self::OceanicPelagic => "Tap open water",
             Self::FungalMyceloid | Self::FungalHexapod => "Tap damp forest floor",
@@ -913,10 +919,15 @@ fn entries(category: Category, paused: bool, scene_page_ready: bool) -> Vec<Entr
         .chain(
             FieldChoice::ALL
                 .into_iter()
-                .filter(move |_| scene_page_ready)
+                .filter(move |choice| scene_page_ready && *choice != FieldChoice::CanopyShellback)
                 .map(|choice| (Select(Action::DeployField(choice)), choice.label())),
         )
         .chain([(Select(Action::Breed), "Pair wildlife")])
+        // Keep the existing Pair and field tools on their legacy pages.
+        .chain(scene_page_ready.then_some((
+            Select(Action::DeployField(FieldChoice::CanopyShellback)),
+            FieldChoice::CanopyShellback.label(),
+        )))
         .collect(),
         Category::Towns => Culture::ALL
             .into_iter()
@@ -3474,7 +3485,7 @@ mod tests {
         for pane in [[320, 440], [1080, 2320], [2152, 2076]] {
             let mut hud = Hud {
                 selected: Action::Siltweave,
-                ..Default::default()
+                ..Hud::default()
             };
             let full = hud.layout(pane).unwrap();
             hud.set_dock_expanded(false);
@@ -5067,7 +5078,7 @@ mod tests {
                 .iter()
                 .filter(filter)
                 .count(),
-            13
+            14
         );
         let pane = [420, 390];
         for _ in 0..8 {
@@ -5147,6 +5158,7 @@ mod tests {
                     ..grove
                 },
             ),
+            (FieldChoice::CanopyShellback, grove),
         ];
         for (choice, habitat) in cases {
             let mut hud = Hud {
@@ -5179,7 +5191,15 @@ mod tests {
             assert!(tapped);
             assert_eq!(hud.selected(), action);
             let mut world = World::new(313, Preset::BoxWorld, 32).unwrap();
-            world.surface.set_cell(15, 16, grove).unwrap();
+            let rejected = if choice == FieldChoice::CanopyShellback {
+                EntropyCell {
+                    vegetation_mu: 179,
+                    ..grove
+                }
+            } else {
+                grove
+            };
+            world.surface.set_cell(15, 16, rejected).unwrap();
             world.surface.set_cell(16, 16, habitat).unwrap();
             assert!(matches!(
                 hud.dispatch(&mut world, 15, 16),

@@ -26,6 +26,7 @@ pub enum EventKind {
     FoundSettlement,
     Trade,
     Conflict,
+    SiltSettled,
     Creature { species: u32, individual: u64 },
 }
 
@@ -108,6 +109,25 @@ fn play(seed: u64, e: SoundEvent, pan: f32) -> (AudioBusId, Vec<f32>) {
             AudioBusId::Voice,
             synthesize_creature_voice(&org, VoiceCallKind::CuriousChirp, pan),
         );
+    }
+    if e.kind == EventKind::SiltSettled {
+        // A short wet arrival followed by a soft earthy settle, not a rain
+        // splash. Both layers are original SONORA material resonances.
+        let base = seed ^ e.id;
+        let mut wet = path(pan);
+        wet.brightness = 0.37;
+        let mut soil = wet;
+        soil.brightness = 0.24;
+        let mut clip = synthesize_modal_impact(MaterialId::Water, 0.64, wet, 158, base);
+        let tail = synthesize_modal_impact(
+            MaterialId::Moss,
+            0.85,
+            soil,
+            100,
+            base ^ 0x5349_4c54_5346_5831,
+        );
+        stamp_stereo(&mut clip, &tail, 27, 0.64);
+        return (AudioBusId::WorldSfx, clip);
     }
     let material = match e.kind {
         EventKind::Terrain => Some((MaterialId::AncientStone, 0.9, 130)),
