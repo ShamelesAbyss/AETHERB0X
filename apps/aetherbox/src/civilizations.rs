@@ -449,6 +449,7 @@ pub struct Civilizations {
     slot_history: SlotHistory,
     memory: MemoryStore,
     flight: FlightRecorder,
+    flight_history: civic_history_checkpoint::FlightHistory,
     voyages: Vec<Voyage>,
     maritime_events: VecDeque<MaritimeEvent>,
 }
@@ -625,6 +626,7 @@ impl Civilizations {
             },
             memory: MemoryStore::new(MemoryBudgetConfig::compact()),
             flight: FlightRecorder::new(128),
+            flight_history: civic_history_checkpoint::FlightHistory::default(),
             voyages: Vec::new(),
             maritime_events: VecDeque::new(),
         }
@@ -1611,12 +1613,18 @@ impl Civilizations {
         for index in 0..self.towns.len() {
             self.update_leader(index);
         }
-        self.flight.record(FlightRecord {
+        if self.flight_history.rows().next_back().copied() != self.flight.latest() {
+            self.flight_history =
+                civic_history_checkpoint::FlightHistory::from_latest(self.flight.latest());
+        }
+        let observation = FlightRecord {
             tick,
             state_hash: self.state_hash(),
             entities: self.workers.len() as u32,
             sim_us: 0,
-        });
+        };
+        self.flight.record(observation);
+        self.flight_history.push(observation);
     }
 
     fn diplomacy(&mut self, terrain: &impl Fn(u16, u16) -> Option<EntropyCell>) {
@@ -2961,3 +2969,7 @@ mod tests {
 #[path = "civilizations_checkpoint.rs"]
 mod checkpoint;
 pub use checkpoint::CivicCheckpointError;
+
+#[path = "civic_history_checkpoint.rs"]
+mod civic_history_checkpoint;
+pub use civic_history_checkpoint::{CivicHistoryError, MAX_CIVIC_HISTORY_BYTES};
