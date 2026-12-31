@@ -1,4 +1,4 @@
-//! Internal checkpoint + suffix experiment. No disk format, ABJ extension,
+//! Internal checkpoint + suffix experiment. No production disk format, ABJ extension,
 //! renderer save, or public World constructor. One Native World owns all
 //! mutations while attached; anchors come only from that authority.
 use super::{apply, check_command, Command, Entry, JournalError, Receipt};
@@ -410,5 +410,305 @@ mod tests {
             LocalSegment::capture(&World::new(7, Preset::BoxWorld, 32).unwrap()),
             Err(SegmentError::Binding)
         ));
+    }
+}
+
+// This module, including its file frame, is compiled only as a child of the
+// journal's test-only LocalSegment. It makes no portable save-format claim.
+#[cfg(test)]
+mod closed_file_fixture {
+    use super::super::{decode_entry, encode_entry, PRESETS, RECORD};
+    use super::*;
+    use crate::checkpoint_sections::MAX_ENVELOPE_BYTES;
+    use eidolith::{entropy::EntropyMaterial, nexus::crc32_ieee};
+    use std::{
+        fs,
+        io::{Read, Write},
+        path::{Path, PathBuf},
+    };
+
+    const HEADER: usize = 43;
+    const ROW: usize = RECORD + 1;
+    const CRC: usize = 4;
+    const MAX_FILE: usize = HEADER + MAX_ENVELOPE_BYTES + MAX_SEGMENT_COMMANDS * ROW + CRC;
+
+    // Anchor-payment witness is deliberately NOT recovered from this frame.
+    // Current closed-file fixture is expressly limited to no paid workshops
+    // and terrain paint receipts. A broad receipt codec is not qualified.
+    #[derive(Clone, Copy)]
+    struct Expected {
+        seed: u64,
+        preset: Preset,
+        generation: u32,
+    }
+
+    fn fixture_frame(local: &LocalSegment) -> Result<Vec<u8>, SegmentError> {
+        local.ensure_live()?;
+        if !local.anchor.paid.is_empty()
+            || !local.current.craft_receipts().is_empty()
+            || local.anchor.bytes.len() > MAX_ENVELOPE_BYTES
+            || local.entries.len() > MAX_SEGMENT_COMMANDS
+        {
+            return Err(SegmentError::Limit);
+        }
+        let preset = PRESETS
+            .iter()
+            .position(|p| *p == local.anchor.preset)
+            .ok_or(SegmentError::Binding)? as u8;
+        let mut f =
+            Vec::with_capacity(HEADER + local.anchor.bytes.len() + ROW * local.entries.len() + CRC);
+        f.extend_from_slice(b"ALS0");
+        f.extend_from_slice(&local.anchor.binding.side.to_le_bytes());
+        f.extend_from_slice(&local.anchor.binding.seed.to_le_bytes());
+        f.push(preset);
+        f.extend_from_slice(&local.anchor.binding.tick.to_le_bytes());
+        f.extend_from_slice(&local.terminal_tick.to_le_bytes());
+        f.extend_from_slice(&local.rollovers.to_le_bytes());
+        f.extend_from_slice(&(local.anchor.bytes.len() as u32).to_le_bytes());
+        f.extend_from_slice(&(local.entries.len() as u32).to_le_bytes());
+        f.extend_from_slice(&local.anchor.bytes);
+        for row in &local.entries {
+            if !matches!(
+                row.entry.command,
+                Command::Terrain {
+                    tool: crate::Tool::Paint(_),
+                    ..
+                }
+            ) || row.receipt != Receipt::Terrain
+            {
+                return Err(SegmentError::Binding);
+            }
+            f.extend_from_slice(&encode_entry(row.entry));
+            f.push(1); // Exact typed Terrain receipt, not derived from command.
+        }
+        f.extend_from_slice(&crc32_ieee(&f).to_le_bytes());
+        Ok(f)
+    }
+
+    fn recover_frame(bytes: &[u8], expected: Expected) -> Result<LocalSegment, SegmentError> {
+        let bad = || SegmentError::Binding;
+        if !(HEADER + CRC..=MAX_FILE).contains(&bytes.len()) || &bytes[..4] != b"ALS0" {
+            return Err(bad());
+        }
+        let end = bytes.len() - CRC;
+        let u32_at = |i| {
+            let v: [u8; 4] = bytes[i..i + 4].try_into().expect("bounded header");
+            u32::from_le_bytes(v)
+        };
+        let u64_at = |i| {
+            let v: [u8; 8] = bytes[i..i + 8].try_into().expect("bounded header");
+            u64::from_le_bytes(v)
+        };
+        if crc32_ieee(&bytes[..end]) != u32_at(end) {
+            return Err(bad());
+        }
+        let side = u16::from_le_bytes([bytes[4], bytes[5]]);
+        let seed = u64_at(6);
+        let preset = *PRESETS.get(usize::from(bytes[14])).ok_or_else(bad)?;
+        let tick = u64_at(15);
+        let terminal_tick = u64_at(23);
+        let rollovers = u32_at(31);
+        let anchor_len = u32_at(35) as usize;
+        let count = u32_at(39) as usize;
+        if side != 256
+            || seed != expected.seed
+            || preset != expected.preset
+            || rollovers != expected.generation
+        {
+            return Err(bad());
+        }
+        if tick > terminal_tick
+            || terminal_tick > MAX_CURSOR_TICK
+            || terminal_tick - tick > MAX_SEGMENT_TICKS
+            || anchor_len > MAX_ENVELOPE_BYTES
+            || count > MAX_SEGMENT_COMMANDS
+            || HEADER + anchor_len + count * ROW != end
+        {
+            return Err(SegmentError::Limit);
+        }
+        let mut entries = Vec::with_capacity(count);
+        let mut prior = tick;
+        for row in bytes[HEADER + anchor_len..end].chunks_exact(ROW) {
+            let entry = decode_entry(&row[..RECORD]).map_err(SegmentError::Command)?;
+            if !matches!(
+                entry.command,
+                Command::Terrain {
+                    tool: crate::Tool::Paint(_),
+                    ..
+                }
+            ) || row[RECORD] != 1
+                || entry.tick < prior
+                || entry.tick > terminal_tick
+                || row[..RECORD] != encode_entry(entry)
+            {
+                return Err(bad());
+            }
+            check_command(entry.command, side).map_err(SegmentError::Command)?;
+            prior = entry.tick;
+            entries.push(Logged {
+                entry,
+                receipt: Receipt::Terrain,
+            });
+        }
+        let anchor = Anchor {
+            binding: Binding { seed, side, tick },
+            preset,
+            bytes: bytes[HEADER..HEADER + anchor_len].to_vec(),
+            paid: Vec::new(),
+        };
+        let mut current = anchor.reopen()?;
+        for row in &entries {
+            replay_to(&mut current, row.entry.tick)?;
+            if apply(&mut current, row.entry).map_err(SegmentError::Command)? != row.receipt {
+                return Err(SegmentError::ReplayDiverged);
+            }
+        }
+        replay_to(&mut current, terminal_tick)?;
+        let value = LocalSegment {
+            anchor,
+            current,
+            terminal_tick,
+            entries,
+            rollovers,
+            failed: false,
+            max_ticks: MAX_SEGMENT_TICKS,
+            max_commands: MAX_SEGMENT_COMMANDS,
+        };
+        if fixture_frame(&value)? != bytes {
+            return Err(bad());
+        }
+        Ok(value)
+    }
+
+    struct Scratch(PathBuf);
+    impl Scratch {
+        fn new() -> Self {
+            static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let root = std::env::temp_dir();
+            loop {
+                let tag = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let path = root.join(format!(
+                    "aether-private-segment-{}-{tag}",
+                    std::process::id()
+                ));
+                match fs::create_dir(&path) {
+                    Ok(()) => return Self(path),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(e) => panic!("isolated temporary fixture: {e}"),
+                }
+            }
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            // The helper only wrote these three fixed private fixture files.
+            for name in ["zero", "one", "two"] {
+                let _ = fs::remove_file(self.0.join(name));
+            }
+            let _ = fs::remove_dir(&self.0);
+        }
+    }
+
+    fn closed_file(path: &Path, bytes: &[u8]) {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .unwrap();
+        f.write_all(bytes).unwrap();
+    }
+
+    fn read_closed(path: &Path, expected: Expected) -> Result<LocalSegment, SegmentError> {
+        let file = fs::File::open(path).map_err(|_| SegmentError::Binding)?;
+        let mut bytes = Vec::new();
+        file.take(MAX_FILE as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| SegmentError::Binding)?;
+        recover_frame(&bytes, expected)
+    }
+
+    #[test]
+    fn actual_closed_files_reopen_twice_and_truncated_newest_falls_back() {
+        let scratch = Scratch::new();
+        let expected = Expected {
+            seed: 31,
+            preset: Preset::BoxWorld,
+            generation: 0,
+        };
+        let zero = scratch.0.join("zero");
+        let one = scratch.0.join("one");
+        let two = scratch.0.join("two");
+        let world = World::new_native_realm(31, Preset::BoxWorld, 256).unwrap();
+        let mut source = LocalSegment::capture(&world).unwrap();
+        let mut previous = None;
+        for (generation, path, last) in [
+            (0, &zero, EntropyMaterial::Stone),
+            (1, &one, EntropyMaterial::Sand),
+            (2, &two, EntropyMaterial::Timber),
+        ] {
+            source.advance().unwrap();
+            let earlier = EntropyMaterial::Soil;
+            for material in [earlier, last] {
+                assert_eq!(
+                    source
+                        .commit(Command::Terrain {
+                            x: 255,
+                            y: 255,
+                            tool: crate::Tool::Paint(material)
+                        })
+                        .unwrap(),
+                    Receipt::Terrain
+                );
+            }
+            let bytes = fixture_frame(&source).unwrap();
+            let before = source.world().canonical_bytes().unwrap();
+            let spec = Expected {
+                generation,
+                ..expected
+            };
+            if generation < 2 {
+                closed_file(path, &bytes);
+                source = read_closed(path, spec).unwrap();
+                assert_eq!(source.world().canonical_bytes().unwrap(), before);
+                assert_eq!(source.world().cell(255, 255).unwrap().material, last);
+                assert_eq!(fixture_frame(&source).unwrap(), bytes);
+                if generation == 1 {
+                    let mut forged = bytes.clone();
+                    let receipt = forged.len() - CRC - 1;
+                    forged[receipt] = 2;
+                    let crc_pos = forged.len() - CRC;
+                    let crc = crc32_ieee(&forged[..crc_pos]);
+                    forged[crc_pos..].copy_from_slice(&crc.to_le_bytes());
+                    assert!(recover_frame(&forged, spec).is_err());
+                    assert!(read_closed(path, Expected { seed: 32, ..spec }).is_err());
+                    previous = Some(before);
+                }
+                source.rollover().unwrap();
+            } else {
+                closed_file(path, &bytes[..bytes.len() - 2]);
+                let fallen = read_closed(path, spec)
+                    .or_else(|_| {
+                        read_closed(
+                            &one,
+                            Expected {
+                                generation: 1,
+                                ..expected
+                            },
+                        )
+                    })
+                    .unwrap();
+                assert_eq!(fallen.stats().rollovers, 1);
+                assert_eq!(
+                    fallen.world().canonical_bytes().unwrap(),
+                    previous.take().unwrap()
+                );
+                assert_eq!(
+                    fallen.world().cell(255, 255).unwrap().material,
+                    EntropyMaterial::Sand
+                );
+                assert_eq!(source.world().canonical_bytes().unwrap(), before);
+                assert_eq!(source.stats().rollovers, 2);
+            }
+        }
     }
 }
