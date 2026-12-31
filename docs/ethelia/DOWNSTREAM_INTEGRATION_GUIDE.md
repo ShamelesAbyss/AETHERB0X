@@ -16,8 +16,8 @@
   ethelia-tools = ["dep:eidolith-ethelia"]
 
   [dependencies]
-  eidolith = { git = "https://github.com/ShamelesAbyss/EIDOLITH.git", branch = "feat/operation-ethelia" }
-  eidolith-ethelia = { git = "https://github.com/ShamelesAbyss/EIDOLITH.git", branch = "feat/operation-ethelia", optional = true }
+  eidolith = { git = "https://github.com/ShamelesAbyss/EIDOLITH.git", tag = "v0.8.0" }
+  eidolith-ethelia = { git = "https://github.com/ShamelesAbyss/EIDOLITH.git", tag = "v0.8.0", optional = true }
   ```
 
 ---
@@ -31,9 +31,10 @@ Offline baking (`foundry::bake_portable_creature_package`) exports self-containe
 | `atlas.png` | Straight-alpha RGBA8 PNG, top-left origin, `2 px` extruded gutters | Drop-in sprite sheet for LUMEN / Vulkan 2D binding `1` |
 | `glow_off_preview.png` | Straight-alpha RGBA8 PNG | Atelier readability gate without bioluminescence |
 | `package_manifest.json` | Pure JSON (`ethelia.creature_package.v1`) | Frame rects, pivots, sockets, `collision_radius_m`, `mass_kg`, `stride_freq_hz`, SHA-256 |
-| `contacts.json` | Atelier `check_locomotion.py` schema | Contact-pin verification (`0.000000 px` measured drift) |
+| `contacts.json` | Atelier `check_locomotion.py` schema | Contact-pin verification on actual IK-solved `solved_end` (`0.000000–0.000001 px`) |
 | `geometry.obj` | Surface-nets triangle mesh | Reference 3D mesh for inspection or external pipelines |
-| `blueprint.json` | `ethelia.blueprint.v1` | Deterministic cross-session identity & 32 `u16` genes |
+| `blueprint.json` | `ethelia.blueprint.v1` | Human-readable deterministic identity & quantized 32 `u16` genes |
+| `blueprint.eth1` | `ETH1` v2 (`228 B`, CRC-32) | Lossless bit-exact IEEE-754 `f32` genes, lineage, env & affliction record |
 
 **Critical Locomotion Rule:** Drive animation playback phase from gameplay horizontal velocity — do **not** double-apply authored root displacement on top of physics.
 
@@ -69,9 +70,9 @@ let rare_tuning = DiscoveryTuning {
 
 ## 4. Runtime Scaling Recommendations
 
-1. **Mobile (`Pixel 10 Pro Fold`, GrapheneOS):** Pre-bake species templates offline (`BakeTier::MobileCompact` `40×40` or `Standard` `48×48`), then instantiate individual color/glow variations at runtime using `SharedSpeciesTemplate::instantiate_variant` (`0.363 ms` host-measured, `590×` faster than raymarching). Profile FPS, RAM, and thermals on physical hardware before enabling any runtime SDF generation.
-2. **Population Scale:** Keep distant regions at `SimLodLevel::Level0Dormant` / `Level1RegionalEcology` using `fold_to_lod` and `unfold_to_lod` — named companions and rare discoveries stay preserved verbatim in `identity_vault`.
-3. **Persistence:** Store compact **`102`-byte `ETH1`** records (`to_compact_bytes`) plus `MNEMOSYNE` `MNM1` checkpoints for persistent companions.
+1. **Mobile (`Pixel 10 Pro Fold`, GrapheneOS):** Pre-bake species templates offline (`BakeTier::MobileCompact` `40×40` or `Standard` `48×48`), validate via `validate_portable_package` (`14.91 ms` host), then instantiate individual color/glow variations at runtime using `SharedSpeciesTemplate::instantiate_variant` (`0.1538 ms` host-measured at `48×48`, `305.8×` faster than raymarching). Profile FPS, RAM, and thermals on physical hardware before enabling any runtime SDF generation.
+2. **Population Scale:** Keep distant regions at `SimLodLevel::Level0Dormant` / `Level1RegionalEcology` using `transition_lod` / `fold_to_lod` / `unfold_to_lod` — named companions and rare discoveries stay preserved verbatim in `identity_vault`.
+3. **Persistence:** Store lossless **`228`-byte `ETH1` v2** records (`to_compact_bytes` / `from_compact_bytes`) plus `MNEMOSYNE` `MNM1` checkpoints for persistent companions.
 
 ---
 

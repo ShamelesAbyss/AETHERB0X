@@ -4,11 +4,11 @@ version = 3
 
 [[package]]
 name = "eidolith"
-version = "0.7.0"
+version = "0.8.0"
 
 [[package]]
 name = "eidolith-ethelia"
-version = "0.8.0-ethelia"
+version = "0.8.0"
 dependencies = [
  "eidolith",
  "eidolith-prometheus",
@@ -16,7 +16,7 @@ dependencies = [
 
 [[package]]
 name = "eidolith-prometheus"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "eidolith",
 ]

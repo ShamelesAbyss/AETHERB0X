@@ -141,6 +141,14 @@ impl KingdomId {
         Self::ALL[(v as usize) % Self::ALL.len()]
     }
 
+    pub const fn try_from_u8(v: u8) -> Option<Self> {
+        if (v as usize) < Self::ALL.len() {
+            Some(Self::ALL[v as usize])
+        } else {
+            None
+        }
+    }
+
     pub const fn name(self) -> &'static str {
         match self {
             Self::VerdantWoodlands => "Verdant Woodlands",
@@ -314,6 +322,14 @@ impl BodyPlan {
 
     pub const fn from_u8(v: u8) -> Self {
         Self::ALL[(v as usize) % Self::ALL.len()]
+    }
+
+    pub const fn try_from_u8(v: u8) -> Option<Self> {
+        if (v as usize) < Self::ALL.len() {
+            Some(Self::ALL[v as usize])
+        } else {
+            None
+        }
     }
 
     pub const fn name(self) -> &'static str {

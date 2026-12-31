@@ -1,23 +1,31 @@
 //! The 10-layer Digital Blueprint of Life.
 //!
-//! Couples `eidolith::hereditas` (`HEREDITAS_V2_VERSION` 32-gene schema + lossless
-//! `u16` v1 recombination conversion) and `eidolith_prometheus::morphos::MorphosGenome`
+//! Couples `eidolith::hereditas` (`HEREDITAS_V2_VERSION` 32-gene schema, sexual
+//! recombination via `reproduce_sexual`, and a quantized `[0..=1000]` `u16` v1
+//! compatibility projection) and `eidolith_prometheus::morphos::MorphosGenome`
 //! with 7 fictional developmental life stages, interchangeable affliction profiles,
 //! configurable rarity discovery tables, and biomechanical coherence constraints.
 
+use crate::error::EtheliaError;
 use crate::taxonomy::{
     generate_taxonomy_names, BodyPlan, EtheliaSeedKey, EtheliaStreams, KingdomId, LocomotionMode,
     StreamDomain, TaxonomyNames,
 };
 use eidolith::hereditas::{
-    DominanceRule, GeneSpec, GeneValue, Genome, GenomeSchema, LineageId, HEREDITAS_V2_VERSION,
+    reproduce_sexual, CrossoverMode, DominanceRule, GeneSpec, GeneValue, Genome, GenomeSchema,
+    LineageId, MutationPolicy, ReproductionKey, HEREDITAS_V2_VERSION,
 };
+use eidolith::nexus::crc32_ieee;
 use eidolith_prometheus::math::{clamp, lerp, SeedRng};
 use eidolith_prometheus::morphos::MorphosGenome;
 
 /// Schema identifier binding Ethelia 32-gene genomes inside `eidolith::hereditas`.
 pub const ETHELIA_GENOME_SCHEMA_ID: u64 = 0x4554_4845_4C49_4101;
 pub const ETHELIA_GENE_COUNT: usize = 32;
+/// Binary codec version for lossless `ETH1` records (IEEE-754 `f32` genes + CRC-32).
+pub const ETH1_BINARY_VERSION: u16 = 2;
+/// Exact fixed byte length of a lossless `ETH1` v2 binary blueprint record.
+pub const ETH1_RECORD_BYTES: usize = 228;
 
 /// Seven fictional developmental life stages (Section XII).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
@@ -42,6 +50,14 @@ impl DevelopmentalStage {
         Self::Elder,
         Self::AncientExtraordinary,
     ];
+
+    pub const fn try_from_u8(v: u8) -> Option<Self> {
+        if (v as usize) < Self::ALL.len() {
+            Some(Self::ALL[v as usize])
+        } else {
+            None
+        }
+    }
 
     pub const fn name(self) -> &'static str {
         match self {
@@ -219,6 +235,27 @@ impl AfflictionProfile {
         aggression_shift: -0.05,
         erratic_shift: 0.30,
     };
+
+    /// Compact stable wire code for `ETH1` binary serialization (`0` = none).
+    pub fn code(&self) -> u8 {
+        match self.id {
+            "prism_blight" => 1,
+            "hollow_mire" => 2,
+            "spore_overbloom" => 3,
+            _ => 0,
+        }
+    }
+
+    /// Decode a wire affliction code back to `Option<AfflictionProfile>`.
+    pub fn from_code(code: u8) -> Option<Option<Self>> {
+        match code {
+            0 => Some(None),
+            1 => Some(Some(Self::PRISM_BLIGHT)),
+            2 => Some(Some(Self::HOLLOW_MIRE)),
+            3 => Some(Some(Self::SPORE_OVERBLOOM)),
+            _ => None,
+        }
+    }
 }
 
 /// Configurable discovery rarity tier (Section XVII).
@@ -233,6 +270,22 @@ pub enum RarityClass {
 }
 
 impl RarityClass {
+    pub const ALL: [Self; 5] = [
+        Self::Common,
+        Self::Uncommon,
+        Self::Rare,
+        Self::Mythic,
+        Self::Anomaly,
+    ];
+
+    pub const fn try_from_u8(v: u8) -> Option<Self> {
+        if (v as usize) < Self::ALL.len() {
+            Some(Self::ALL[v as usize])
+        } else {
+            None
+        }
+    }
+
     pub const fn name(self) -> &'static str {
         match self {
             Self::Common => "Common",
@@ -598,7 +651,10 @@ impl CreatureBlueprint {
         )
     }
 
-    /// Lossless `[u16; 32]` projection for `eidolith::hereditas::recombine_v1` and `MorphosGenome`.
+    /// Quantized `[u16; 32]` compatibility projection (`0..=1000`, `0.1%` step per numeric
+    /// gene range) for `eidolith::hereditas::recombine_v1` and `MorphosGenome`.
+    /// For bit-exact lossless persistence of IEEE-754 `f32` genes and lineage metadata,
+    /// use [`Self::to_compact_bytes`] / [`Self::from_compact_bytes`] (`ETH1` v2).
     pub fn to_hereditas_u16(&self) -> [u16; ETHELIA_GENE_COUNT] {
         let schema = ethelia_genome_schema();
         let mut out = [0u16; ETHELIA_GENE_COUNT];
@@ -654,25 +710,267 @@ impl CreatureBlueprint {
         )
     }
 
-    /// Compact binary serialization (`ETH1`, 38-byte fixed header + 32 u16 genes = 102 bytes)
-    /// for measuring large-scale population storage footprint honestly.
+    /// Lossless binary serialization (`ETH1` v2, 228 bytes exact, IEEE CRC-32 trailer).
+    /// Preserves all 32 genes bit-for-bit (exact IEEE-754 `f32` bits for numeric genes,
+    /// exact `u16` variants for categorical genes), lineage IDs, generation, environment,
+    /// moisture optimum, and affliction profile.
     pub fn to_compact_bytes(&self) -> Vec<u8> {
-        let mut b = Vec::with_capacity(102);
+        let mut b = Vec::with_capacity(ETH1_RECORD_BYTES);
         b.extend_from_slice(b"ETH1");
+        b.extend_from_slice(&ETH1_BINARY_VERSION.to_le_bytes());
         b.extend_from_slice(&self.schema_version.to_le_bytes());
         b.push(self.kingdom as u8);
         b.push(self.plan as u8);
         b.push(self.stage as u8);
         b.push(self.rarity as u8);
+        b.push(self.affliction.as_ref().map(AfflictionProfile::code).unwrap_or(0));
+        b.extend_from_slice(&[0u8; 3]); // reserved
         b.extend_from_slice(&self.key.world_seed.to_le_bytes());
         b.extend_from_slice(&self.key.region_x.to_le_bytes());
         b.extend_from_slice(&self.key.region_y.to_le_bytes());
         b.extend_from_slice(&self.key.species_ordinal.to_le_bytes());
         b.extend_from_slice(&self.key.individual_ordinal.to_le_bytes());
-        for g in self.to_hereditas_u16() {
-            b.extend_from_slice(&g.to_le_bytes());
+        b.extend_from_slice(&self.genome.lineage_id.0.to_le_bytes());
+        b.extend_from_slice(&self.genome.generation.to_le_bytes());
+        b.extend_from_slice(&self.genome.parent_a.map(|p| p.0).unwrap_or(0).to_le_bytes());
+        b.extend_from_slice(&self.genome.parent_b.map(|p| p.0).unwrap_or(0).to_le_bytes());
+        b.extend_from_slice(&self.env.temp_c.to_bits().to_le_bytes());
+        b.extend_from_slice(&self.env.moisture.to_bits().to_le_bytes());
+        b.extend_from_slice(&self.env.light_level.to_bits().to_le_bytes());
+        b.extend_from_slice(&self.env.crystal_density.to_bits().to_le_bytes());
+        b.extend_from_slice(&self.env.gravity_g.to_bits().to_le_bytes());
+        b.extend_from_slice(&self.moisture_optimum.to_bits().to_le_bytes());
+        for i in 0..ETHELIA_GENE_COUNT {
+            let word: u32 = match self.genome.values.get(i).copied() {
+                Some(GeneValue::Numeric(v)) => v.to_bits(),
+                Some(GeneValue::Categorical(c)) => u32::from(c),
+                None => 0,
+            };
+            b.extend_from_slice(&word.to_le_bytes());
         }
+        debug_assert_eq!(b.len(), ETH1_RECORD_BYTES - 4);
+        let crc = crc32_ieee(&b);
+        b.extend_from_slice(&crc.to_le_bytes());
+        debug_assert_eq!(b.len(), ETH1_RECORD_BYTES);
         b
+    }
+
+    /// Decode and strictly validate a lossless `ETH1` v2 binary blueprint record.
+    pub fn from_compact_bytes(bytes: &[u8]) -> Result<Self, EtheliaError> {
+        if bytes.len() != ETH1_RECORD_BYTES {
+            return Err(EtheliaError::InvalidLength {
+                expected: ETH1_RECORD_BYTES,
+                actual: bytes.len(),
+            });
+        }
+        let magic = [bytes[0], bytes[1], bytes[2], bytes[3]];
+        if &magic != b"ETH1" {
+            return Err(EtheliaError::InvalidMagic { expected: *b"ETH1", actual: magic });
+        }
+        let bin_ver = u16::from_le_bytes([bytes[4], bytes[5]]);
+        if bin_ver != ETH1_BINARY_VERSION {
+            return Err(EtheliaError::UnsupportedVersion {
+                expected: ETH1_BINARY_VERSION,
+                actual: bin_ver,
+            });
+        }
+        let schema_version = u16::from_le_bytes([bytes[6], bytes[7]]);
+        if schema_version != crate::ETHELIA_SCHEMA_VERSION {
+            return Err(EtheliaError::UnsupportedVersion {
+                expected: crate::ETHELIA_SCHEMA_VERSION,
+                actual: schema_version,
+            });
+        }
+        let payload = &bytes[..ETH1_RECORD_BYTES - 4];
+        let stored_crc = u32::from_le_bytes([bytes[224], bytes[225], bytes[226], bytes[227]]);
+        let computed_crc = crc32_ieee(payload);
+        if stored_crc != computed_crc {
+            return Err(EtheliaError::ChecksumMismatch {
+                expected: computed_crc,
+                actual: stored_crc,
+            });
+        }
+        if bytes[13] != 0 || bytes[14] != 0 || bytes[15] != 0 {
+            return Err(EtheliaError::InvalidParameter {
+                field: "reserved",
+                detail: "non-zero reserved header bytes".into(),
+            });
+        }
+        let kingdom = KingdomId::try_from_u8(bytes[8]).ok_or(EtheliaError::InvalidDiscriminant {
+            field: "kingdom",
+            value: bytes[8],
+        })?;
+        let plan = BodyPlan::try_from_u8(bytes[9]).ok_or(EtheliaError::InvalidDiscriminant {
+            field: "plan",
+            value: bytes[9],
+        })?;
+        let stage =
+            DevelopmentalStage::try_from_u8(bytes[10]).ok_or(EtheliaError::InvalidDiscriminant {
+                field: "stage",
+                value: bytes[10],
+            })?;
+        let rarity = RarityClass::try_from_u8(bytes[11]).ok_or(EtheliaError::InvalidDiscriminant {
+            field: "rarity",
+            value: bytes[11],
+        })?;
+        let affliction =
+            AfflictionProfile::from_code(bytes[12]).ok_or(EtheliaError::InvalidDiscriminant {
+                field: "affliction",
+                value: bytes[12],
+            })?;
+
+        let read_u32 = |o: usize| u32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]]);
+        let read_i32 = |o: usize| i32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]]);
+        let read_u64 = |o: usize| {
+            u64::from_le_bytes([
+                bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3],
+                bytes[o + 4], bytes[o + 5], bytes[o + 6], bytes[o + 7],
+            ])
+        };
+        let read_f32 = |o: usize, field: &'static str, lo: f32, hi: f32| -> Result<f32, EtheliaError> {
+            let v = f32::from_bits(read_u32(o));
+            if !v.is_finite() || v < lo || v > hi {
+                return Err(EtheliaError::InvalidParameter {
+                    field,
+                    detail: format!("value {v} outside [{lo}, {hi}]"),
+                });
+            }
+            Ok(v)
+        };
+
+        let key = EtheliaSeedKey {
+            world_seed: read_u64(16),
+            region_x: read_i32(24),
+            region_y: read_i32(28),
+            species_ordinal: read_u32(32),
+            individual_ordinal: read_u64(36),
+            schema_version,
+        };
+        let lineage_id = LineageId(read_u64(44));
+        let generation = read_u32(52);
+        let pa_raw = read_u64(56);
+        let pb_raw = read_u64(64);
+        let env = RegionalEnvironment {
+            temp_c: read_f32(72, "env.temp_c", -100.0, 150.0)?,
+            moisture: read_f32(76, "env.moisture", 0.0, 1.0)?,
+            light_level: read_f32(80, "env.light_level", 0.0, 1.0)?,
+            crystal_density: read_f32(84, "env.crystal_density", 0.0, 1.0)?,
+            gravity_g: read_f32(88, "env.gravity_g", 0.05, 10.0)?,
+        };
+        let moisture_optimum = read_f32(92, "moisture_optimum", 0.0, 1.0)?;
+
+        let schema = ethelia_genome_schema();
+        let mut values = Vec::with_capacity(ETHELIA_GENE_COUNT);
+        for (i, spec) in schema.genes.iter().enumerate() {
+            let word = read_u32(96 + i * 4);
+            match *spec {
+                GeneSpec::NumericRange { min, max, .. } => {
+                    let v = f32::from_bits(word);
+                    if !v.is_finite() || v < min || v > max {
+                        return Err(EtheliaError::InvalidGeneValue {
+                            index: i,
+                            detail: format!("numeric {v} outside [{min}, {max}]"),
+                        });
+                    }
+                    values.push(GeneValue::Numeric(v));
+                }
+                GeneSpec::Categorical { variant_count, .. } => {
+                    if word >= u32::from(variant_count) {
+                        return Err(EtheliaError::InvalidGeneValue {
+                            index: i,
+                            detail: format!("categorical {word} >= {variant_count}"),
+                        });
+                    }
+                    values.push(GeneValue::Categorical(word as u16));
+                }
+            }
+        }
+
+        let genome = Genome {
+            version: HEREDITAS_V2_VERSION,
+            schema_id: ETHELIA_GENOME_SCHEMA_ID,
+            schema_hash: schema.schema_hash(),
+            lineage_id,
+            parent_a: if pa_raw == 0 { None } else { Some(LineageId(pa_raw)) },
+            parent_b: if pb_raw == 0 { None } else { Some(LineageId(pb_raw)) },
+            generation,
+            values,
+            neural: None,
+        };
+        genome.validate(&schema).map_err(|e| EtheliaError::InvalidParameter {
+            field: "genome",
+            detail: format!("{e:?}"),
+        })?;
+
+        let names = generate_taxonomy_names(kingdom, plan, key);
+        let cosmetic_seed = key.domain_seed(StreamDomain::CosmeticDetail);
+        let audio_seed = key.domain_seed(StreamDomain::AudioSonora);
+
+        Ok(Self {
+            key,
+            schema_version,
+            kingdom,
+            plan,
+            stage,
+            rarity,
+            names,
+            genome,
+            env,
+            affliction,
+            moisture_optimum,
+            cosmetic_seed,
+            audio_seed,
+        })
+    }
+
+    /// Recombine two parent blueprints losslessly using `eidolith::hereditas::reproduce_sexual`.
+    pub fn recombine_v2(
+        parent_a: &Self,
+        parent_b: &Self,
+        child_key: EtheliaSeedKey,
+        stage: DevelopmentalStage,
+        crossover: CrossoverMode,
+        policy: MutationPolicy,
+        birth_ordinal: u64,
+    ) -> Result<Self, EtheliaError> {
+        let schema = ethelia_genome_schema();
+        let child_lineage = LineageId(child_key.domain_seed(StreamDomain::Taxonomy));
+        let mut child_genome = reproduce_sexual(
+            &schema,
+            &parent_a.genome,
+            &parent_b.genome,
+            child_lineage,
+            crossover,
+            policy,
+            ReproductionKey { world_seed: child_key.world_seed, birth_ordinal },
+        )
+        .map_err(|e| EtheliaError::InvalidParameter {
+            field: "recombine_v2",
+            detail: format!("{e:?}"),
+        })?;
+        // Ensure child generation advances past both parents.
+        child_genome.generation = parent_a
+            .genome
+            .generation
+            .max(parent_b.genome.generation)
+            .saturating_add(1);
+        let names = generate_taxonomy_names(parent_a.kingdom, parent_a.plan, child_key);
+        let moisture_optimum = clamp((parent_a.moisture_optimum + parent_b.moisture_optimum) * 0.5, 0.0, 1.0);
+        Ok(Self {
+            key: child_key,
+            schema_version: crate::ETHELIA_SCHEMA_VERSION,
+            kingdom: parent_a.kingdom,
+            plan: parent_a.plan,
+            stage,
+            rarity: parent_a.rarity.max(parent_b.rarity),
+            names,
+            genome: child_genome,
+            env: parent_a.env,
+            affliction: parent_a.affliction.clone().or_else(|| parent_b.affliction.clone()),
+            moisture_optimum,
+            cosmetic_seed: child_key.domain_seed(StreamDomain::CosmeticDetail),
+            audio_seed: child_key.domain_seed(StreamDomain::AudioSonora),
+        })
     }
 }
 

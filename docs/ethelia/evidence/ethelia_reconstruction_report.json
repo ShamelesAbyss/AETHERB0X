@@ -1,14 +1,21 @@
 {
-  "schema": "ethelia.reconstruction.v1",
-  "generator": "ethelia-0.8.0-rc1",
+  "schema": "ethelia.reconstruction.v2",
+  "generator": "ethelia-0.8.0",
   "external_rust_crates": 0,
+  "determinism_class": "bit_exact_cpu_reference",
   "all_bit_exact": true,
   "artifacts": [
-    {"artifact": "hexa_mycelith_blueprint.json", "bytes": 639, "sha256": "6249ab24295031639568d12ffbcc850dff1711a47a92e3c05e30c3a5b83dc88f", "bit_exact": true},
-    {"artifact": "hexa_mycelith_walk_02.png", "bytes": 1274, "sha256": "510ae85e3298fc68c105e3c35abd298faf7a0fec2f483f8d43adf636274a0eae", "bit_exact": true},
-    {"artifact": "hexa_mycelith.obj", "bytes": 38907, "sha256": "80f90a5e709e8eef785ca49936888f2b3b74f9b2ea350ca544e5007e65a08cf7", "bit_exact": true},
-    {"artifact": "hexa_mycelith_contacts.json", "bytes": 3330, "sha256": "ba06e2b63e8dcc4d21ad031cadda506cc36ff0a49b573beabb8989df742a1532", "bit_exact": true},
+    {"artifact": "hexa_mycelith_blueprint.json", "bytes": 635, "sha256": "97b7b4feb0a48939e823690139c49096819e739deafcba67e042435056b5d5cb", "bit_exact": true},
+    {"artifact": "hexa_mycelith_blueprint.eth1", "bytes": 228, "sha256": "14f43cced84c1072c78952584b362dc4f3e85619d8cb1f401801cc3d2267bd8f", "bit_exact": true},
+    {"artifact": "hexa_mycelith_walk_02_glow_on.png", "bytes": 1250, "sha256": "0580755509a4bcdd0f89e9d3d977882dc18412e7620e5325aedbc9e28fe85155", "bit_exact": true},
+    {"artifact": "hexa_mycelith_walk_02_glow_off.png", "bytes": 1261, "sha256": "c06be303a7115310a9ee9eacf9b6967a2a7fee1df1bad7799ad7f9bfa7c35989", "bit_exact": true},
+    {"artifact": "hexa_mycelith.obj", "bytes": 35603, "sha256": "a2a10ee9200410aa2aa70bf3dc64c7da933d0810f890f1e7af7fbe76a2b2744a", "bit_exact": true},
+    {"artifact": "hexa_mycelith_contacts.json", "bytes": 3330, "sha256": "a4f8cb1a0ed2468e209791219e4d827e7832e483bd30384258a1772deaeb44f3", "bit_exact": true},
+    {"artifact": "verdant_cervid_elder.png", "bytes": 1293, "sha256": "74b64b4697116b7e6532d17a354e0b1a03263533375160202e20f60a8605b2b8", "bit_exact": true},
+    {"artifact": "hexa_mycelith_template_variant.png", "bytes": 845, "sha256": "6066cb1013669c71efceab9d8ecba19cf020561337b305bbfa4b14a3c1368bef", "bit_exact": true},
     {"artifact": "xeno_harmonic_song.wav", "bytes": 172844, "sha256": "3c1f2d6ea2ced8842651abbbd2de91bef8302ec2604dbe2fd18b0a08eec2dcff", "bit_exact": true},
-    {"artifact": "ecosystem_300_digest.hex", "bytes": 16, "sha256": "cb4b161259d876c6ca50516f592282e51987b4a5eaee79b59b485622f17a4453", "bit_exact": true}
+    {"artifact": "parallel_batch_64_eth1.bin", "bytes": 14592, "sha256": "eef639fc64cace6d475f0e249d71fee8a3a1feda117f3f96f6c527f10b687cd7", "bit_exact": true},
+    {"artifact": "ecosystem_500_digest.hex", "bytes": 16, "sha256": "f14d01d2e181f94b4fad0cf51aced1d2913007c8a31cfa3536c9ff55f67eae5b", "bit_exact": true},
+    {"artifact": "cortex_mnemosyne_trust.txt", "bytes": 160, "sha256": "8e30f2c86036c20fddf81285ca46ac51099cc2a11a115d0513fe0a5fb7bbe85d", "bit_exact": true}
   ]
 }

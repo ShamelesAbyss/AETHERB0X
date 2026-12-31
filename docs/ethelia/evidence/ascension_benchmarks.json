@@ -1,0 +1,31 @@
+{
+  "schema": "ethelia.ascension_benchmarks.v1",
+  "generator": "ethelia-0.8.0",
+  "physical_pixel_10_pro_fold": "UNMEASURED",
+  "eth1_record_bytes": 228,
+  "eth1_verified_roundtrips": 10000,
+  "eth1_encode_per_sec": 266040,
+  "eth1_decode_per_sec": 98349,
+  "sdf_bake_48x48_ms": 47.032,
+  "shared_template_variant_48x48_ms": 0.1538,
+  "shared_template_speedup_x": 305.8,
+  "png_48x48_bytes": 1182,
+  "png_encode_ms": 0.324,
+  "png_decode_ms": 0.256,
+  "mobile_package_bake_ms": 804.81,
+  "mobile_package_validate_ms": 14.91,
+  "mobile_package_frames": 22,
+  "mobile_package_verified_files": 6,
+  "aegis_efficiency_max_particles": 512,
+  "aegis_balanced_max_particles": 2048,
+  "aegis_performance_max_particles": 4096,
+  "aegis_overdrive_max_particles": 8192,
+  "lod_l2_active_entities": 43,
+  "lod_l0_aggregate_buckets": 6,
+  "lod_l0_vault_preserved": 2,
+  "ecosystem_scaling": [
+    {"ticks": 100, "oracle_on_us": 94.0, "oracle_off_us": 60.0, "us_per_tick_on": 0.940, "us_per_tick_off": 0.600, "digest_parity": true},
+    {"ticks": 1000, "oracle_on_us": 796.0, "oracle_off_us": 649.0, "us_per_tick_on": 0.796, "us_per_tick_off": 0.649, "digest_parity": true},
+    {"ticks": 10000, "oracle_on_us": 7997.0, "oracle_off_us": 6347.0, "us_per_tick_on": 0.800, "us_per_tick_off": 0.635, "digest_parity": true}
+  ]
+}
