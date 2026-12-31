@@ -42,7 +42,7 @@ pub fn capture_local_payload(
     journal: &Journal,
 ) -> Result<Vec<u8>, LocalPayloadError> {
     let portable = journal.encode();
-    if portable.starts_with(b"ABJ3") {
+    if portable.starts_with(b"ABJ3") || portable.starts_with(b"ABJ4") {
         return Err(LocalPayloadError::Binding);
     }
     let description = Journal::describe(&portable).map_err(LocalPayloadError::Journal)?;
@@ -95,8 +95,8 @@ pub fn reopen_local_payload(
     payload: &[u8],
     authenticated_pair: impl FnOnce(&[u8], &[u8]) -> bool,
 ) -> Result<(Journal, World), LocalPayloadError> {
-    // ABJ3 uses complete journal replay until independently qualified.
-    if journal_bytes.starts_with(b"ABJ3") {
+    // ABJ3 and ABJ4 use complete journal replay until independently qualified.
+    if journal_bytes.starts_with(b"ABJ3") || journal_bytes.starts_with(b"ABJ4") {
         return Err(LocalPayloadError::Binding);
     }
     if !(HEADER..=MAX_PAYLOAD_BYTES).contains(&payload.len()) {

@@ -465,3 +465,20 @@ living actors, geography and civic or social state do not travel with the
 card; existing residents and towns are unchanged. The Android host suite
 passed all 28 tests. Physical Fold behavior and media-volume routing still
 need device validation.
+
+## Optional farmhand orders
+
+Towns → Assign farmhand targets one exact owned crop. The order binds an
+actual resident, who walks along currently safe cardinal tiles within
+their district and harvests through the existing Forage action if the
+crop matures. Existing hazard caution takes precedence. Towns → Clear
+farmhand targets the exact town center; changing or clearing an order
+does not finish a harvest. The HUD distinguishes a worker at the plot
+from one who is away and does not predict harvest timing.
+
+The opt-in ABJ4 envelope records assign and clear actions. Worlds that
+never accept one retain the existing ABJ1–3 selection and record bytes.
+An ABJ4 world uses ordinary portable replay, not the optional local
+cache. Native tests checked an obstruction detour, paid crop harvest,
+same-byte cold replay, invalid versions, and actual HUD picks. This is
+not a replacement for live Android touch and lifecycle testing.

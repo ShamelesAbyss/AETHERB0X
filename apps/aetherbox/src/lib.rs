@@ -92,6 +92,20 @@ use std::{
 };
 pub use terrain::Preset;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FarmhandOrder {
+    pub plot: u64,
+    pub worker: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FarmhandError {
+    UnknownPlot,
+    Ineligible,
+    UnavailableWorker,
+    Unchanged,
+}
+
 #[derive(Debug)]
 pub enum WorldError {
     InvalidSide,
@@ -121,6 +135,7 @@ pub enum WorldError {
     FieldRejected(field_specimens::FieldError),
     SettlerRejected(settlers::SettlerError),
     CropRejected(crop_plots::CropError),
+    FarmhandRejected(FarmhandError),
     FortRejected(civilizations::FortError),
     StudioRejected(specimen_studio::StudioError),
     Atlas(AtlasError),
@@ -246,6 +261,8 @@ pub struct World {
     field_previous: BTreeMap<u64, (u16, u16)>,
     settlers: Option<settlers::Settlers>,
     crops: Option<crop_plots::CropPlots>,
+    farmhands: BTreeMap<u32, FarmhandOrder>,
+    farmhand_history: bool,
     crop_receipts: VecDeque<crop_plots::CropReceipt>,
     settler_receipts: VecDeque<(settlers::Receipt, Option<u32>)>,
     fx: world_fx::WorldFx,
@@ -346,6 +363,8 @@ impl World {
             field_previous: BTreeMap::new(),
             settlers: None,
             crops: None,
+            farmhands: BTreeMap::new(),
+            farmhand_history: false,
             crop_receipts: VecDeque::with_capacity(48),
             settler_receipts: VecDeque::with_capacity(48),
             fx: world_fx::WorldFx::default(),
@@ -512,6 +531,92 @@ impl World {
         }
     }
 
+    /// Explicit opt-in; ordinary planting never assigns a worker. This native
+    /// owner is not yet exposed through the public portable journal.
+    pub fn assign_farmhand(&mut self, plot: u64) -> Result<(u32, FarmhandOrder), WorldError> {
+        let error = WorldError::FarmhandRejected;
+        let plot = self
+            .crops
+            .as_ref()
+            .and_then(|r| r.plots().iter().find(|p| p.id() == plot))
+            .ok_or_else(|| error(FarmhandError::UnknownPlot))?;
+        let (town, tile) = (plot.town(), plot.tile());
+        let home = self
+            .civilizations
+            .towns()
+            .iter()
+            .find(|t| t.id == town)
+            .ok_or_else(|| error(FarmhandError::Ineligible))?;
+        if !crop_lease(&self.civilizations, town, tile)
+            || tile.0.abs_diff(home.x) > 6
+            || tile.1.abs_diff(home.y) > 6
+        {
+            return Err(error(FarmhandError::Ineligible));
+        }
+        if self
+            .farmhand(town)
+            .is_some_and(|order| order.plot == plot.id())
+        {
+            return Err(error(FarmhandError::Unchanged));
+        }
+        let worker = self
+            .civilizations
+            .workers()
+            .iter()
+            .filter(|w| {
+                w.town == town
+                    && w.hp > 0
+                    && w.x.abs_diff(home.x) <= 6
+                    && w.y.abs_diff(home.y) <= 6
+                    && !self
+                        .civilizations
+                        .voyages()
+                        .iter()
+                        .any(|v| v.passenger == w.id)
+                    && !self.civilizations.caravans().iter().any(|c| c.crew == w.id)
+            })
+            .min_by_key(|w| {
+                (
+                    u32::from(w.x.abs_diff(tile.0)) + u32::from(w.y.abs_diff(tile.1)),
+                    w.id,
+                )
+            })
+            .ok_or_else(|| error(FarmhandError::UnavailableWorker))?;
+        let order = FarmhandOrder {
+            plot: plot.id(),
+            worker: worker.id,
+        };
+        // There is at most one slot per real stock-bounded native town.
+        self.farmhands.insert(town, order);
+        self.farmhand_history = true;
+        Ok((town, order))
+    }
+
+    pub fn farmhand(&self, town: u32) -> Option<FarmhandOrder> {
+        self.farmhands.get(&town).copied()
+    }
+
+    pub fn clear_farmhand(&mut self, town: u32) -> bool {
+        self.farmhands.remove(&town).is_some()
+    }
+
+    fn prune_farmhands(&mut self) {
+        let civ = &self.civilizations;
+        let crops = self.crops.as_ref();
+        self.farmhands.retain(|&town, order| {
+            let Some(plot) = crops.and_then(|r| r.plots().iter().find(|p| p.id() == order.plot))
+            else {
+                return false;
+            };
+            plot.town() == town
+                && crop_lease(civ, town, plot.tile())
+                && civ
+                    .workers()
+                    .iter()
+                    .any(|w| w.id == order.worker && w.town == town && w.hp > 0)
+        });
+    }
+
     pub fn harvest_crop(&mut self, id: u64) -> Result<crop_plots::CropReceipt, WorldError> {
         let light = ((u32::from(self.age().weather().daylight_permille) * 255) / 1000) as u8;
         let plot = self
@@ -534,6 +639,7 @@ impl World {
             )
             .map_err(WorldError::CropRejected)?;
         self.note_crop(r);
+        self.prune_farmhands();
         self.note_sound(r.tile.0, soundscape::EventKind::Bloom);
         Ok(r)
     }
@@ -1793,6 +1899,7 @@ impl World {
                 .iter()
                 .map(|v| (v.passenger, v.position))
                 .collect();
+            self.prune_farmhands();
             let terrain = std::cell::RefCell::new(&mut self.surface);
             let industry = &self.industry;
             let bridge_paths = self
@@ -1803,7 +1910,9 @@ impl World {
             let trails = &mut self.trails;
             let side = self.side;
             let mut road_error = None;
-            self.civilizations.step_measured_paths(
+            let plots = self.crops.as_ref();
+            let orders = &self.farmhands;
+            self.civilizations.step_with_farmhands(
                 tick,
                 |x, y| terrain.borrow().get_cell(i32::from(x), i32::from(y)),
                 |id| industry.equipment(id),
@@ -1822,6 +1931,14 @@ impl World {
                     }
                 },
                 bridge_paths,
+                |town, worker| {
+                    let order = orders.get(&town).filter(|order| order.worker == worker)?;
+                    plots?
+                        .plots()
+                        .iter()
+                        .find(|p| p.id() == order.plot && p.town() == town)
+                        .map(crop_plots::CropPlot::tile)
+                },
             );
             let civ = &self.civilizations;
             self.bridged_caravans
@@ -1832,6 +1949,7 @@ impl World {
         }
         self.step_settlers(tick)?;
         self.step_crops(tick)?;
+        self.prune_farmhands();
         if tick % 8 == 0 {
             for town in self.civilizations.towns().to_vec() {
                 let survey = industry::WorkshopSurvey::sample(town.x, town.y, |x, y| {
@@ -2066,6 +2184,15 @@ impl World {
             for (caravan, bridge) in &self.bridged_caravans {
                 out.extend_from_slice(&caravan.to_le_bytes());
                 out.extend_from_slice(&bridge.to_le_bytes());
+            }
+        }
+        if self.farmhand_history {
+            out.extend_from_slice(b"FARM");
+            out.push(self.farmhands.len() as u8);
+            for (&town, order) in &self.farmhands {
+                out.extend_from_slice(&town.to_le_bytes());
+                out.extend_from_slice(&order.plot.to_le_bytes());
+                out.extend_from_slice(&order.worker.to_le_bytes());
             }
         }
         Ok(out)

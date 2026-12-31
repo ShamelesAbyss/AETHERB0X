@@ -1207,6 +1207,7 @@ impl WorldUi {
         }
         let mut hud = self.hud;
         hud.set_age_cycle_enabled(state.age_cycle().is_some());
+        hud.refresh_farmhand_status(state);
         hud.build(pane, state.age(), &mut quads);
         quads.truncate(crate::view::MAX_FRAME_QUADS);
         quads
@@ -1492,6 +1493,42 @@ impl WorldUi {
                     return Ok(Tap::Outside);
                 };
                 Command::PlantCrop { town, x, y }
+            }
+            Action::AssignFarmhand => {
+                let Some((town, plot)) = crate::hud::farmhand_plot_pick(state, x, y) else {
+                    self.hud
+                        .farmhand_feedback(None, Some("Farmhand: Tap one owned crop plot."));
+                    return Ok(Tap::Consumed);
+                };
+                return match journal.commit(state, Command::AssignFarmhand(plot)) {
+                    Ok(receipt) => {
+                        self.hud.farmhand_feedback(Some(town), None);
+                        Ok(Tap::Action(receipt))
+                    }
+                    Err(crate::journal::JournalError::World(
+                        crate::WorldError::FarmhandRejected(error),
+                    )) => {
+                        use crate::FarmhandError::*;
+                        let message = match error {
+                            UnknownPlot | Ineligible => "Farmhand: Plot is no longer eligible.",
+                            UnavailableWorker => "Farmhand: No eligible resident available.",
+                            Unchanged => "Farmhand: That plot already has an order.",
+                        };
+                        self.hud.farmhand_feedback(Some(town), Some(message));
+                        Ok(Tap::Consumed)
+                    }
+                    Err(other) => Err(other),
+                };
+            }
+            Action::ClearFarmhand => {
+                let Some(town) = crate::hud::farmhand_town_pick(state, x, y) else {
+                    self.hud
+                        .farmhand_feedback(None, Some("Farmhand: Tap an ordered town center."));
+                    return Ok(Tap::Consumed);
+                };
+                let receipt = journal.commit(state, Command::ClearFarmhand(town))?;
+                self.hud.farmhand_feedback(Some(town), None);
+                return Ok(Tap::Action(receipt));
             }
             Action::HarvestCrop => {
                 let Some(id) = crate::hud::crop_target(state, x, y) else {
@@ -2127,6 +2164,162 @@ mod wardglint_ui_tests {
         );
         cold_log.advance(&mut cold).unwrap();
         journal.advance(&mut world).unwrap();
+        assert_eq!(
+            cold.canonical_bytes().unwrap(),
+            world.canonical_bytes().unwrap()
+        );
+    }
+}
+
+#[cfg(test)]
+mod farmhand_hud_tests {
+    use super::*;
+    use crate::{
+        civilizations::Culture,
+        hud::Action,
+        journal::{Command, Journal, Receipt},
+        Preset,
+    };
+    use eidolith::entropy::EntropyMaterial;
+
+    #[test]
+    fn farmhand_hud_orders_only_exact_owned_plot_and_clears_only_town_center() {
+        let (seed, side, preset) = (4507, 32, Preset::BoxWorld);
+        let mut world = World::new(seed, preset, side).unwrap();
+        let mut journal = Journal::new(seed, preset, side).unwrap();
+        let (x, y) = (8..18)
+            .flat_map(|y| (8..24).map(move |x| (x, y)))
+            .find(|&(x, y)| {
+                [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)]
+                    .into_iter()
+                    .all(|(a, b)| {
+                        world.cell(a, b).is_some_and(|c| {
+                            c.material == EntropyMaterial::Soil
+                                && c.water_mu == 0
+                                && c.soil_moisture_mu >= 260
+                                && (120..=320).contains(&c.temp_d10)
+                        })
+                    })
+            })
+            .unwrap();
+        let Receipt::Found(town) = journal
+            .commit(
+                &mut world,
+                Command::Found {
+                    x,
+                    y,
+                    culture: Culture::Dawnfolk,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("native town");
+        };
+        let Receipt::CropPlanted(plot) = journal
+            .commit(
+                &mut world,
+                Command::PlantCrop {
+                    town,
+                    x: x + 1,
+                    y: y + 1,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("native crop");
+        };
+        let mut ui = WorldUi::default();
+        let pane = [420, 540];
+        let camera = Camera::fit(side, pane);
+        let origin = camera.origin(pane);
+        let tile = |x, y| {
+            [
+                origin[0] + (f32::from(x) + 0.5) * camera.pitch(),
+                origin[1] + (f32::from(y) + 0.5) * camera.pitch(),
+            ]
+        };
+        let menu = |ui: &mut WorldUi, w: &mut World, j: &mut Journal, target| {
+            for _ in 0..16 {
+                let (p, wanted) = ui.hud.farmhand_test_control(pane, target);
+                assert_eq!(ui.tap(w, j, camera, pane, p).unwrap(), Tap::Consumed);
+                if wanted {
+                    return;
+                }
+            }
+            panic!("unreachable paged farmhand tool");
+        };
+        let home = tile(x, y);
+        let bed = tile(x + 1, y + 1);
+
+        menu(&mut ui, &mut world, &mut journal, None);
+        menu(
+            &mut ui,
+            &mut world,
+            &mut journal,
+            Some(Action::AssignFarmhand),
+        );
+        let initial = journal.encode();
+        let initial_state = world.canonical_bytes().unwrap();
+        assert_eq!(
+            ui.tap(&mut world, &mut journal, camera, pane, home)
+                .unwrap(),
+            Tap::Consumed
+        );
+        assert!(ui.hud.farmhand_test_heading().contains("owned crop plot"));
+        assert_eq!(journal.encode(), initial);
+        assert_eq!(world.canonical_bytes().unwrap(), initial_state);
+
+        assert!(matches!(
+            ui.tap(&mut world, &mut journal, camera, pane, bed),
+            Ok(Tap::Action(_))
+        ));
+        let order = world.farmhand(town).unwrap();
+        assert_eq!(order.plot, plot);
+        assert!(world
+            .civilizations()
+            .workers()
+            .iter()
+            .any(|w| w.id == order.worker && w.town == town));
+        ui.hud.refresh_farmhand_status(&world);
+        let caption = ui.hud.farmhand_test_heading();
+        assert!(caption.contains(&format!("Worker #{}", order.worker)));
+        assert!(caption.contains(&format!("plot #{}", order.plot)));
+        assert!(
+            caption.contains("away"),
+            "worker is not teleported to a plot"
+        );
+        let ordered = journal.encode();
+        assert_eq!(
+            ui.tap(&mut world, &mut journal, camera, pane, bed).unwrap(),
+            Tap::Consumed
+        );
+        assert_eq!(journal.encode(), ordered);
+
+        menu(
+            &mut ui,
+            &mut world,
+            &mut journal,
+            Some(Action::ClearFarmhand),
+        );
+        assert_eq!(
+            ui.tap(&mut world, &mut journal, camera, pane, bed).unwrap(),
+            Tap::Consumed
+        );
+        assert_eq!(world.farmhand(town), Some(order));
+        assert_eq!(journal.encode(), ordered);
+        assert!(matches!(
+            ui.tap(&mut world, &mut journal, camera, pane, home),
+            Ok(Tap::Action(_))
+        ));
+        assert!(world.farmhand(town).is_none());
+        assert!(ui
+            .hud
+            .farmhand_test_heading()
+            .contains("No active farmhand"));
+        assert_eq!(world.crops().unwrap().plots()[0].id(), plot);
+        let cleared = journal.encode();
+        let (cold_log, cold) = Journal::reopen(&cleared).unwrap();
+        assert_eq!(cold_log.encode(), cleared);
         assert_eq!(
             cold.canonical_bytes().unwrap(),
             world.canonical_bytes().unwrap()

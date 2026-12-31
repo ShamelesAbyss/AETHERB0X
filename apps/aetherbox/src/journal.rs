@@ -1,4 +1,4 @@
-//! ABJ1/ABJ2/ABJ3 bounded replay saves. Serialization contains world-space accepted
+//! ABJ1/ABJ2/ABJ3/ABJ4 bounded replay saves. Serialization contains world-space accepted
 //! commands, not view state, engine pointers, queued audio or widget actions.
 use crate::{
     bestiary::{BestiaryError, Kind},
@@ -31,6 +31,8 @@ pub struct Brush {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(clippy::large_enum_variant)] // Import owns fixed bytes; no borrowed data or extra allocation.
 pub enum Command {
+    AssignFarmhand(u64),
+    ClearFarmhand(u32),
     Wardglint(crate::wardglint::Request),
     Tornado(crate::tornadoes::StormSpec),
     StarfallScatter {
@@ -210,6 +212,11 @@ pub enum Command {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Receipt {
+    FarmhandAssigned {
+        town: u32,
+        order: crate::FarmhandOrder,
+    },
+    FarmhandCleared(u32),
     Wardglint(crate::wardglint::Plan),
     Tornado(u32),
     StarfallScattered(crate::StarfallScatterReceipt),
@@ -408,17 +415,7 @@ impl Journal {
 
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(encoded_len(self.entries.len(), self.imports));
-        let wardglint = self
-            .entries
-            .iter()
-            .any(|e| matches!(e.command, Command::Wardglint(_)));
-        out.extend_from_slice(if wardglint {
-            b"ABJ3"
-        } else if self.imports == 0 {
-            b"ABJ1"
-        } else {
-            b"ABJ2"
-        });
+        out.extend_from_slice(journal_magic(&self.entries, self.imports));
         out.extend_from_slice(&self.seed.to_le_bytes());
         out.extend_from_slice(&self.side.to_le_bytes());
         out.push(encode_enum(&PRESETS, self.preset));
@@ -435,7 +432,7 @@ impl Journal {
         out
     }
 
-    /// Reads a complete bounded ABJ1/ABJ2/ABJ3 history through the existing
+    /// Reads a complete bounded ABJ1/ABJ2/ABJ3/ABJ4 history through the existing
     /// canonical decoder. Does not start a World, execute a tick, authorize
     /// snapshot activation, or substitute for behavioral replay validation.
     pub(crate) fn describe(bytes: &[u8]) -> Result<JournalDescriptor, JournalError> {
@@ -479,14 +476,12 @@ impl Journal {
 
     fn decode(bytes: &[u8]) -> Result<Self, JournalError> {
         if !(HEADER + CHECKSUM..=MAX_BYTES).contains(&bytes.len())
-            || !matches!(&bytes[..4], b"ABJ1" | b"ABJ2" | b"ABJ3")
+            || !matches!(&bytes[..4], b"ABJ1" | b"ABJ2" | b"ABJ3" | b"ABJ4")
             || bytes[15] != 0
         {
             return Err(JournalError::Envelope);
         }
-        let abj3 = &bytes[..4] == b"ABJ3";
-        let abj2 = &bytes[..4] == b"ABJ2";
-        let imports_allowed = abj2 || abj3;
+        let imports_allowed = &bytes[..4] != b"ABJ1";
         let end = bytes.len() - CHECKSUM;
         if crc32_ieee(&bytes[..end]) != u32_at(bytes, end) {
             return Err(JournalError::Checksum);
@@ -504,7 +499,6 @@ impl Journal {
         let extra = end.checked_sub(minimum_end).ok_or(JournalError::Envelope)?;
         let expected_imports = extra / CARD_BYTES;
         if (!imports_allowed && extra != 0)
-            || (abj2 && expected_imports == 0)
             || (imports_allowed && (extra % CARD_BYTES != 0 || expected_imports > count))
         {
             return Err(JournalError::Envelope);
@@ -553,10 +547,7 @@ impl Journal {
         }
         if pos != end
             || imports != expected_imports
-            || abj3
-                != entries
-                    .iter()
-                    .any(|e| matches!(e.command, Command::Wardglint(_)))
+            || journal_magic(&entries, imports) != &bytes[..4]
         {
             return Err(JournalError::Envelope);
         }
@@ -568,6 +559,28 @@ impl Journal {
             entries,
             imports,
         })
+    }
+}
+
+// The highest feature marker must be present. In particular, deleting the
+// order later in a realm cannot downgrade its accepted command history.
+fn journal_magic(entries: &[Entry], imports: usize) -> &'static [u8; 4] {
+    if entries.iter().any(|e| {
+        matches!(
+            e.command,
+            Command::AssignFarmhand(_) | Command::ClearFarmhand(_)
+        )
+    }) {
+        b"ABJ4"
+    } else if entries
+        .iter()
+        .any(|e| matches!(e.command, Command::Wardglint(_)))
+    {
+        b"ABJ3"
+    } else if imports > 0 {
+        b"ABJ2"
+    } else {
+        b"ABJ1"
     }
 }
 
@@ -587,6 +600,20 @@ fn check_budget(side: u16, tick: u64) -> Result<(), JournalError> {
 
 fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
     let (x, y) = match c {
+        Command::AssignFarmhand(plot) => {
+            return if plot > 0 {
+                Ok(())
+            } else {
+                Err(JournalError::InvalidRecord)
+            }
+        }
+        Command::ClearFarmhand(town) => {
+            return if (1..=12).contains(&town) {
+                Ok(())
+            } else {
+                Err(JournalError::InvalidRecord)
+            }
+        }
         Command::Wardglint(r) => {
             return if (1..=12).contains(&r.town)
                 && r.defender > 0
@@ -853,6 +880,16 @@ fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
 fn apply(w: &mut World, e: Entry) -> Result<Receipt, JournalError> {
     let tick = e.tick;
     Ok(match e.command {
+        Command::AssignFarmhand(plot) => {
+            let (town, order) = w.assign_farmhand(plot)?;
+            Receipt::FarmhandAssigned { town, order }
+        }
+        Command::ClearFarmhand(town) => {
+            if !w.clear_farmhand(town) {
+                return Err(JournalError::CommandRejected);
+            }
+            Receipt::FarmhandCleared(town)
+        }
         Command::Wardglint(r) => Receipt::Wardglint(w.cast_wardglint(r)?),
         Command::BuildFootbridge(spec) => Receipt::FootbridgeBuilt(w.build_footbridge(spec)?),
         Command::BridgeCaravan {
@@ -1113,6 +1150,14 @@ fn encode_entry(e: Entry) -> [u8; RECORD] {
     let mut out = [0u8; RECORD];
     out[..8].copy_from_slice(&e.tick.to_le_bytes());
     let (kind, x, y) = match e.command {
+        Command::AssignFarmhand(plot) => {
+            out[16..24].copy_from_slice(&plot.to_le_bytes());
+            (45, 0, 0)
+        }
+        Command::ClearFarmhand(town) => {
+            out[16..20].copy_from_slice(&town.to_le_bytes());
+            (46, 0, 0)
+        }
         Command::Wardglint(r) => {
             out[16..20].copy_from_slice(&r.town.to_le_bytes());
             out[20..24].copy_from_slice(&r.defender.to_le_bytes());
@@ -1465,6 +1510,8 @@ fn decode_entry(bytes: &[u8]) -> Result<Entry, JournalError> {
                 _ => return Err(JournalError::InvalidRecord),
             },
         }),
+        45 => Command::AssignFarmhand(u64_at(bytes, 16)),
+        46 => Command::ClearFarmhand(u32_at(bytes, 16)),
         44 => Command::Wardglint(crate::wardglint::Request {
             town: u32_at(bytes, 16),
             defender: u32_at(bytes, 20),
@@ -2298,6 +2345,191 @@ mod tests {
             repair_crc(&mut corrupt);
             assert!(Journal::decode(&corrupt).is_err());
         }
+    }
+    fn paid_plot() -> (Journal, World, u64) {
+        let (mut j, mut w) = (
+            Journal::new(4507, Preset::BoxWorld, 32).unwrap(),
+            World::new(4507, Preset::BoxWorld, 32).unwrap(),
+        );
+        let (x, y) = (8..24)
+            .flat_map(|y| (8..24).map(move |x| (x, y)))
+            .find(|&(x, y)| {
+                [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)]
+                    .into_iter()
+                    .all(|(x, y)| {
+                        w.cell(x, y).is_some_and(|c| {
+                            c.material == EntropyMaterial::Soil
+                                && c.water_mu == 0
+                                && c.soil_moisture_mu >= 260
+                                && (120..=320).contains(&c.temp_d10)
+                        })
+                    })
+            })
+            .expect("known crop meadow");
+        assert_eq!(
+            j.commit(
+                &mut w,
+                Command::Found {
+                    x,
+                    y,
+                    culture: Culture::Dawnfolk
+                }
+            )
+            .unwrap(),
+            Receipt::Found(1)
+        );
+        let Receipt::CropPlanted(id) = j
+            .commit(
+                &mut w,
+                Command::PlantCrop {
+                    town: 1,
+                    x: x + 1,
+                    y: y + 1,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("paid crop absent");
+        };
+        assert_eq!(w.civilizations().towns()[0].food, 16);
+        (j, w, id)
+    }
+
+    #[test]
+    fn farmhand_abj4_preserves_override_removal_and_cold_crop_progress() {
+        let (mut j, mut w, id) = paid_plot();
+        let old = j.encode();
+        assert!(j.commit(&mut w, Command::ClearFarmhand(1)).is_err());
+        assert!(j.commit(&mut w, Command::AssignFarmhand(u64::MAX)).is_err());
+        assert_eq!(j.encode(), old);
+        let Receipt::FarmhandAssigned { town, order } =
+            j.commit(&mut w, Command::AssignFarmhand(id)).unwrap()
+        else {
+            panic!("no real worker assignment");
+        };
+        assert_eq!((town, order.plot), (1, id));
+        assert_eq!(w.farmhand(town), Some(order));
+        let assigned = j.encode();
+        assert_eq!(&assigned[..4], b"ABJ4");
+        assert_eq!(
+            &assigned[HEADER..old.len() - 4],
+            &old[HEADER..old.len() - 4]
+        );
+        let state = w.canonical_bytes().unwrap();
+        assert!(j.commit(&mut w, Command::AssignFarmhand(id)).is_err());
+        assert_eq!(w.canonical_bytes().unwrap(), state);
+        assert_eq!(j.encode(), assigned);
+        let (mut cj, mut cold) = Journal::reopen(&assigned).unwrap();
+        assert_eq!(cold.farmhand(1), Some(order));
+        for _ in 0..12 {
+            j.advance(&mut w).unwrap();
+            cj.advance(&mut cold).unwrap();
+            assert_eq!(
+                w.canonical_bytes().unwrap(),
+                cold.canonical_bytes().unwrap()
+            );
+            if w.crop_receipts()
+                .any(|r| r.id == id && r.event == crate::crop_plots::CropEvent::Harvested)
+            {
+                break;
+            }
+        }
+        assert_eq!(
+            w.crop_receipts()
+                .filter(|r| r.id == id && r.event == crate::crop_plots::CropEvent::Harvested)
+                .count(),
+            1
+        );
+        assert_eq!(j.encode(), cj.encode());
+        let (mut branch, mut released) = Journal::reopen(&assigned).unwrap();
+        assert_eq!(
+            branch
+                .commit(&mut released, Command::ClearFarmhand(1))
+                .unwrap(),
+            Receipt::FarmhandCleared(1)
+        );
+        assert!(released.farmhand(1).is_none());
+        let released_bytes = branch.encode();
+        assert_eq!(&released_bytes[..4], b"ABJ4");
+        assert_eq!(
+            Journal::reopen(&released_bytes)
+                .unwrap()
+                .1
+                .canonical_bytes()
+                .unwrap(),
+            released.canonical_bytes().unwrap()
+        );
+        for version in *b"1235" {
+            let mut poison = released_bytes.clone();
+            poison[3] = version;
+            repair_crc(&mut poison);
+            assert!(Journal::reopen(&poison).is_err());
+        }
+        let mut wrong = old;
+        wrong[3] = b'4';
+        repair_crc(&mut wrong);
+        assert!(Journal::decode(&wrong).is_err());
+        let mut wrong = assigned;
+        let farm_record = wrong.len() - CHECKSUM - RECORD;
+        wrong[farm_record + 29] = 1;
+        repair_crc(&mut wrong);
+        assert!(Journal::decode(&wrong).is_err());
+        assert!(Journal::decode(&released_bytes[..released_bytes.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn farmhand_version_subsumes_older_feature_markers_without_changing_rows() {
+        // Wire-only cross-feature coverage, not a claim of a live ward hit.
+        let (mut j, _, id) = paid_plot();
+        j.entries.push(Entry {
+            tick: 0,
+            command: Command::Wardglint(crate::wardglint::Request {
+                town: 1,
+                defender: 8,
+                hostile: 4,
+            }),
+        });
+        let v3 = j.encode();
+        assert_eq!(&v3[..4], b"ABJ3");
+        j.entries.push(Entry {
+            tick: 0,
+            command: Command::AssignFarmhand(id),
+        });
+        let v4 = j.encode();
+        assert_eq!(&v4[..4], b"ABJ4");
+        assert_eq!(&v4[HEADER..v3.len() - 4], &v3[HEADER..v3.len() - 4]);
+        assert_eq!(Journal::decode(&v4).unwrap().encode(), v4);
+        assert!(
+            Journal::reopen(&v4).is_err(),
+            "wire alone cannot authorize combat"
+        );
+        let mut donor = World::new(81, Preset::BoxWorld, 32).unwrap();
+        let site = (8..24)
+            .flat_map(|y| (8..24).map(move |x| (x, y)))
+            .find(|&(x, y)| {
+                donor
+                    .cell(x, y)
+                    .is_some_and(|c| Kind::AetherDrift.suitable(c) && c.water_mu <= 32)
+            })
+            .unwrap();
+        let d = donor.spawn(Kind::AetherDrift, site.0, site.1).unwrap();
+        let card = crate::trait_cards::TraitCard::from_blueprint(
+            &donor.bestiary().get(d).unwrap().organism().blueprint,
+        )
+        .unwrap()
+        .export_eth1();
+        j.entries.push(Entry {
+            tick: 0,
+            command: Command::Import {
+                x: site.0,
+                y: site.1,
+                card,
+            },
+        });
+        j.imports = 1;
+        let mixed = j.encode();
+        assert_eq!(&mixed[..4], b"ABJ4");
+        assert_eq!(Journal::decode(&mixed).unwrap().encode(), mixed);
     }
 }
 

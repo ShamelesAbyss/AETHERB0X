@@ -230,6 +230,8 @@ pub enum Action {
     Wardglint,
     PlantCrop,
     HarvestCrop,
+    AssignFarmhand,
+    ClearFarmhand,
     Naval(VoyagePurpose),
     Caravan,
     BuildFootbridge(BridgeAxis),
@@ -374,6 +376,40 @@ pub fn crop_target(world: &World, x: u16, y: u16) -> Option<u64> {
         .iter()
         .find(|p| p.tile() == (x, y))
         .map(|p| p.id())
+}
+
+/// A farm order must name one current plot and its real authoritative owner.
+pub(crate) fn farmhand_plot_pick(world: &World, x: u16, y: u16) -> Option<(u32, u64)> {
+    let owner = crop_town_target(world, x, y)?;
+    let mut at = world
+        .crops()?
+        .plots()
+        .iter()
+        .filter(|plot| plot.tile() == (x, y));
+    match (at.next(), at.next()) {
+        (Some(plot), None) if plot.town() == owner => Some((owner, plot.id())),
+        _ => None,
+    }
+}
+
+/// Clearing an order only applies to a live town's exact center, never its
+/// overlapping territorial claim or the closest town.
+pub(crate) fn farmhand_town_pick(world: &World, x: u16, y: u16) -> Option<u32> {
+    let mut at = world
+        .civilizations()
+        .towns()
+        .iter()
+        .filter(|town| (town.x, town.y) == (x, y) && town.residents > 0);
+    match (at.next(), at.next()) {
+        (Some(town), None) if world.farmhand(town.id).is_some() => Some(town.id),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FarmhandStatus {
+    order: crate::FarmhandOrder,
+    at_plot: bool,
 }
 
 /// Actual settlement center first, then native authoritative owner. Clear
@@ -566,6 +602,9 @@ pub struct Hud {
     trait_value_permille: u16,
     wardglint: Option<WardglintStage>,
     wardglint_notice: Option<&'static str>,
+    farmhand_town: Option<u32>,
+    farmhand_status: Option<FarmhandStatus>,
+    farmhand_notice: Option<&'static str>,
     breeding_parents: [Option<u64>; 2],
     breeding_notice: Option<&'static str>,
     accessibility_scale_tenths: Option<u8>,
@@ -589,6 +628,9 @@ impl Default for Hud {
             trait_value_permille: 500,
             wardglint: None,
             wardglint_notice: None,
+            farmhand_town: None,
+            farmhand_status: None,
+            farmhand_notice: None,
             breeding_parents: [None; 2],
             breeding_notice: None,
             accessibility_scale_tenths: None,
@@ -845,6 +887,8 @@ fn entries(category: Category, paused: bool, scene_page_ready: bool) -> Vec<Entr
                     "Bridge N-S",
                 ),
                 (Select(Action::BridgeCaravan), "Bridge caravan"),
+                (Select(Action::AssignFarmhand), "Assign farmhand"),
+                (Select(Action::ClearFarmhand), "Clear farmhand"),
             ])
             .collect(),
         Category::Ages => Age::ALL
@@ -1225,6 +1269,61 @@ impl Hud {
         )
     }
 
+    pub(crate) fn farmhand_feedback(&mut self, town: Option<u32>, notice: Option<&'static str>) {
+        self.farmhand_town = town;
+        self.farmhand_status = None;
+        self.farmhand_notice = notice;
+    }
+
+    pub(crate) fn refresh_farmhand_status(&mut self, world: &World) {
+        self.farmhand_status = self.farmhand_town.and_then(|town| {
+            let order = world.farmhand(town)?;
+            let plot = world
+                .crops()?
+                .plots()
+                .iter()
+                .find(|p| p.id() == order.plot && p.town() == town)?;
+            let at_plot = world.civilizations().workers().iter().any(|w| {
+                w.id == order.worker && w.town == town && w.hp > 0 && (w.x, w.y) == plot.tile()
+            });
+            Some(FarmhandStatus { order, at_plot })
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn farmhand_test_control(
+        self,
+        pane: [u16; 2],
+        action: Option<Action>,
+    ) -> ([f32; 2], bool) {
+        let layout = self.layout(pane).unwrap();
+        let wanted = layout.buttons.iter().find(|b| match (action, b.target) {
+            (None, Target::Category(Category::Towns)) => true,
+            (Some(a), Target::Select(b)) => a == b,
+            _ => false,
+        });
+        let button = wanted
+            .or_else(|| {
+                layout
+                    .buttons
+                    .iter()
+                    .find(|b| matches!(b.target, Target::Next))
+            })
+            .expect("farmhand tool or actual pager");
+        (
+            [
+                f32::from(button.rect.x) + 1.0,
+                f32::from(button.rect.y) + 1.0,
+            ],
+            wanted.is_some(),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn farmhand_test_heading(self) -> String {
+        self.active_heading()
+    }
+
     pub(crate) fn cancel_wardglint(&mut self) {
         self.wardglint = None;
         self.wardglint_notice = None;
@@ -1478,6 +1577,8 @@ impl Hud {
             Wardglint => "Wardglint",
             PlantCrop => "Plant crop",
             HarvestCrop => "Harvest crop",
+            AssignFarmhand => "Assign farmhand",
+            ClearFarmhand => "Clear farmhand",
             Naval(VoyagePurpose::Migration) => "Migration",
             Naval(VoyagePurpose::Raid) => "Raid",
             Naval(VoyagePurpose::Supply) => "Supply voyage",
@@ -1540,6 +1641,21 @@ impl Hud {
                 _ => "Pair wildlife: Tap one adult".into(),
             };
         }
+        if matches!(self.selected, AssignFarmhand | ClearFarmhand) {
+            if let Some(notice) = self.farmhand_notice {
+                return notice.into();
+            }
+            if let Some(FarmhandStatus { order, at_plot }) = self.farmhand_status {
+                let location = if at_plot { "on plot" } else { "away" };
+                return format!(
+                    "Worker #{} · plot #{} · {location}",
+                    order.worker, order.plot
+                );
+            }
+            if let Some(town) = self.farmhand_town {
+                return format!("Town #{town}: No active farmhand");
+            }
+        }
         let hint = match self.selected {
             Naval(_) | Caravan if self.naval_origin.is_some() => "Tap destination town",
             Caravan => "Tap trade origin",
@@ -1563,6 +1679,8 @@ impl Hud {
             Fortify => "Tap an owned town",
             PlantCrop => "Tap owned soil",
             HarvestCrop => "Tap a mature plot",
+            AssignFarmhand => "Tap one owned plot",
+            ClearFarmhand => "Tap town center with an order",
             _ => "Tap world",
         };
         format!("{name} / {hint}")
@@ -1801,6 +1919,14 @@ impl Hud {
         };
         match b.target {
             Target::Category(cat) => {
+                if matches!(
+                    self.selected,
+                    Action::AssignFarmhand | Action::ClearFarmhand
+                ) && self.category != cat
+                {
+                    self.farmhand_feedback(None, None);
+                    self.selected = Action::Inspect;
+                }
                 self.cancel_wardglint();
                 if self.selected == Action::Wardglint {
                     self.selected = Action::Inspect;
@@ -1819,6 +1945,7 @@ impl Hud {
                 self.page = 0;
             }
             Target::Select(action) => {
+                self.farmhand_feedback(None, None);
                 self.cancel_wardglint();
                 // Retapping Pair wildlife is an explicit cancel/restart.
                 self.finish_breeding();
@@ -2021,7 +2148,9 @@ impl Hud {
                 ActionResult::Settlers(world.send_settlers(culture, x, y)?)
             }
             // This explicit command is journal-only, never raw HUD dispatch.
-            Action::Wardglint => ActionResult::Rejected,
+            Action::Wardglint | Action::AssignFarmhand | Action::ClearFarmhand => {
+                ActionResult::Rejected
+            }
             Action::Fortify => {
                 let Some(town) = town_target(world, x, y) else {
                     return Ok(ActionResult::Rejected);

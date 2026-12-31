@@ -189,6 +189,8 @@ pub(crate) fn reopen_world_with_journal(
         field_previous: BTreeMap::new(),
         settlers: land.settlers,
         crops: land.crops,
+        farmhands: Default::default(),
+        farmhand_history: false,
         crop_receipts: history.crops().iter().copied().collect(),
         settler_receipts: history.settlers().iter().copied().collect(),
         fx: Default::default(),

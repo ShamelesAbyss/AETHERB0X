@@ -39,7 +39,15 @@ public final class WorldSlotsTest {
             assert !WorldSlots.canUseLocalCache(fixture);
             assert Arrays.equals(Files.readAllBytes(reopened.path(beta).toPath()),fixture);
         }
-        byte[] unsupported=v3.clone();unsupported[3]='4';
+        byte[] v4=v3.clone();v4[3]='4';v4[28+8]=45;
+        byte[] mixed=v3WithCard.clone();mixed[3]='4';mixed[28+8]=46;
+        for (byte[] fixture : new byte[][] {v4,mixed}) {
+            Files.write(reopened.path(beta).toPath(),fixture);
+            assert reopened.list().stream().anyMatch(e->e.id.equals(beta)&&!e.recover);
+            assert !WorldSlots.canUseLocalCache(fixture);
+            assert Arrays.equals(Files.readAllBytes(reopened.path(beta).toPath()),fixture);
+        }
+        byte[] unsupported=v3.clone();unsupported[3]='5';
         Files.write(reopened.path(beta).toPath(),unsupported);
         assert reopened.list().stream().anyMatch(e->e.id.equals(beta)
                 &&e.status==WorldSlots.CheckpointStatus.NEWER_FORMAT&&e.recover);
@@ -58,7 +66,7 @@ public final class WorldSlotsTest {
         for(String arg:args){
             Path nativeOutput=Path.of(arg);
             byte[] fromNative=Files.readAllBytes(nativeOutput);
-            assert fromNative[3]=='3';
+            assert fromNative[3]=='3'||fromNative[3]=='4';
             Files.write(reopened.path(beta).toPath(),fromNative);
             assert reopened.list().stream().anyMatch(e->e.id.equals(beta)&&!e.recover);
             byte[] retained=Files.readAllBytes(reopened.path(beta).toPath());

@@ -593,6 +593,58 @@ fn safe(c: &EntropyCell, traits: Traits) -> bool {
         && c.temp_d10 <= traits.heat_limit
         && c.material.is_solid()
 }
+// A farmhand never routes globally, crosses an unvalidated tile, or
+// persists a path that could become stale after a terrain edit.
+const FARM_ROUTE_RADIUS: i32 = 6;
+
+fn farm_step(
+    side: u16,
+    home: Tile,
+    from: Tile,
+    target: Tile,
+    traits: Traits,
+    terrain: &impl Fn(u16, u16) -> Option<EntropyCell>,
+) -> Option<Tile> {
+    const SPAN: usize = (2 * FARM_ROUTE_RADIUS + 1) as usize;
+    let index = |(x, y): Tile| {
+        let dx = i32::from(x) - i32::from(home.0) + FARM_ROUTE_RADIUS;
+        let dy = i32::from(y) - i32::from(home.1) + FARM_ROUTE_RADIUS;
+        (x < side && y < side && (0..SPAN as i32).contains(&dx) && (0..SPAN as i32).contains(&dy))
+            .then(|| dy as usize * SPAN + dx as usize)
+    };
+    let start = index(from)?;
+    let goal = index(target)?;
+    if start == goal || !terrain(target.0, target.1).is_some_and(|c| safe(&c, traits)) {
+        return None;
+    }
+    let mut seen = [false; SPAN * SPAN];
+    let mut queue = VecDeque::with_capacity(SPAN * SPAN);
+    seen[start] = true;
+    queue.push_back((from, from));
+    while let Some(((x, y), first)) = queue.pop_front() {
+        for (dx, dy) in [(1, 0), (0, 1), (-1, 0), (0, -1)] {
+            let (Some(nx), Some(ny)) = (x.checked_add_signed(dx), y.checked_add_signed(dy)) else {
+                continue;
+            };
+            let point = (nx, ny);
+            let Some(next) = index(point) else { continue };
+            if seen[next] {
+                continue;
+            }
+            seen[next] = true;
+            if !terrain(nx, ny).is_some_and(|c| safe(&c, traits)) {
+                continue;
+            }
+            let first = if (x, y) == from { point } else { first };
+            if next == goal {
+                return Some(first);
+            }
+            queue.push_back((point, first));
+        }
+    }
+    None
+}
+
 fn distance(a: Tile, b: Tile) -> u32 {
     u32::from(a.0.abs_diff(b.0)) + u32::from(a.1.abs_diff(b.1))
 }
@@ -1738,9 +1790,34 @@ impl Civilizations {
         tick: u64,
         terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
         equipment: impl Fn(u32) -> crate::industry::Equipment,
+        harvest: impl FnMut(u16, u16, Job, u16) -> u16,
+        crossed: impl FnMut((u16, u16), (u16, u16)),
+        bridge_paths: Option<BridgePermissions<'_>>,
+    ) {
+        self.step_with_farmhands(
+            tick,
+            terrain,
+            equipment,
+            harvest,
+            crossed,
+            bridge_paths,
+            |_, _| None,
+        );
+    }
+
+    /// App-owned, transient lookup of validated (town, worker) plot orders.
+    /// Civilizations owns routing and work, not crop leases or order storage.
+    // Keep the existing runtime's explicit independent terrain/bridge callbacks.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn step_with_farmhands(
+        &mut self,
+        tick: u64,
+        terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
+        equipment: impl Fn(u32) -> crate::industry::Equipment,
         mut harvest: impl FnMut(u16, u16, Job, u16) -> u16,
         crossed: impl FnMut((u16, u16), (u16, u16)),
         bridge_paths: Option<BridgePermissions<'_>>,
+        farmhand: impl Fn(u32, u32) -> Option<Tile>,
     ) {
         if tick <= self.tick {
             return;
@@ -1780,8 +1857,22 @@ impl Civilizations {
             let rival = enemies
                 .min_by_key(|o| (distance(tile, (o.x, o.y)), o.id))
                 .copied();
+            let order = if caution.is_none() && !vulnerable {
+                farmhand(worker.town, worker.id)
+            } else {
+                None
+            };
+            let home = (t.x, t.y);
+            let at_plot = order == Some(tile);
+            let to_plot =
+                order.and_then(|target| farm_step(self.side, home, tile, target, traits, &terrain));
             let need = t.food < u16::from(t.residents) * 6 + 8;
-            let mask = if caution.is_some() {
+            let mask = if at_plot {
+                // A cultivated plot is itself a Forage site. No ordinary FOOD
+                // is minted: harvest_real still checks actual ground, while
+                // World::step_crops separately checks the mature owned plot.
+                [true, false, false, false, true]
+            } else if caution.is_some() {
                 [false, false, false, false, true]
             } else {
                 [
@@ -1812,7 +1903,7 @@ impl Civilizations {
                 .ok()
                 .and_then(|_| self.cortex.infer_single(worker.brain, tick, &mask).ok())
                 .map_or(4, |p| p.selected_action);
-            let action = match (need && mask[0], inferred) {
+            let action = match ((need || at_plot) && mask[0], inferred) {
                 (true, _) | (_, 0) => Job::Forage,
                 (_, 1) => Job::Fell,
                 (_, 2) => Job::Quarry,
@@ -1857,9 +1948,12 @@ impl Civilizations {
             );
             // Wander only along current legal cardinal cells, or approach a
             // real enemy settlement if this worker chose to patrol.
-            let home = (t.x, t.y);
             let shelter_here = caution.is_some() && tile == home && !vulnerable;
-            if !shelter_here
+            if let Some((x, y)) = to_plot {
+                self.workers[i].x = x;
+                self.workers[i].y = y;
+            } else if !at_plot
+                && !shelter_here
                 && (caution.is_some()
                     || vulnerable
                     || action == Job::Patrol
@@ -2336,6 +2430,58 @@ impl Civilizations {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn farmhand_moves_by_legal_edges_and_reaches_native_forage() {
+        let surface = |x, y| {
+            let mut cell = meadow(x, y)?;
+            if (x, y) == (11, 10) {
+                // Dry impassable ground tests routing; an immediate flood
+                // legitimately puts the worker into existing shelter mode.
+                cell.material = EntropyMaterial::Air;
+            }
+            Some(cell)
+        };
+        let mut civ = Civilizations::new(51, 32);
+        assert_eq!(civ.found(Culture::Verdant, 10, 10, surface), Some(1));
+        let id = civ.workers()[0].id;
+        let plot = (12, 10);
+        let mut position = (10, 10);
+        let mut harvested = false;
+        for tick in 1..=5 {
+            let mut received = false;
+            civ.step_with_farmhands(
+                tick,
+                surface,
+                |_| crate::industry::Equipment::default(),
+                |x, y, job, amount| {
+                    if (x, y) == plot && job == Job::Forage && amount > 0 {
+                        received = true;
+                        1
+                    } else {
+                        0
+                    }
+                },
+                |_, _| {},
+                None,
+                |town, worker| (town == 1 && worker == id).then_some(plot),
+            );
+            let assigned = civ.workers().iter().find(|w| w.id == id).unwrap();
+            let next = (assigned.x, assigned.y);
+            assert!(distance(position, next) <= 1);
+            assert_ne!(next, (11, 10));
+            if position == plot {
+                assert_eq!(assigned.job, Job::Forage);
+                harvested |= received;
+            }
+            position = next;
+        }
+        assert_eq!(position, plot);
+        assert!(
+            harvested,
+            "the actual job must reach and use the original harvest callback"
+        );
+    }
+
     #[test]
     fn real_worker_loss_appoints_a_stable_successor_and_then_records_vacancy_once() {
         let run = || {

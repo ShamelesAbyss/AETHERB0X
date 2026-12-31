@@ -2192,6 +2192,97 @@ mod tests {
     }
 
     #[test]
+    fn farmhand_abj4_reopens_paid_crop_through_ffi_and_refuses_private_cache() {
+        use aetherbox::{civilizations::Culture, crop_plots::CropEvent};
+        let mut journal = Journal::new(4507, Preset::BoxWorld, 32).unwrap();
+        let mut world = World::new(4507, Preset::BoxWorld, 32).unwrap();
+        let (x, y) = (8..24)
+            .flat_map(|y| (8..24).map(move |x| (x, y)))
+            .find(|&(x, y)| {
+                [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)]
+                    .into_iter()
+                    .all(|(x, y)| world.cell(x, y).is_some_and(|c| {
+                        // Native Soil is both erodible and flammable.
+                        c.material.is_erodible()
+                            && c.material.is_flammable()
+                            && c.water_mu == 0
+                            && c.soil_moisture_mu >= 260
+                            && (120..=320).contains(&c.temp_d10)
+                    }))
+            })
+            .expect("known crop meadow");
+        assert_eq!(
+            journal.commit(&mut world, Command::Found { x, y, culture: Culture::Dawnfolk }).unwrap(),
+            Receipt::Found(1)
+        );
+        let Receipt::CropPlanted(plot) = journal.commit(
+            &mut world, Command::PlantCrop { town: 1, x: x + 1, y: y + 1 }
+        ).unwrap() else { panic!("paid crop absent"); };
+        assert_eq!(world.civilizations().towns()[0].food, 16);
+        let legacy = journal.encode();
+        let Receipt::FarmhandAssigned { town, order } =
+            journal.commit(&mut world, Command::AssignFarmhand(plot)).unwrap()
+        else { panic!("live farmhand absent"); };
+        assert_eq!(town, 1);
+        assert_eq!(order.plot, plot);
+        let abj4 = journal.encode();
+        assert_eq!(&legacy[..4], b"ABJ1");
+        assert_eq!(&abj4[..4], b"ABJ4");
+
+        unsafe {
+            let candidate = ab_android_reopen(abj4.as_ptr(), abj4.len());
+            let control = ab_android_reopen(legacy.as_ptr(), legacy.len());
+            assert!(!candidate.is_null() && !control.is_null());
+            let save = |host| {
+                let n = ab_android_save(host, ptr::null_mut(), 0);
+                assert!(n > 0);
+                let mut bytes = vec![0; n];
+                assert_eq!(ab_android_save(host, bytes.as_mut_ptr(), n), n);
+                bytes
+            };
+            let canonical = |host| own(host).unwrap().world.canonical_bytes().unwrap();
+            assert_eq!(save(candidate), abj4);
+            assert_eq!(canonical(candidate), world.canonical_bytes().unwrap());
+            assert_eq!(own(candidate).unwrap().world.farmhand(1), Some(order));
+            let legacy_state = canonical(control);
+            let n = ab_android_prepare_checkpoint(control);
+            assert!(n > 0);
+            let mut cache = vec![0; n];
+            assert_eq!(ab_android_take_checkpoint(control, cache.as_mut_ptr(), n), n);
+            let legacy_cached = ab_android_reopen_local(legacy.as_ptr(), legacy.len(), cache.as_ptr(), n);
+            assert!(!legacy_cached.is_null());
+            ab_android_destroy(legacy_cached);
+            assert_eq!(ab_android_prepare_checkpoint(candidate), 0);
+            assert!(ab_android_reopen_local(abj4.as_ptr(), abj4.len(), cache.as_ptr(), n).is_null());
+
+            let mut corrupt = abj4.clone();
+            *corrupt.last_mut().unwrap() ^= 1;
+            let mut unknown = abj4.clone();
+            unknown[3] = b'5';
+            for invalid in [&corrupt[..], &unknown[..], &abj4[..abj4.len() - 1]] {
+                assert!(ab_android_reopen(invalid.as_ptr(), invalid.len()).is_null());
+                assert_eq!(save(candidate), abj4);
+                assert_eq!(canonical(candidate), world.canonical_bytes().unwrap());
+                assert_eq!(save(control), legacy);
+                assert_eq!(canonical(control), legacy_state);
+            }
+
+            for _ in 0..12 {
+                journal.advance(&mut world).unwrap();
+                assert_eq!(ab_android_action(candidate, 320, 480, 0, 0., 0., 1.), 1);
+                assert_eq!(canonical(candidate), world.canonical_bytes().unwrap());
+                if world.crop_receipts().any(|r| r.id == plot && r.event == CropEvent::Harvested) {
+                    break;
+                }
+            }
+            assert!(world.crop_receipts().any(|r| r.id == plot && r.event == CropEvent::Harvested));
+            assert_eq!(save(candidate), journal.encode());
+            ab_android_destroy(candidate);
+            ab_android_destroy(control);
+        }
+    }
+
+    #[test]
     fn save_reopen_candidate_matches_bytes_and_preserves_original_on_reject() {
         let owner = ab_android_create(4507, 0, false);
         assert!(!owner.is_null());
