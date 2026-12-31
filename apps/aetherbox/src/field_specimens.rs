@@ -104,6 +104,9 @@ fn policy(
         (VerdantWoodlands, CervidQuadruped, LocomotionMode::QuadrupedTrot) => {
             (BiomeProfile::TemperateCanopy, FieldMotion::Ground, 2)
         }
+        (VerdantWoodlands, ArmoredCarapace, LocomotionMode::QuadrupedTrot) => {
+            (BiomeProfile::TemperateCanopy, FieldMotion::Ground, 4)
+        }
         (BioluminescentFungal, MyceloidBiped, LocomotionMode::BipedWalk) => {
             (BiomeProfile::DampForestFloor, FieldMotion::Ground, 3)
         }
@@ -800,6 +803,15 @@ mod tests {
     #[test]
     fn new_preferred_ground_forms_walk_matching_live_terrain_and_replay_exact_cards() {
         let cases = [
+            (
+                entry(KingdomId::VerdantWoodlands, BodyPlan::ArmoredCarapace),
+                LocomotionMode::QuadrupedTrot,
+                grove(),
+                EntropyCell {
+                    water_mu: 81,
+                    ..grove()
+                },
+            ),
             (
                 entry(KingdomId::VerdantWoodlands, BodyPlan::CervidQuadruped),
                 LocomotionMode::QuadrupedTrot,
