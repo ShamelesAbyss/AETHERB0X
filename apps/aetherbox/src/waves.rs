@@ -14,7 +14,7 @@ const SHALLOW_ARC_PITCH: f32 = 12.0;
 const WATER_BLUE: [f32; 3] = [0.57, 0.79, 0.91];
 const EDGE_BLUE: [f32; 3] = [0.71, 0.89, 0.96];
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Face {
     North,
     East,
@@ -141,7 +141,37 @@ pub fn append_waves(
                     && pitch >= SHALLOW_ARC_PITCH
                     && limit - out.len() >= 3
                 {
-                    shallow_arc(out, pane, tile, pitch, face, c.water_mu, cycle, key);
+                    // At close zoom the same marked face on adjacent shallow
+                    // cells can share a crest seam. The fallback stays the
+                    // old independent taper at isolated pools and corners.
+                    let horizontal = matches!(face, Face::North | Face::South);
+                    let (tx, ty) = if horizontal { (1, 0) } else { (0, 1) };
+                    let matched = [-1, 1].map(|offset| {
+                        if stride != 1 {
+                            return false;
+                        }
+                        let (nx, ny) = (x + offset * tx, y + offset * ty);
+                        at(nx, ny).is_some_and(|c| liquid(c) && c.water_mu < SHALLOW_MAX_MU)
+                            && CARDINALS.iter().find_map(|&(side, dx, dy)| {
+                                at(nx + dx, ny + dy)
+                                    .filter(|&bank| {
+                                        clear(bank)
+                                            && bank.water_mu == 0
+                                            && bank.material.is_solid()
+                                    })
+                                    .map(|_| side)
+                            }) == Some(face)
+                    });
+                    if matched.into_iter().any(|m| m) {
+                        let normal = if horizontal { y } else { x };
+                        let line_key =
+                            hash_domain(0x4142_5857, 0x464f_414d, face as u64, normal, 0, 0);
+                        let shared_cycle =
+                            (phase_s.rem_euclid(65536.0) * 0.31 + unit(line_key)).fract();
+                        stitched_crest(out, pane, tile, pitch, face, matched, shared_cycle);
+                    } else {
+                        shallow_arc(out, pane, tile, pitch, face, c.water_mu, cycle, key);
+                    }
                     continue;
                 }
                 // The contact strip stays wholly inside the sampled liquid.
@@ -199,6 +229,40 @@ fn coast_rect(face: Face, l: f32, r: f32, c: f32, d: f32) -> [f32; 4] {
         Face::East => [1. - d, l, 1. - c, r],
         Face::South => [l, 1. - d, r, 1. - c],
         Face::West => [c, l, d, r],
+    }
+}
+
+/// The two seam pieces have identical screen-normal bounds and tint on
+/// neighboring authoritative cells. A soft body separates those shoulders.
+#[allow(clippy::too_many_arguments)]
+fn stitched_crest(
+    out: &mut Vec<LumenQuadInstance>,
+    pane: [u16; 2],
+    tile: [f32; 2],
+    pitch: f32,
+    face: Face,
+    [low, high]: [bool; 2],
+    cycle: f32,
+) {
+    let swell = (std::f32::consts::PI * cycle).sin();
+    let retreat = 0.045 + 0.12 * cycle;
+    let thick = (0.035 + 0.018 * swell).max(0.7 / pitch);
+    let alpha = 0.18 + 0.18 * swell;
+    let tint = [0.64, 0.88, 0.91];
+    for (l, r, lift, opacity) in [
+        (if low { 0.0 } else { 0.17 }, 0.33, 0.0, alpha * 0.80),
+        (0.31, 0.69, 0.018 * swell, alpha),
+        (0.67, if high { 1.0 } else { 0.83 }, 0.0, alpha * 0.80),
+    ] {
+        push(
+            out,
+            pane,
+            tile,
+            pitch,
+            coast_rect(face, l, r, retreat + lift, retreat + lift + thick),
+            tint,
+            opacity,
+        );
     }
 }
 
@@ -382,6 +446,69 @@ mod tests {
         let mut capped = vec![a[0]; MAX_FRAME_QUADS - 2];
         assert_eq!(append_waves(32, camera, pane, 0.7, get, &mut capped), 1);
         assert_eq!(capped.len(), MAX_FRAME_QUADS - 1);
+    }
+
+    #[test]
+    fn true_neighbor_banks_share_foam_and_frozen_gap_breaks_only_its_run() {
+        use eidolith::entropy::EntropyMaterial;
+        let cam = Camera::fit(32, PANE);
+        let o = cam.origin(PANE);
+        let pitch = cam.pitch();
+        let seam = o[0] + 16.0 * pitch;
+        // Width 3 shallow inlet with genuine solid dry north banks.
+        let fixture = |x, y, ice| {
+            Some(EntropyCell {
+                water_mu: if y == 12 && (15..=17).contains(&x) {
+                    82
+                } else {
+                    0
+                },
+                ice_mu: u32::from(ice && x == 16 && y == 12),
+                material: EntropyMaterial::Sand,
+                ..EntropyCell::default()
+            })
+        };
+        let live = collect(cam, 0.4, |x, y| fixture(x, y, false));
+        let moved = collect(cam, 0.8, |x, y| fixture(x, y, false));
+        let gap = collect(cam, 0.4, |x, y| fixture(x, y, true));
+        assert_eq!(live.len(), 9);
+        assert_eq!(moved.len(), 9);
+        assert_eq!(gap.len(), 6);
+        assert_ne!(moved, live);
+        let matches = |q: &[LumenQuadInstance]| {
+            q.iter().any(|a| {
+                a.x1 == seam
+                    && q.iter().any(|b| {
+                        b.x0 == seam && a.y0 == b.y0 && a.y1 == b.y1 && a.ta == b.ta && a.tr == b.tr
+                    })
+            })
+        };
+        assert!(matches(&live) && matches(&moved));
+        assert!(!matches(&gap));
+        // Ablate just the stitch by restoring the original independent
+        // near-water geometry on the same known bank cells, phase and pane.
+        let mut independent = Vec::new();
+        for x in 15..=17 {
+            let key = hash_domain(0x4142_5857, 0x5741_5645, 0, x, 12, 0);
+            let cycle = (0.4 * 0.31 + unit(key) * 7.0).fract();
+            shallow_arc(
+                &mut independent,
+                PANE,
+                [o[0] + x as f32 * pitch, o[1] + 12.0 * pitch],
+                pitch,
+                Face::North,
+                82,
+                cycle,
+                key,
+            );
+        }
+        assert_eq!(independent.len(), live.len());
+        assert!(!matches(&independent));
+        let north = o[1] + 12.0 * pitch;
+        assert!(live
+            .iter()
+            .chain(&gap)
+            .all(|q| q.flags == 0 && q.y0 >= north && q.y1 <= north + pitch));
     }
 
     #[test]

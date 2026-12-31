@@ -482,3 +482,22 @@ An ABJ4 world uses ordinary portable replay, not the optional local
 cache. Native tests checked an obstruction detour, paid crop harvest,
 same-byte cold replay, invalid versions, and actual HUD picks. This is
 not a replacement for live Android touch and lifecycle testing.
+
+## Fixed visual QA references
+
+Reuse the native Wildsong habitat capture (Ring 64, seed 4507) and the
+same-camera Aether Drift family comparison (seed 9181). The point is to
+check readability at normal play scale before inspecting a close-up: a new
+species should have a distinct silhouette without borrowing a different
+game's palette or obscuring its tile and water boundaries. Compare paused
+same-seed, same-camera native frames when evaluating a single visual change;
+preserve unrelated actors, state bytes and palette. These are internal
+comparison candidates, not approval of an art direction from the player.
+
+The joined shallow-water foam was checked against the previous renderer
+on real seed 9181 terrain at fixed tick, camera and phase. Five internal
+seams joined across six adjacent wet cells at a dry sand bank. Only the
+foam layer changed: 696 offscreen pixels fell entirely within affected
+wave quads, with identical terrain, atlas, draw count and saved world.
+This improves the contact animation at close zoom; it does not smooth
+terrain outlines or imply fluid-velocity modeling or phone frame pacing.
