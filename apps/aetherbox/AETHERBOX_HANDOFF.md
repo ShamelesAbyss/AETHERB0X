@@ -8,7 +8,7 @@ modules; it is distinct from the stock Android SDK archive.
 
 | Scope | Current evidence | Still not established |
 |---|---|---|
-| 1 • Foundation/world | Six alternate top-down layouts based on WorldForge lattice; NEXUS/CHRONOS tick ownership; closed ENTROPY grid; ATLAS edits; CHROMA-seeded conservative canopy substrate changes; actual VI strata survey and VII strip cache; identical repeated 1,000-tick host outputs. | Live WSI, cross-platform float bake parity, world-scale reactive hydrology and all requested terrain material channels (including acid). |
+| 1 • Foundation/world | Six alternate top-down layouts based on WorldForge lattice; NEXUS/CHRONOS tick ownership; closed ENTROPY grid; ATLAS edits; CHROMA-seeded conservative canopy substrate changes; actual VI strata survey and VII strip cache; identical repeated 1,000-tick host outputs. | Visible window and physical device WSI, cross-platform float bake parity, world-scale reactive hydrology and parity across all reactive terrain channels. Aethermire is a bounded fantasy corrosion mechanic. |
 | 2 • Bestiary/visuals | Original model-derived atlas, actual LUMEN draw/readback and texture ablation on software Vulkan; real ETHELIA spawns, offspring, life stages, actual wetland disruption and extinction, portable cards. There are 12 live creature types. An alternate real 10,000-actor game mode reproduces whole-world bytes, including LOD commands. Specimen Studio authors all 51 engine-preferred kingdom/plan pairs and exports exact ETH1 v2 cards and procedural portraits. | Studio cards are not arbitrary playable spawns. Full live taxonomy, cross-registry ecology, thermal budgets and visual LOD on hardware remain unverified. |
 | 3 • Kingdoms/combat | Four baselines plus eligible Lantern Kin charters; actual finite harvest and paid workshop upgrades; real treaty/war and contact checks; naval migration and hostile raids preserve the same existing resident through real channel movement; a truce or flood can send the resident home. Native articulated calamities use EIDOLITH projectile contacts. | Full naval warfare, broader culture/technology tree and identity/animation polish. |
 | 4 • Powers/UI | Ten independently configured environmental ages, functional procedural six-tab HUD, real brushes/directions/shapes, real selective destruction, typed trait edits and magical states, native boss possession, gale movement, bounded cellular runes and two-tap naval orders. | Every long-tail power in the master directive and consistent interaction parity across hosts. |
@@ -141,3 +141,24 @@ The separate actual 10,000-actor headless WSI gate admits and observes
 10,000 live actors on each of eight presents across the two extents, with
 192 actors advanced per tick (1,536 summed budgeted steps). It is not
 10,000 drawn actors, not measured Android FPS, and not a panel timestamp.
+
+Frozen `4af9342` passed 217 app tests, real command protocol, 25 paired
+replays (75 byte-identical output pairs), cold rehearsal, both upstream
+reconstruction suites, software Vulkan readback, and both native
+headless present gates. The exact-source run failed the warnings-as-errors
+gate on a collapsible match in age history validation. `a303637` addresses
+that diagnostic without changing the validation policy. The earlier run
+is not a complete qualification of the corrected revision. Visible desktop
+WSI and physical Android were skipped.
+
+The staged core reader now reopens selected native owners and reproduces an
+actual next civic/terrain/clock tick. It rejects altered nested atlas data,
+discordant era state, and calamity transcripts it cannot yet restore. A
+real quarry-and-forestry workshop must have its existing debit verified;
+the staged read never debits the restored stock again. These are component
+proofs, not a general save upgrade.
+
+The continuous procedural score core renders original 48 kHz stereo in
+bounded blocks. Its tests confirm deterministic output across different
+block splits, a smooth actual Frostveil transition and muting. It uses
+ETHELIA-generated timbres; Android playback is a separate gate.

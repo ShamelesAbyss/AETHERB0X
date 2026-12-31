@@ -1,15 +1,20 @@
-//! Internal producer proof: collect bounded real owners from one live World.
-//! This only emits a staged checkpoint, not an ABJ replacement or World restore.
+//! Internal producer and partial core reader for bounded live owners.
+//! This stages data only, not an ABJ replacement or World restore.
 //! Theatre histories and host state not claimed by individual codecs are
 //! deliberately excluded. Active/previous calamities need the opt-in tape
 //! recorder before they can be accepted here.
 use crate::{
     atlas_projection::{AtlasProjection, ProjectionError},
-    checkpoint_sections::{encode_sections, Binding, SectionError, SectionTag},
+    biome_creep::BiomeCreep,
+    checkpoint_sections::{
+        decode_sections, encode_sections, Binding, SectionError, SectionTag, Sections,
+    },
     era_checkpoint::{EraCheckpoint, EraCheckpointError},
-    realm_capsule::{encode_realm_capsule, CapsuleError},
+    industry::{CraftReceipt, Industry, IndustryCheckpointError},
+    realm_capsule::{decode_realm_capsule, encode_realm_capsule, CapsuleError, RealmCapsule},
     World,
 };
+use eidolith::atlas::AtlasStreamer;
 use std::fmt;
 
 #[derive(Debug)]
@@ -19,6 +24,12 @@ pub enum StagedWorldError {
     Atlas(ProjectionError),
     Era(EraCheckpointError),
     Envelope(SectionError),
+    Biome,
+    EraPowerMismatch,
+    TickMismatch,
+    Industry(IndustryCheckpointError),
+    IndustryTownMismatch,
+    NeedDebitVerifier,
 }
 impl fmt::Display for StagedWorldError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -94,13 +105,124 @@ pub fn capture_staged_world(world: &World) -> Result<Vec<u8>, StagedWorldError> 
     encode_sections(binding, &borrowed).map_err(StagedWorldError::Envelope)
 }
 
+/// Independently decoded core subset. This is not sufficient to install a
+/// live realm. Optional owner sections are still available as borrowed
+/// bytes; they are not activated, semantically checked, or discarded here.
+pub struct StagedCore<'a> {
+    pub capsule: RealmCapsule,
+    pub era: Option<EraCheckpoint>,
+    pub biome: BiomeCreep,
+    pub atlas_projection: AtlasProjection,
+    pub atlas: AtlasStreamer,
+    pub industry: Option<Industry>,
+    sections: Sections<'a>,
+}
+
+impl<'a> StagedCore<'a> {
+    /// Enumerate exact sections still needing owner-specific restore. This
+    /// reader deliberately does not infer missing logs or reset their state.
+    pub fn unrestored_sections(&self) -> impl Iterator<Item = (SectionTag, &'a [u8])> + '_ {
+        self.sections.iter().filter(|(tag, _)| {
+            !matches!(
+                tag,
+                SectionTag::GroundCivicAge
+                    | SectionTag::BiomeSubstrate
+                    | SectionTag::AtlasOverrides
+                    | SectionTag::Industry
+                    | SectionTag::EraHistory
+            )
+        })
+    }
+}
+
+/// Stage approved checkpoint bytes without touching a running world. A
+/// paid workshop requires an authoritative read-only proof per exact debit.
+/// No fabricated stock transfer is performed here.
+pub fn decode_core<'a>(
+    bytes: &'a [u8],
+    binding: Binding,
+    verify_debit: Option<&dyn Fn(&CraftReceipt) -> bool>,
+) -> Result<StagedCore<'a>, StagedWorldError> {
+    let sections = decode_sections(bytes, binding).map_err(StagedWorldError::Envelope)?;
+    if sections.get(SectionTag::CalamityTranscript).is_some() {
+        return Err(StagedWorldError::CalamityHistory);
+    }
+    let needed = |tag| {
+        sections
+            .get(tag)
+            .ok_or(StagedWorldError::Envelope(SectionError::MissingRequired(
+                tag,
+            )))
+    };
+    let capsule = decode_realm_capsule(
+        needed(SectionTag::GroundCivicAge)?,
+        binding.side,
+        binding.seed,
+    )
+    .map_err(StagedWorldError::GroundCivic)?;
+    if capsule.tick() != binding.tick {
+        return Err(StagedWorldError::TickMismatch);
+    }
+    let era = sections
+        .get(SectionTag::EraHistory)
+        .map(|payload| EraCheckpoint::decode(payload, binding.tick))
+        .transpose()
+        .map_err(StagedWorldError::Era)?;
+    if era
+        .as_ref()
+        .is_some_and(|e| e.power().encode() != capsule.age.encode())
+    {
+        return Err(StagedWorldError::EraPowerMismatch);
+    }
+    let biome = BiomeCreep::decode_substrate(needed(SectionTag::BiomeSubstrate)?)
+        .ok_or(StagedWorldError::Biome)?;
+    let atlas_projection = AtlasProjection::decode(needed(SectionTag::AtlasOverrides)?)
+        .map_err(StagedWorldError::Atlas)?;
+    let industry = if let Some(payload) = sections.get(SectionTag::Industry) {
+        let mut town_mismatch = false;
+        let verified = Industry::decode_checkpoint_verified(payload, binding.tick, |receipt| {
+            if !capsule
+                .civic
+                .towns()
+                .iter()
+                .any(|t| t.id == receipt.town_id && t.culture == receipt.culture)
+            {
+                town_mismatch = true;
+                return false;
+            }
+            verify_debit.is_some_and(|proof| proof(receipt))
+        });
+        Some(match verified {
+            Ok(state) => state,
+            Err(IndustryCheckpointError::DebitUnverified) if town_mismatch => {
+                return Err(StagedWorldError::IndustryTownMismatch);
+            }
+            Err(IndustryCheckpointError::DebitUnverified) if verify_debit.is_none() => {
+                return Err(StagedWorldError::NeedDebitVerifier);
+            }
+            Err(other) => return Err(StagedWorldError::Industry(other)),
+        })
+    } else {
+        None
+    };
+    let atlas = atlas_projection
+        .restore(binding.seed, binding.side)
+        .map_err(StagedWorldError::Atlas)?;
+    Ok(StagedCore {
+        capsule,
+        era,
+        biome,
+        atlas_projection,
+        atlas,
+        industry,
+        sections,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        biome_creep::BiomeCreep, checkpoint_sections::decode_sections, civilizations::Culture,
-        realm_capsule::decode_realm_capsule, Input, Preset, Tool,
-    };
+    use crate::{civilizations::Culture, Input, Preset, Tool};
 
     #[test]
     fn actual_world_produces_bound_reopenable_owner_sections_without_mutation() {
@@ -161,5 +283,226 @@ mod tests {
         assert_eq!(world.canonical_bytes().unwrap(), original);
         bytes[40] ^= 1;
         assert!(decode_sections(&bytes, binding).is_err());
+    }
+
+    #[test]
+    fn core_stages_exact_native_tick_and_reports_unrestored_owners() {
+        use eidolith::entropy::{EntropyCell, EntropyMaterial};
+        let mut world = World::new(4507, Preset::BoxWorld, 32).unwrap();
+        for y in 13..=19 {
+            for x in 13..=19 {
+                world
+                    .surface
+                    .set_cell(
+                        x,
+                        y,
+                        EntropyCell {
+                            material: EntropyMaterial::Timber,
+                            vegetation_mu: 960,
+                            fuel_mu: 800,
+                            soil_moisture_mu: 550,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+            }
+        }
+        let town = world.found(Culture::Dawnfolk, 16, 16).unwrap();
+        world
+            .apply(Input {
+                tick: 0,
+                x: 3,
+                y: 4,
+                tool: Tool::Rain,
+            })
+            .unwrap();
+        world
+            .apply(Input {
+                tick: 0,
+                x: 3,
+                y: 4,
+                tool: Tool::Paint(EntropyMaterial::Soil),
+            })
+            .unwrap();
+        for _ in 0..2 {
+            world.advance().unwrap();
+        }
+        let seed = world.seed();
+        let binding = Binding {
+            side: 32,
+            seed,
+            tick: world.tick(),
+        };
+        let bytes = capture_staged_world(&world).unwrap();
+        let mut core = decode_core(&bytes, binding, None).unwrap();
+        assert_eq!(core.capsule.civic.towns()[0].id, town);
+        assert_eq!(
+            core.atlas.sample_authoritative(3, 4).unwrap(),
+            EntropyMaterial::Soil as u16
+        );
+        assert!(core.era.is_some() && core.industry.is_some());
+        let tags: Vec<_> = core.unrestored_sections().map(|(k, _)| k).collect();
+        assert_eq!(
+            tags,
+            [SectionTag::Bestiary, SectionTag::Mire, SectionTag::Rune]
+        );
+
+        // Only the selected native owners are replayed here; world FX,
+        // schedulers and other registries are not admitted into this proof.
+        core.biome.step(&mut core.capsule.ground.surface).unwrap();
+        core.capsule.ground.surface.step_tick(None).unwrap();
+        core.capsule.ground.clock.step_tick(None).unwrap();
+        let tick = core.capsule.tick();
+        let ground = std::cell::RefCell::new(&mut core.capsule.ground.surface);
+        core.capsule.civic.step_measured(
+            tick,
+            |x, y| ground.borrow().get_cell(i32::from(x), i32::from(y)),
+            |id| core.industry.as_ref().unwrap().equipment(id),
+            |x, y, job, amount| crate::harvest_real(&mut ground.borrow_mut(), x, y, job, amount),
+        );
+        world.advance().unwrap();
+        assert_eq!(tick, world.tick());
+        assert_eq!(
+            core.capsule.civic.state_hash(),
+            world.civilizations.state_hash()
+        );
+        assert_eq!(
+            core.capsule.ground.surface.encode_ent1().unwrap(),
+            world.surface.encode_ent1().unwrap()
+        );
+        assert_eq!(
+            core.capsule.ground.clock.encode_chr1().unwrap(),
+            world.clock.encode_chr1().unwrap()
+        );
+
+        let view = decode_sections(&bytes, binding).unwrap();
+        let replacing = |target, replacement: &[u8]| {
+            let entries = view
+                .iter()
+                .map(|(tag, payload)| (tag, if tag == target { replacement } else { payload }))
+                .collect::<Vec<_>>();
+            encode_sections(binding, &entries).unwrap()
+        };
+        let mut invalid_atlas = view.get(SectionTag::AtlasOverrides).unwrap().to_vec();
+        *invalid_atlas.last_mut().unwrap() ^= 1;
+        assert!(matches!(
+            decode_core(
+                &replacing(SectionTag::AtlasOverrides, &invalid_atlas),
+                binding,
+                None
+            ),
+            Err(StagedWorldError::Atlas(ProjectionError::Checksum))
+        ));
+        let mut age_bytes = [0; 9];
+        age_bytes[0] = crate::powers::Age::Seedtide as u8;
+        let different_era = EraCheckpoint::capture(
+            binding.tick,
+            crate::powers::PowerState::decode(&age_bytes, binding.tick).unwrap(),
+            None,
+            [crate::AgeChange {
+                tick: 0,
+                previous: crate::powers::Age::Stillglass,
+                next: crate::powers::Age::Seedtide,
+            }],
+        )
+        .unwrap()
+        .encode();
+        assert!(matches!(
+            decode_core(
+                &replacing(SectionTag::EraHistory, &different_era),
+                binding,
+                None
+            ),
+            Err(StagedWorldError::EraPowerMismatch)
+        ));
+        let mut forbidden: Vec<_> = view.iter().collect();
+        forbidden.insert(
+            forbidden.len() - 1,
+            (SectionTag::CalamityTranscript, b"TEST"),
+        );
+        let forbidden = encode_sections(binding, &forbidden).unwrap();
+        assert!(matches!(
+            decode_core(&forbidden, binding, None),
+            Err(StagedWorldError::CalamityHistory)
+        ));
+    }
+
+    #[test]
+    fn already_paid_real_workshop_requires_a_read_only_receipt_match() {
+        use eidolith::entropy::EntropyMaterial;
+        let mut world = World::new(2, Preset::BoxWorld, 32).unwrap();
+        let input = |world: &mut World, x, y, tool| {
+            world
+                .apply(Input {
+                    tick: world.tick(),
+                    x,
+                    y,
+                    tool,
+                })
+                .unwrap();
+        };
+        let patch = |world: &mut World, material| {
+            for y in 13u16..=19 {
+                for x in 7u16..=13 {
+                    if x.abs_diff(10) + y.abs_diff(16) <= 3 {
+                        input(world, x, y, Tool::Paint(material));
+                    }
+                }
+            }
+        };
+        for _ in 0..3 {
+            input(&mut world, 10, 16, Tool::Raise);
+        }
+        patch(&mut world, EntropyMaterial::Timber);
+        let town = world.found(Culture::Stonekin, 10, 16).unwrap();
+        let mut current = EntropyMaterial::Timber;
+        for _ in 0..48 {
+            let t = world.civilizations().towns()[0];
+            let next = if t.wood < 12 || t.food < u16::from(t.residents) * 6 + 8 {
+                EntropyMaterial::Timber
+            } else {
+                EntropyMaterial::Stone
+            };
+            if next != current || (next == EntropyMaterial::Timber && world.tick() % 2 == 0) {
+                current = next;
+                patch(&mut world, current);
+            }
+            world.advance().unwrap();
+            if !world.craft_receipts().is_empty() {
+                break;
+            }
+        }
+        assert!(
+            !world.craft_receipts().is_empty(),
+            "no genuine workshop: {:?}",
+            world.civilizations().towns()
+        );
+        let binding = Binding {
+            side: 32,
+            seed: world.seed(),
+            tick: world.tick(),
+        };
+        let staged = capture_staged_world(&world).unwrap();
+        assert!(matches!(
+            decode_core(&staged, binding, None),
+            Err(StagedWorldError::NeedDebitVerifier)
+        ));
+        assert!(matches!(
+            decode_core(&staged, binding, Some(&|_| false)),
+            Err(StagedWorldError::Industry(
+                IndustryCheckpointError::DebitUnverified
+            ))
+        ));
+        let good = decode_core(
+            &staged,
+            binding,
+            Some(&|receipt| world.craft_receipts().contains(receipt)),
+        )
+        .unwrap();
+        assert_eq!(
+            good.industry.unwrap().tier(town),
+            world.industry().tier(town)
+        );
+        assert_eq!(good.capsule.civic.towns(), world.civilizations().towns());
     }
 }

@@ -8,6 +8,7 @@ pub mod biome_creep;
 pub mod calamities;
 pub mod calamity_tape;
 pub mod checkpoint_sections;
+pub mod choir_stream;
 pub mod civilizations;
 pub mod crop_plots;
 pub mod era_checkpoint;
