@@ -7,6 +7,7 @@ pub mod biome_creep;
 pub mod calamities;
 pub mod civilizations;
 pub mod exotics;
+pub mod field_specimens;
 pub mod gales;
 pub mod godcraft;
 pub mod hud;
@@ -28,6 +29,7 @@ pub mod studio;
 pub mod studio_species_page;
 pub mod studio_view;
 pub mod terrain;
+pub mod tide_call;
 pub mod trait_book;
 pub mod trait_cards;
 pub mod view;
@@ -70,6 +72,9 @@ pub enum WorldError {
     GaleRejected(gales::GaleError),
     BiomeRejected(biome_brush::BiomeReject),
     MireRejected(aethermire::MireError),
+    TideRejected(tide_call::TideError),
+    FieldRejected(field_specimens::FieldError),
+    StudioRejected(specimen_studio::StudioError),
     Atlas(AtlasError),
     Entropy(EntropyError),
     Chronos(ChronosError),
@@ -171,6 +176,8 @@ pub struct World {
     exotics: Option<exotics::ExtraFauna>,
     runes: runic_patterns::RunicPatterns,
     mire: aethermire::Aethermire,
+    field: Option<field_specimens::FieldSpecimens>,
+    field_previous: BTreeMap<u64, (u16, u16)>,
     fx: world_fx::WorldFx,
     fx_serial: u64,
 }
@@ -246,6 +253,8 @@ impl World {
             exotics: None,
             runes: runic_patterns::RunicPatterns::default(),
             mire: aethermire::Aethermire::new(side).map_err(WorldError::MireRejected)?,
+            field: None,
+            field_previous: BTreeMap::new(),
             fx: world_fx::WorldFx::default(),
             fx_serial: 1,
         })
@@ -274,7 +283,7 @@ impl World {
         x: u16,
         y: u16,
     ) -> Result<u64, bestiary::BestiaryError> {
-        if self.exotic_occupies(x, y) {
+        if self.exotic_occupies(x, y) || self.field_occupies(x, y) {
             return Err(bestiary::BestiaryError::Occupied);
         }
         let cell = self.cell(x, y).ok_or(bestiary::BestiaryError::Bounds)?;
@@ -306,6 +315,81 @@ impl World {
         }
         self.age = changed;
         Ok(applied)
+    }
+
+    pub fn field(&self) -> Option<&field_specimens::FieldSpecimens> {
+        self.field.as_ref()
+    }
+
+    pub fn field_previous_tile(&self, id: u64) -> Option<(u16, u16)> {
+        self.field_previous.get(&id).copied()
+    }
+
+    fn field_occupies(&self, x: u16, y: u16) -> bool {
+        self.field.as_ref().is_some_and(|field| {
+            field
+                .individuals()
+                .any(|specimen| specimen.tile() == (x, y))
+        })
+    }
+
+    pub fn deploy_specimen(
+        &mut self,
+        entry: specimen_studio::CatalogEntry,
+        stage: eidolith_ethelia::blueprint::DevelopmentalStage,
+        design: u32,
+        x: u16,
+        y: u16,
+    ) -> Result<u64, WorldError> {
+        if self.population.is_some() {
+            return Err(WorldError::AuthorityMismatch);
+        }
+        let tick = self.tick();
+        let card = specimen_studio::author(self.seed, design, entry, stage)
+            .map_err(WorldError::StudioRejected)?
+            .card;
+        let surface = &self.surface;
+        let regular = &self.bestiary;
+        let exotics = self.exotics.as_ref();
+        let occupied = |x, y| {
+            regular.individuals().any(|a| (a.x, a.y) == (x, y))
+                || exotics.is_some_and(|r| r.individuals().any(|a| (a.x, a.y) == (x, y)))
+        };
+        let terrain = |x, y| surface.get_cell(i32::from(x), i32::from(y));
+        if let Some(field) = self.field.as_mut() {
+            field
+                .deploy(entry, &card.export_eth1(), x, y, terrain, occupied)
+                .map_err(WorldError::FieldRejected)
+        } else {
+            let mut active = field_specimens::FieldSpecimens::new(self.side, tick)
+                .map_err(WorldError::FieldRejected)?;
+            let id = active
+                .deploy(entry, &card.export_eth1(), x, y, terrain, occupied)
+                .map_err(WorldError::FieldRejected)?;
+            self.field = Some(active);
+            Ok(id)
+        }
+    }
+
+    pub fn cast_tide(
+        &mut self,
+        spec: tide_call::TideSpec,
+    ) -> Result<tide_call::TideReceipt, WorldError> {
+        let plan = tide_call::plan(spec, self.side, |x, y| self.cell(x, y))
+            .map_err(WorldError::TideRejected)?;
+        for ((x, y), cell) in plan.edits {
+            self.surface.set_cell(i32::from(x), i32::from(y), cell)?;
+        }
+        if plan.receipt.moved_mu > 0 {
+            self.note_sound(spec.x, soundscape::EventKind::Water);
+            self.record_fx(
+                [spec.x, spec.y],
+                world_fx::FxKind::Splash,
+                plan.receipt.changed_tiles,
+                None,
+            );
+        }
+        Ok(plan.receipt)
     }
 
     pub fn mire(&self) -> &aethermire::Aethermire {
@@ -347,7 +431,7 @@ impl World {
         if self.population.is_some() {
             return Err(WorldError::AuthorityMismatch);
         }
-        if self.bestiary.individuals().any(|a| a.x == x && a.y == y) {
+        if self.field_occupies(x, y) || self.bestiary.individuals().any(|a| a.x == x && a.y == y) {
             return Err(WorldError::ExoticRejected(exotics::ExtraError::Occupied));
         }
         let cell = self.cell(x, y).ok_or(WorldError::OutOfBounds)?;
@@ -511,6 +595,7 @@ impl World {
             || requested == 0
             || self.population.is_some()
             || self.exotics.is_some()
+            || self.field.is_some()
             || self.bestiary.individuals().len() != 0
         {
             return Err(WorldError::PopulationRejected(
@@ -547,7 +632,7 @@ impl World {
     }
 
     pub fn relocate(&mut self, id: u64, x: u16, y: u16) -> Result<(), WorldError> {
-        if self.exotic_occupies(x, y) {
+        if self.exotic_occupies(x, y) || self.field_occupies(x, y) {
             return Err(WorldError::TraitRejected(bestiary::BestiaryError::Occupied));
         }
         let cell = self.cell(x, y).ok_or(WorldError::OutOfBounds)?;
@@ -562,7 +647,7 @@ impl World {
         if self.population.is_some() {
             return Err(WorldError::TraitRejected(bestiary::BestiaryError::Capacity));
         }
-        if self.exotic_occupies(x, y) {
+        if self.exotic_occupies(x, y) || self.field_occupies(x, y) {
             return Err(WorldError::TraitRejected(bestiary::BestiaryError::Occupied));
         }
         let cell = self.cell(x, y).ok_or(WorldError::OutOfBounds)?;
@@ -748,7 +833,7 @@ impl World {
         if self.population.is_some() {
             return Err(bestiary::BestiaryError::Capacity);
         }
-        if self.exotic_occupies(x, y) {
+        if self.exotic_occupies(x, y) || self.field_occupies(x, y) {
             return Err(bestiary::BestiaryError::Occupied);
         }
         let id = self.bestiary.spawn(kind, x, y, cell)?;
@@ -939,13 +1024,19 @@ impl World {
             .flat_map(exotics::ExtraFauna::individuals)
             .map(|a| (a.x, a.y))
             .collect();
+        let field_sites: BTreeSet<_> = self
+            .field
+            .iter()
+            .flat_map(field_specimens::FieldSpecimens::individuals)
+            .map(field_specimens::FieldSpecimen::tile)
+            .collect();
         self.previous_animals = self
             .bestiary
             .individuals()
             .map(|a| (a.id, (a.x, a.y)))
             .collect();
         let bestiary_tick = self.bestiary.step(tick, |x, y| {
-            if exotic_sites.contains(&(x, y)) {
+            if exotic_sites.contains(&(x, y)) || field_sites.contains(&(x, y)) {
                 None
             } else {
                 surface.get_cell(i32::from(x), i32::from(y))
@@ -955,12 +1046,33 @@ impl World {
             self.previous_exotics = registry.individuals().map(|a| (a.id, (a.x, a.y))).collect();
             let core_sites: BTreeSet<_> = self.bestiary.individuals().map(|a| (a.x, a.y)).collect();
             registry.step(tick, |x, y| {
-                if core_sites.contains(&(x, y)) {
+                if core_sites.contains(&(x, y)) || field_sites.contains(&(x, y)) {
                     None
                 } else {
                     surface.get_cell(i32::from(x), i32::from(y))
                 }
             });
+        }
+        if let Some(field) = self.field.as_mut() {
+            let occupied: BTreeSet<_> = self
+                .bestiary
+                .individuals()
+                .map(|a| (a.x, a.y))
+                .chain(
+                    self.exotics
+                        .iter()
+                        .flat_map(exotics::ExtraFauna::individuals)
+                        .map(|a| (a.x, a.y)),
+                )
+                .collect();
+            let report = field
+                .step(
+                    tick,
+                    |x, y| surface.get_cell(i32::from(x), i32::from(y)),
+                    |x, y| occupied.contains(&(x, y)),
+                )
+                .map_err(WorldError::FieldRejected)?;
+            self.field_previous = report.moves.into_iter().map(|m| (m.id, m.from)).collect();
         }
         for kind in bestiary_tick.extinctions {
             if self.extinctions.len() >= 24 {
@@ -1111,6 +1223,11 @@ impl World {
         }
         if self.mire.cells().next().is_some() {
             let bytes = self.mire.encode();
+            out.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
+            out.extend_from_slice(&bytes);
+        }
+        if let Some(field) = self.field.as_ref() {
+            let bytes = field.encode();
             out.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
             out.extend_from_slice(&bytes);
         }

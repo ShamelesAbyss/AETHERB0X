@@ -772,6 +772,7 @@ impl WorldUi {
                 radius: self.hud.gale_radius(),
                 spin,
             },
+            Action::TideCall => Command::Tide(self.hud.tide_spec(x, y)),
             Action::Aethermire => Command::Aethermire { x, y },
             Action::ShepherdPull => Command::ShepherdPull { x, y },
             Action::RuneOfChance => Command::RuneOfChance { x, y },

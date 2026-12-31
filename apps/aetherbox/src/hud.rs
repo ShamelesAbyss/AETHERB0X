@@ -11,6 +11,7 @@ use crate::{
     journal::Brush,
     powers::{self, Age, BrushShape, Direction, Intensity, Power, PowerInput},
     runic_patterns::{Rule, Stamp},
+    tide_call::{TideReceipt, TideSpec, MAX_HALF_WIDTH, MAX_REACH},
     GaleReceipt, Input, Tool, World, WorldError,
 };
 use eidolith::{
@@ -94,6 +95,7 @@ pub enum Action {
     ShepherdPull,
     RuneOfChance,
     Aethermire,
+    TideCall,
     Found(Culture),
     Naval(VoyagePurpose),
     Diplomacy(Decree),
@@ -189,6 +191,7 @@ pub enum ActionResult {
     Pulled(PullReceipt),
     Chance(ChanceReceipt),
     Aethermire(u16),
+    Tide(TideReceipt),
     Settlement(u32),
     NavalOrigin(u32),
     NavalLaunched(VoyagePurpose),
@@ -463,6 +466,7 @@ fn entries(category: Category, paused: bool) -> Vec<Entry> {
             power(Power::Dryspell, "Dryspell"),
             power(Power::Thawtouch, "Thaw"),
             (Select(Action::Aethermire), "Aethermire"),
+            (Select(Action::TideCall), "Tide call"),
             (Select(Action::Gale(Spin::Clockwise)), "Gale CW"),
             (Select(Action::Gale(Spin::CounterClockwise)), "Gale CCW"),
         ],
@@ -582,6 +586,27 @@ impl Hud {
         self.brush().map_or(3, |b| b.radius.clamp(1, 7))
     }
 
+    /// Tide uses current Aim, Size and Force; its lane count does not consume
+    /// the generic brush shape. A Point caster affects one lane/one edge.
+    pub fn tide_spec(self, x: u16, y: u16) -> TideSpec {
+        let (half_width, reach, intensity) =
+            self.brush().map_or((1, 3, Intensity::Steady), |brush| {
+                (
+                    brush.radius.min(MAX_HALF_WIDTH),
+                    brush.radius.clamp(1, MAX_REACH),
+                    brush.intensity,
+                )
+            });
+        TideSpec {
+            x,
+            y,
+            direction: self.direction,
+            half_width,
+            reach,
+            intensity,
+        }
+    }
+
     pub fn naval_origin(self) -> Option<u32> {
         self.naval_origin
     }
@@ -694,6 +719,7 @@ impl Hud {
             ShepherdPull => "Shepherd pull",
             RuneOfChance => "Rune of chance",
             Aethermire => "Aethermire",
+            TideCall => "Tide call",
             Found(c) => c.name(),
             Naval(VoyagePurpose::Migration) => "Migration",
             Naval(VoyagePurpose::Raid) => "Raid",
@@ -717,6 +743,7 @@ impl Hud {
             Afflict(_) => "Tap a live creature",
             Ward | ReleaseControl => "Tap boss part",
             Drive => "Tap Flintskitter to steer",
+            TideCall => "Aim then tap existing water",
             _ => "Tap world",
         };
         format!("{name} / {hint}")
@@ -1026,6 +1053,7 @@ impl Hud {
             Action::ShepherdPull => ActionResult::Pulled(godcraft::shepherd_pull(world, x, y)?),
             Action::RuneOfChance => ActionResult::Chance(godcraft::rune_of_chance(world, x, y)?),
             Action::Aethermire => ActionResult::Aethermire(world.cast_mire(x, y)?),
+            Action::TideCall => ActionResult::Tide(world.cast_tide(self.tide_spec(x, y))?),
             Action::Found(culture) => world
                 .found(culture, x, y)
                 .map_or(ActionResult::Rejected, ActionResult::Settlement),
@@ -2371,5 +2399,104 @@ mod tests {
             ))
         ));
         assert_eq!(world.canonical_bytes().unwrap(), state);
+    }
+    #[test]
+    fn tide_call_uses_current_aim_size_and_force_and_moves_only_existing_water() {
+        let pane = [420, 390];
+        let mut hud = Hud::default();
+        let mut world = World::new(21, Preset::BoxWorld, 32).unwrap();
+        assert_eq!(
+            hud.tide_spec(10, 10),
+            TideSpec {
+                x: 10,
+                y: 10,
+                direction: Direction::East,
+                half_width: 1,
+                reach: 3,
+                intensity: Intensity::Steady
+            }
+        );
+        hit(
+            TargetMatching(|t| matches!(t, Target::Category(Category::Weather))),
+            &mut hud,
+            pane,
+        );
+        hit(
+            TargetMatching(|t| matches!(t, Target::Direction)),
+            &mut hud,
+            pane,
+        );
+        hit(
+            TargetMatching(|t| matches!(t, Target::Shape)),
+            &mut hud,
+            pane,
+        );
+        hit(
+            TargetMatching(|t| matches!(t, Target::Next)),
+            &mut hud,
+            pane,
+        );
+        hit(
+            TargetMatching(|t| matches!(t, Target::Intensity)),
+            &mut hud,
+            pane,
+        );
+        assert_eq!(
+            hud.tide_spec(10, 10),
+            TideSpec {
+                x: 10,
+                y: 10,
+                direction: Direction::South,
+                half_width: 0,
+                reach: 1,
+                intensity: Intensity::Grand
+            }
+        );
+        for _ in 0..4 {
+            if hud
+                .layout(pane)
+                .unwrap()
+                .buttons
+                .iter()
+                .any(|b| matches!(b.target, Target::Select(Action::TideCall)))
+            {
+                break;
+            }
+            hit(
+                TargetMatching(|t| matches!(t, Target::Next)),
+                &mut hud,
+                pane,
+            );
+        }
+        hit(
+            TargetMatching(|t| matches!(t, Target::Select(Action::TideCall))),
+            &mut hud,
+            pane,
+        );
+        let dry = EntropyCell {
+            material: EntropyMaterial::Soil,
+            ..EntropyCell::default()
+        };
+        world
+            .surface
+            .set_cell(
+                10,
+                10,
+                EntropyCell {
+                    water_mu: 500,
+                    pressure_head: 500,
+                    ..dry
+                },
+            )
+            .unwrap();
+        world.surface.set_cell(10, 11, dry).unwrap();
+        world.surface.set_cell(11, 10, dry).unwrap();
+        let total = world.surface.total_h2o_mu();
+        assert!(
+            matches!(hud.dispatch(&mut world,10,10).unwrap(),ActionResult::Tide(r) if r.moved_mu>0 && r.changed_tiles==2)
+        );
+        assert_eq!(world.surface.total_h2o_mu(), total);
+        assert!(world.cell(10, 11).unwrap().water_mu > 0);
+        assert_eq!(world.cell(11, 10), Some(dry));
     }
 }

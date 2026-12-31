@@ -71,3 +71,17 @@ The developer-only host protocol supports:
 See [the qualification ledger](AETHERBOX_HANDOFF.md) for revision-specific
 verification and outstanding goals. A passed software Vulkan proof is not
 a physical-device performance measurement.
+
+The field-validation path is narrower than authoring. It qualifies woodland
+hexapods, botanical walkers (or dormant rooted forms), a surface-mineral
+octopod and a pelagic swimmer. They keep exact ETH1 blueprints and distinct
+game IDs, move only onto suitable unoccupied tiles, and can die from
+habitat loss. Their world draw uses the tested, representative sprite page,
+not the exact unique phenotype shown by the portrait export. Developer
+host checks use FIELD, FIELD_CARD, FIELD_PNG and FIELD_FRAME; this does not
+imply that arbitrary designs can be placed via Android.
+
+Tide Call redirects existing surface water without creating any. Native
+water, lava and ice remain authoritative. Aethermire is an original bounded
+fictional overlay: it can lower native terrain durability, dissipates and
+is neutralized by water. Neither affects the stock engine's formats.

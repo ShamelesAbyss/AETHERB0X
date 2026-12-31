@@ -80,3 +80,84 @@ fn quad(
         flags,
     }
 }
+
+/// Add genuine field-registry actors to a view that has already bound the
+/// immutable representative page. Phenotype-specific stills use organism_png.
+pub fn append_field(
+    world: &crate::World,
+    page: &SpeciesPage,
+    camera: crate::view::Camera,
+    pane: [u16; 2],
+    progress: f32,
+    out: &mut Vec<LumenQuadInstance>,
+) -> usize {
+    let Some(field) = world.field() else {
+        return 0;
+    };
+    if pane.contains(&0) || camera.pitch() < 4.0 {
+        return 0;
+    }
+    let progress = if progress.is_finite() {
+        progress.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let start = out.len();
+    let origin = camera.origin(pane);
+    let pitch = camera.pitch();
+    let [w, h] = pane.map(f32::from);
+    for actor in field.individuals() {
+        if out.len() >= crate::view::MAX_FRAME_QUADS {
+            break;
+        }
+        let (x, y) = actor.tile();
+        let (old_x, old_y) = world.field_previous_tile(actor.id()).unwrap_or((x, y));
+        let moving = (x, y) != (old_x, old_y);
+        use crate::field_specimens::FieldMotion::Rooted;
+        let pose = if actor.motion() == Rooted {
+            SpeciesPose::IdleA
+        } else if moving && progress < 0.55 {
+            SpeciesPose::WalkA
+        } else if moving {
+            SpeciesPose::WalkB
+        } else if (world.tick() / 3 + actor.id()) % 2 == 0 {
+            SpeciesPose::IdleA
+        } else {
+            SpeciesPose::IdleB
+        };
+        let Some(source) = page.frame(actor.entry(), pose) else {
+            continue;
+        };
+        let px = f32::from(old_x) + (f32::from(x) - f32::from(old_x)) * progress + 0.50;
+        let py = f32::from(old_y) + (f32::from(y) - f32::from(old_y)) * progress + 0.85;
+        let size = (pitch * if actor.motion() == Rooted { 0.82 } else { 1.15 }).max(4.0);
+        let c = crate::studio_species_page::CONTENT as f32;
+        let [pivot_x, pivot_y] = source.pivot_px;
+        let mirror = x < old_x;
+        let x0 = origin[0] + px * pitch - size * (if mirror { c - pivot_x } else { pivot_x }) / c;
+        let y0 = origin[1] + py * pitch - size * pivot_y / c;
+        if x0 >= w || y0 >= h || x0 + size <= 0.0 || y0 + size <= 0.0 {
+            continue;
+        }
+        let [u0, v0, u1, v1] = source.uv();
+        let (u0, u1) = if mirror { (u1, u0) } else { (u0, u1) };
+        let l = x0.max(0.0);
+        let r = (x0 + size).min(w);
+        let t = y0.max(0.0);
+        let b = (y0 + size).min(h);
+        let uv = [
+            u0 + (u1 - u0) * (l - x0) / size,
+            v0 + (v1 - v0) * (t - y0) / size,
+            u0 + (u1 - u0) * (r - x0) / size,
+            v0 + (v1 - v0) * (b - y0) / size,
+        ];
+        let vigor = 0.7 + f32::from(actor.health()) * 0.003;
+        out.push(quad(
+            [l, t, r, b],
+            uv,
+            [vigor, vigor, 1.0, 1.0],
+            u32::from(TEX_SELECTOR),
+        ));
+    }
+    out.len() - start
+}

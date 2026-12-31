@@ -53,3 +53,22 @@ case compares complete files, not a displayed FPS/clock or a single state hash.
 
 This ledger is not release authorization. Exact source evidence and the
 mandatory milestone gates must pass before the first Android delivery.
+
+## Later evidence and known gaps
+
+- The native representative gallery contains 51 preferred designs and 204
+  mature frames. Two whole atlas bakes matched byte-for-byte. Stock Vulkan
+  binding 3/selector 4 proved pose changes and transparent pixels while the
+  journal and inspected terrain were unchanged.
+- Three actual field deployments passed a mixed-texture GPU check: woodland
+  hexapod, mineral octopod and pelagic swimmer. Disabling the species
+  descriptor changed zero pixels outside each actor. These are representative
+  rig sprites, not exact phenotype portraits. Public journal tests keep
+  exact cards, reject cross-registry occupation, and cold-replay gameplay
+  without enabling arbitrary taxa.
+- Aethermire and Tide Call use the authoritative game terrain; reactive
+  durability and conserved liquid move are independently journal-tested.
+- Android specimen preview/inspector compiled in the SDK35/NDK27 lane with
+  19 exports, ELF/ZIP 16 KiB alignment and nine passing host ABI tests.
+  No physical device was used, including the new surface/renderer recovery
+  path. Desktop mixed Vulkan evidence does not substitute for Android.

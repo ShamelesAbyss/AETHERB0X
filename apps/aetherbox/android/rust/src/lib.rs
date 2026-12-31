@@ -556,6 +556,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn android_specimen_pages_use_scene_texture_and_fixed_poses_without_mutating_world() {
+        let owner=ab_android_create(4507,0,false);
+        assert!(!owner.is_null());
+        unsafe {
+            assert_eq!(ab_android_action(owner,320,480,0,0.,0.,1.),1);
+            let before=own(owner).unwrap().world.canonical_bytes().unwrap();
+            let mut texture=vec![0u8;GALLERY_PAGE_BYTES];
+            assert_eq!(ab_android_gallery_atlas(texture.as_mut_ptr(),texture.len()-1),0);
+            assert_eq!(ab_android_gallery_atlas(texture.as_mut_ptr(),texture.len()),GALLERY_PAGE_BYTES);
+            assert!(texture.chunks_exact(4).any(|px|px[3]>0));
+            let mut repeated=vec![0u8;GALLERY_PAGE_BYTES];
+            assert_eq!(ab_android_gallery_atlas(repeated.as_mut_ptr(),repeated.len()),GALLERY_PAGE_BYTES);
+            assert_eq!(texture,repeated);
+            let mut f=vec![0.;GALLERY_QUADS*16];
+            let mut flags=vec![-1;GALLERY_QUADS];
+            let mut last=vec![];
+            for phase in 0..4 {
+                let n=ab_android_gallery_frame(320,480,phase,f.as_mut_ptr(),flags.as_mut_ptr(),GALLERY_QUADS);
+                assert_eq!(n,103);
+                assert_eq!(flags[..n].iter().filter(|&&f|f==4).count(),51);
+                assert!(flags[..n].iter().all(|&f|f==0||f==4));
+                let mut poses=vec![];
+                for (quad,flag) in f[..n*16].chunks_exact(16).zip(flags[..n].iter()) {
+                    assert!(quad.iter().all(|v|v.is_finite()));
+                    assert!(quad[0]>=0. && quad[1]>=0. && quad[2]<=320. && quad[3]<=480.);
+                    if *flag==4 {
+                        assert!(quad[4..8].iter().all(|v|(0.0..=1.0).contains(v)));
+                        poses.push(quad[4..8].to_vec());
+                    }
+                }
+                assert_ne!(last,poses);
+                last=poses;
+            }
+            assert_eq!(ab_android_gallery_frame(320,480,4,f.as_mut_ptr(),flags.as_mut_ptr(),GALLERY_QUADS),0);
+            assert_eq!(before,own(owner).unwrap().world.canonical_bytes().unwrap());
+            assert_eq!(ab_android_tick(owner),1);
+            ab_android_destroy(owner);
+        }
+    }
+
+    #[test]
     fn android_inspector_reads_rosters_and_never_changes_canonical_state() {
         use aetherbox::{bestiary::Kind, civilizations::Culture, exotics::Recipe};
 

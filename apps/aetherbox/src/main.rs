@@ -113,6 +113,17 @@ fn parse_op(line: &str) -> Result<Input, Box<dyn Error>> {
     })
 }
 
+fn parse_direction(s: &str) -> Result<aetherbox::powers::Direction, Box<dyn Error>> {
+    use aetherbox::powers::Direction::*;
+    Ok(match s {
+        "n" => North,
+        "e" => East,
+        "s" => South,
+        "w" => West,
+        _ => return Err("invalid direction".into()),
+    })
+}
+
 fn parse_tool(name: &str) -> Result<Tool, Box<dyn Error>> {
     Ok(match name {
         "raise" => Tool::Raise,
@@ -505,18 +516,12 @@ fn command(
             }
         }
         ["CAST", w, h, x, y, name, direction, shape, radius, intensity] => {
-            use aetherbox::powers::{BrushShape, Direction, Intensity};
+            use aetherbox::powers::{BrushShape, Intensity};
             let p = pane(w, h)?;
             let [x, y] = with_camera(camera, p)
                 .hit(side, p, pair(x, y)?)
                 .ok_or("outside world")?;
-            let direction = match *direction {
-                "n" => Direction::North,
-                "e" => Direction::East,
-                "s" => Direction::South,
-                "w" => Direction::West,
-                _ => return Err("invalid direction".into()),
-            };
+            let direction = parse_direction(direction)?;
             let shape = match *shape {
                 "point" => BrushShape::Point,
                 "disk" => BrushShape::Disk,
@@ -553,6 +558,18 @@ fn command(
                 receipt.changed, receipt.blocked
             )
             .into_bytes());
+        }
+        ["TIDE", x, y, direction, width, reach] => {
+            let spec = aetherbox::tide_call::TideSpec {
+                x: x.parse()?,
+                y: y.parse()?,
+                direction: parse_direction(direction)?,
+                half_width: width.parse()?,
+                reach: reach.parse()?,
+                intensity: aetherbox::powers::Intensity::Steady,
+            };
+            let r = journal.commit(state, Command::Tide(spec))?;
+            return Ok(format!("OK {r:?}\n").into_bytes());
         }
         ["MIRE", x, y] => {
             let receipt = journal.commit(
@@ -848,6 +865,28 @@ fn command(
             head.extend_from_slice(&bytes);
             return Ok(head);
         }
+        ["FIELD_FRAME", w, h] => {
+            let p = pane(w, h)?;
+            let c = camera.unwrap_or_else(|| Camera::fit(state.side(), p));
+            if studio.is_none() {
+                *studio = Some(aetherbox::studio::StudioAtlas::bake(state.seed())?);
+            }
+            let mut frame = aetherbox::presentation::styled_frame(
+                state,
+                studio.as_ref().ok_or("atlas unavailable")?,
+                c,
+                p,
+            );
+            aetherbox::specimen_gallery::append_field(
+                state,
+                aetherbox::specimen_gallery::page()?,
+                c,
+                p,
+                1.0,
+                &mut frame,
+            );
+            return Ok(packet_for(frame, p));
+        }
         ["SPECIES_PAGE"] => {
             let image = &aetherbox::specimen_gallery::page()?.image;
             let mut packet = b"ABA1".to_vec();
@@ -868,6 +907,46 @@ fn command(
                 pose,
             );
             return Ok(packet_for(frame, pane));
+        }
+        ["FIELD", x, y, kingdom, plan, stage, design] => {
+            let entry = aetherbox::specimen_studio::CatalogEntry::from_codes(
+                kingdom.parse()?,
+                plan.parse()?,
+            )
+            .ok_or("not an engine-preferred pairing")?;
+            let stage =
+                eidolith_ethelia::blueprint::DevelopmentalStage::try_from_u8(stage.parse()?)
+                    .ok_or("unknown stage")?;
+            let result = journal.commit(
+                state,
+                Command::DeploySpecimen {
+                    x: x.parse()?,
+                    y: y.parse()?,
+                    entry,
+                    stage,
+                    design: design.parse()?,
+                },
+            )?;
+            return Ok(format!("OK {result:?}\n").into_bytes());
+        }
+        ["FIELD_CARD", id] => {
+            let id = id.parse()?;
+            let actor = state
+                .field()
+                .and_then(|r| r.get(id))
+                .ok_or("no such field specimen")?;
+            return Ok(file_packet(b"ABEC", actor.card()));
+        }
+        ["FIELD_PNG", id, size] => {
+            let id = id.parse()?;
+            let actor = state
+                .field()
+                .and_then(|r| r.get(id))
+                .ok_or("no such field specimen")?;
+            return Ok(file_packet(
+                b"ABPN",
+                &aetherbox::snapshots::organism_png(actor.organism(), size.parse()?)?,
+            ));
         }
         ["BESTIARY_CATALOG"] => {
             use std::fmt::Write;
@@ -956,6 +1035,23 @@ fn file_packet(magic: &[u8; 4], payload: &[u8]) -> Vec<u8> {
 
 fn inspect_tile(state: &World, x: u16, y: u16) -> Result<Vec<u8>, Box<dyn Error>> {
     let c = state.cell(x, y).ok_or("outside world")?;
+    if let Some(actor) = state
+        .field()
+        .and_then(|field| field.individuals().find(|a| a.tile() == (x, y)))
+    {
+        let org = actor.organism();
+        return Ok(format!(
+            "OK field #{} {:?} {:?} HP={} age={} motion={:?} stage={:?}\n",
+            actor.id(),
+            actor.entry().kingdom,
+            actor.entry().plan,
+            actor.health(),
+            actor.age_ticks(),
+            actor.motion(),
+            org.blueprint.stage
+        )
+        .into_bytes());
+    }
     if let Some(a) = state
         .exotics()
         .and_then(|r| r.individuals().find(|a| a.x == x && a.y == y))

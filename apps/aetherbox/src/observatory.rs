@@ -49,6 +49,7 @@ pub struct Scene {
     pub regular_creatures: usize,
     pub exotic_creatures: usize,
     pub colony_creatures: usize,
+    pub field_creatures: usize,
     pub age: Age,
     pub active_voyages: usize,
     pub active_raids: usize,
@@ -68,6 +69,7 @@ pub fn scene(world: &World) -> Scene {
     let regular = creatures.len();
     let exotic = world.exotics().map_or(0, |r| r.individuals().len());
     let colony = world.population().map_or(0, |p| p.len());
+    let field = world.field().map_or(0, |r| r.individuals().len());
     let raids = civ
         .voyages()
         .iter()
@@ -78,10 +80,11 @@ pub fn scene(world: &World) -> Scene {
         side: world.side(),
         towns: civ.towns().iter().filter(|t| t.residents > 0).count(),
         residents: civ.workers().len(),
-        creatures: regular + exotic + colony,
+        creatures: regular + exotic + colony + field,
         regular_creatures: regular,
         exotic_creatures: exotic,
         colony_creatures: colony,
+        field_creatures: field,
         age: world.age(),
         active_voyages: civ.voyages().len(),
         active_raids: raids,
@@ -548,8 +551,8 @@ impl Observatory {
     pub fn json(&self, world: &World, max_bytes: usize) -> Result<String, ExportError> {
         let s = scene(world);
         let mut out=format!(
-            "{{\"schema\":\"aetherbox-observatory.v1\",\"scene\":{{\"tick\":{},\"side\":{},\"live_towns\":{},\"residents\":{},\"creatures\":{},\"creature_registries\":{{\"standard\":{},\"exotic\":{},\"colony\":{}}},\"observation_hash\":\"{:016x}\",\"age\":\"{}\",\"active_voyages\":{},\"active_raids\":{},\"active_calamities\":{},\"terrain_sample\":{{\"method\":\"fixed_evenly_spaced_centers\",\"count\":{},\"wet\":{},\"fire\":{},\"lava\":{},\"vegetation\":{}}}}},\"oracle\":{{\"retained_rows\":{},\"total_records\":{},\"latest_completed_tick\":",
-            s.tick,s.side,s.towns,s.residents,s.creatures,s.regular_creatures,s.exotic_creatures,s.colony_creatures,s.observation_hash,s.age.name(),s.active_voyages,s.active_raids,s.active_calamities,s.terrain_samples,s.wet_samples,
+            "{{\"schema\":\"aetherbox-observatory.v1\",\"scene\":{{\"tick\":{},\"side\":{},\"live_towns\":{},\"residents\":{},\"creatures\":{},\"creature_registries\":{{\"standard\":{},\"exotic\":{},\"colony\":{},\"field\":{}}},\"observation_hash\":\"{:016x}\",\"age\":\"{}\",\"active_voyages\":{},\"active_raids\":{},\"active_calamities\":{},\"terrain_sample\":{{\"method\":\"fixed_evenly_spaced_centers\",\"count\":{},\"wet\":{},\"fire\":{},\"lava\":{},\"vegetation\":{}}}}},\"oracle\":{{\"retained_rows\":{},\"total_records\":{},\"latest_completed_tick\":",
+            s.tick,s.side,s.towns,s.residents,s.creatures,s.regular_creatures,s.exotic_creatures,s.colony_creatures,s.field_creatures,s.observation_hash,s.age.name(),s.active_voyages,s.active_raids,s.active_calamities,s.terrain_samples,s.wet_samples,
             s.fire_samples,s.lava_samples,s.vegetation_samples,self.oracle.len(),self.oracle.total_recorded());
         if let Some(latest) = self.oracle.latest() {
             let _ = write!(out, "{}", latest.tick);

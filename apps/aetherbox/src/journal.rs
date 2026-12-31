@@ -31,6 +31,14 @@ pub struct Brush {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(clippy::large_enum_variant)] // Import owns fixed bytes; no borrowed data or extra allocation.
 pub enum Command {
+    Tide(crate::tide_call::TideSpec),
+    DeploySpecimen {
+        x: u16,
+        y: u16,
+        entry: crate::specimen_studio::CatalogEntry,
+        stage: eidolith_ethelia::blueprint::DevelopmentalStage,
+        design: u32,
+    },
     Aethermire {
         x: u16,
         y: u16,
@@ -163,6 +171,8 @@ pub enum Command {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Receipt {
+    Tide(crate::tide_call::TideReceipt),
+    SpecimenDeployed(u64),
     Aethermire(u16),
     ShepherdPull(crate::godcraft::PullReceipt),
     RuneOfChance(crate::godcraft::ChanceReceipt),
@@ -439,6 +449,20 @@ fn check_budget(side: u16, tick: u64) -> Result<(), JournalError> {
 
 fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
     let (x, y) = match c {
+        Command::Tide(spec) => {
+            if spec.half_width > crate::tide_call::MAX_HALF_WIDTH
+                || !(1..=crate::tide_call::MAX_REACH).contains(&spec.reach)
+            {
+                return Err(JournalError::InvalidRecord);
+            }
+            (spec.x, spec.y)
+        }
+        Command::DeploySpecimen { x, y, entry, .. } => {
+            if !entry.is_preferred() {
+                return Err(JournalError::InvalidRecord);
+            }
+            (x, y)
+        }
         Command::Aethermire { x, y }
         | Command::Biome { x, y, .. }
         | Command::ShepherdPull { x, y }
@@ -595,6 +619,14 @@ fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
 fn apply(w: &mut World, e: Entry) -> Result<Receipt, JournalError> {
     let tick = e.tick;
     Ok(match e.command {
+        Command::Tide(spec) => Receipt::Tide(w.cast_tide(spec)?),
+        Command::DeploySpecimen {
+            x,
+            y,
+            entry,
+            stage,
+            design,
+        } => Receipt::SpecimenDeployed(w.deploy_specimen(entry, stage, design, x, y)?),
         Command::Aethermire { x, y } => Receipt::Aethermire(w.cast_mire(x, y)?),
         Command::Biome { x, y, profile } => Receipt::Biome(w.paint_biome(profile, x, y)?),
         Command::ShepherdPull { x, y } => {
@@ -804,6 +836,26 @@ fn encode_entry(e: Entry) -> [u8; RECORD] {
     let mut out = [0u8; RECORD];
     out[..8].copy_from_slice(&e.tick.to_le_bytes());
     let (kind, x, y) = match e.command {
+        Command::Tide(spec) => {
+            out[13] = encode_enum(&DIRECTIONS, spec.direction);
+            out[14] = spec.half_width;
+            out[15] = spec.reach;
+            out[16] = encode_enum(&INTENSITIES, spec.intensity);
+            (29, spec.x, spec.y)
+        }
+        Command::DeploySpecimen {
+            x,
+            y,
+            entry,
+            stage,
+            design,
+        } => {
+            out[13] = entry.kingdom as u8;
+            out[14] = entry.plan as u8;
+            out[15] = stage as u8;
+            out[16..20].copy_from_slice(&design.to_le_bytes());
+            (28, x, y)
+        }
         Command::Aethermire { x, y } => (27, x, y),
         Command::ShepherdPull { x, y } => (25, x, y),
         Command::RuneOfChance { x, y } => (26, x, y),
@@ -1131,6 +1183,23 @@ fn decode_entry(bytes: &[u8]) -> Result<Entry, JournalError> {
                 1 => crate::gales::Spin::CounterClockwise,
                 _ => return Err(JournalError::InvalidRecord),
             },
+        },
+        29 => Command::Tide(crate::tide_call::TideSpec {
+            x,
+            y,
+            direction: decode_enum(&DIRECTIONS, bytes[13])?,
+            half_width: bytes[14],
+            reach: bytes[15],
+            intensity: decode_enum(&INTENSITIES, bytes[16])?,
+        }),
+        28 => Command::DeploySpecimen {
+            x,
+            y,
+            entry: crate::specimen_studio::CatalogEntry::from_codes(bytes[13], bytes[14])
+                .ok_or(JournalError::InvalidRecord)?,
+            stage: eidolith_ethelia::blueprint::DevelopmentalStage::try_from_u8(bytes[15])
+                .ok_or(JournalError::InvalidRecord)?,
+            design: u32_at(bytes, 16),
         },
         27 => Command::Aethermire { x, y },
         25 => Command::ShepherdPull { x, y },

@@ -35,9 +35,12 @@ namespace {
 constexpr int kMaxQuads=16384;
 constexpr size_t kCueFloats=360u*48u*2u;
 constexpr size_t kMaxJournal=28u+8192u*32u+4u;
+using Renderer=eidolith::lumen::DirectVulkanRenderer;
 struct Host {
     AppWorld* world{};
-    eidolith::lumen::DirectVulkanRenderer renderer;
+    std::unique_ptr<Renderer> renderer=std::make_unique<Renderer>();
+    std::unique_ptr<Renderer> fallback_renderer;
+    std::vector<uint8_t> fallback_journal;
     std::vector<float> floats=std::vector<float>(kMaxQuads*16);
     std::vector<float> cue_buffer;
     std::vector<int32_t> flags=std::vector<int32_t>(kMaxQuads);
@@ -59,6 +62,18 @@ bool uploadAtlas(eidolith::lumen::DirectVulkanRenderer& renderer,AppWorld* world
     return ab_android_atlas(world,&w,&height,rgba.data(),len)==len &&
         renderer.uploadSurveyorAtlas(static_cast<int32_t>(w),static_cast<int32_t>(height),rgba.data(),static_cast<int32_t>(len));
 }
+bool initialWorldAssets(Renderer& renderer,AppWorld* world) {
+    // The worker gates on a terrain texture even with the empty legacy tile.
+    const uint8_t dummy[4]{0,0,0,255};
+    return uploadAtlas(renderer,world)&&renderer.uploadTerrainAtlas(1,1,dummy,4);
+}
+std::vector<uint8_t> exactJournal(AppWorld* world) {
+    size_t n=ab_android_save(world,nullptr,0);
+    if(n<32||n>kMaxJournal)return {};
+    std::vector<uint8_t> bytes(n);
+    if(ab_android_save(world,bytes.data(),n)!=n)return {};
+    return bytes;
+}
 #define APP(name) Java_com_shamelessabyss_aetherbox_WorldActivity_##name
 }
 
@@ -67,32 +82,49 @@ extern "C" JNIEXPORT jlong JNICALL APP(create)(JNIEnv*,jclass,jlong seed,jint pr
         auto h=std::make_unique<Host>();
         h->world=ab_android_create(static_cast<uint64_t>(seed),static_cast<uint32_t>(preset),false);
         if (!h->world) return 0;
-        if (!uploadAtlas(h->renderer,h->world)) return 0;
-        // The stock worker gates on a resident terrain texture even when our single
-        // legacy terrain slot is empty (-1). No game terrain uses this dummy pixel.
-        const uint8_t dummy[4]{0,0,0,255};
-        if (!h->renderer.uploadTerrainAtlas(1,1,dummy,4)) return 0;
+        if(!initialWorldAssets(*h->renderer,h->world))return 0;
         return reinterpret_cast<intptr_t>(h.release());
     } catch (...) {return 0;}
 }
 
 extern "C" JNIEXPORT void JNICALL APP(destroy)(JNIEnv*,jclass,jlong key) {
-    if (auto* h=host(key)) { h->renderer.detachSurface(); delete h; }
+    if (auto* h=host(key)) { h->renderer->detachSurface(); delete h; }
 }
 
 extern "C" JNIEXPORT jboolean JNICALL APP(surface)(JNIEnv* env,jclass,jlong key,jobject java_surface,jint w,jint hgt) {
     auto* h=host(key);
-    if (!h || !java_surface || w<=0 || hgt<=0) return JNI_FALSE;
+    if (!h || h->fallback_renderer || !java_surface || w<=0 || hgt<=0) return JNI_FALSE;
     ANativeWindow* window=ANativeWindow_fromSurface(env,java_surface);
     if (!window) return JNI_FALSE;
-    h->surface=h->renderer.attachSurface(window,w,hgt);
+    h->surface=h->renderer->attachSurface(window,w,hgt);
     ANativeWindow_release(window);
     h->w=w; h->h=hgt;
     return h->surface;
 }
 
-extern "C" JNIEXPORT void JNICALL APP(detach)(JNIEnv*,jclass,jlong key) {
-    if (auto* h=host(key)) { h->surface=false; h->renderer.detachSurface(); }
+extern "C" JNIEXPORT jboolean JNICALL APP(detach)(JNIEnv*,jclass,jlong key) {
+    auto* h=host(key);
+    if(!h)return JNI_FALSE;
+    h->surface=false;
+    h->renderer->detachSurface();
+    if(!h->fallback_renderer)return JNI_TRUE;
+    // The Activity has retired its old Surface before calling this. The new
+    // renderer receives no ANativeWindow here and is only attached on the new
+    // SurfaceView's later callback. Keep the original World in place.
+    try {
+        const auto actual=exactJournal(h->world);
+        if(!actual.empty()&&actual==h->fallback_journal) {
+            h->renderer=std::move(h->fallback_renderer);
+            h->renderer->setPaused(!h->playing);
+            h->scene_queued=false;
+            h->fallback_journal.clear();
+            return JNI_TRUE;
+        }
+    }catch(...){}
+    h->fallback_renderer.reset();
+    h->fallback_journal.clear();
+    h->renderer->setPaused(!h->playing);
+    return JNI_FALSE;
 }
 
 extern "C" JNIEXPORT void JNICALL APP(pause)(JNIEnv*,jclass,jlong key,jboolean stopped) {
@@ -102,7 +134,7 @@ extern "C" JNIEXPORT void JNICALL APP(pause)(JNIEnv*,jclass,jlong key,jboolean s
             const auto [w,ht]=pane(h->w,h->h);
             (void)ab_android_action(h->world,w,ht,5,0,0,0);
         }
-        h->renderer.setPaused(stopped);
+        h->renderer->setPaused(stopped);
     }
 }
 
@@ -119,16 +151,16 @@ extern "C" JNIEXPORT jboolean JNICALL APP(frame)(JNIEnv*,jclass,jlong key) {
     // Carry the complete already painter-ordered packet in the general 16k
     // background stream. The stock foreground cosmetic/HUD quota is smaller
     // and would truncate a top-down world's terrain and its trailing HUD.
-    (void)h->renderer.renderFrame(1,1,&missing,1,&darkness,1,0,0,1,w,ht,
+    (void)h->renderer->renderFrame(1,1,&missing,1,&darkness,1,0,0,1,w,ht,
         0xff151725,0xff202839,1,h->floats.data(),h->flags.data(),static_cast<int32_t>(n),nullptr,nullptr,0,false,false);
     uint64_t proof[4]{};
-    h->renderer.proofSnapshot(proof);
+    h->renderer->proofSnapshot(proof);
     return proof[0] != 0 && proof[1] != 0 && proof[2] != 0 && proof[3] != 0;
 }
 
 extern "C" JNIEXPORT jint JNICALL APP(action)(JNIEnv*,jclass,jlong key,jint operation,jfloat x,jfloat y,jfloat value) {
     auto* h=host(key);
-    if (!h || !h->playing || !h->surface || h->gallery_pose>=0 || operation<0) return 0;
+    if (!h || !h->playing || !h->surface || h->gallery_pose>=0 || h->fallback_renderer || operation<0) return 0;
     const auto [w,ht]=pane(h->w,h->h);
     return ab_android_action(h->world,w,ht,static_cast<uint32_t>(operation),
         x*w/static_cast<float>(h->w),y*ht/static_cast<float>(h->h),value);
@@ -152,11 +184,11 @@ extern "C" JNIEXPORT jbyteArray JNICALL APP(snapshot)(JNIEnv* env,jclass,jlong k
 
 extern "C" JNIEXPORT jint JNICALL APP(newWorld)(JNIEnv*,jclass,jlong key,jlong seed,jint preset,jboolean ecology) {
     auto* h=host(key);
-    if (!h || h->gallery_pose>=0 || preset<0 || preset>5) return -1;
+    if (!h || h->gallery_pose>=0 || h->fallback_renderer || preset<0 || preset>5) return -1;
     try {
         std::unique_ptr<AppWorld,decltype(&ab_android_destroy)> candidate(
             ab_android_create(static_cast<uint64_t>(seed),static_cast<uint32_t>(preset),ecology==JNI_TRUE),ab_android_destroy);
-        if (!candidate || !uploadAtlas(h->renderer,candidate.get())) return -1;
+        if (!candidate || !uploadAtlas(*h->renderer,candidate.get())) return -1;
         const auto admitted=ab_android_population_count(candidate.get());
         ab_android_destroy(h->world);
         h->world=candidate.release();
@@ -166,7 +198,7 @@ extern "C" JNIEXPORT jint JNICALL APP(newWorld)(JNIEnv*,jclass,jlong key,jlong s
 
 extern "C" JNIEXPORT jboolean JNICALL APP(restore)(JNIEnv* env,jclass,jlong key,jbyteArray source) {
     auto* h=host(key);
-    if (!h || h->gallery_pose>=0 || !source) return JNI_FALSE;
+    if (!h || h->gallery_pose>=0 || h->fallback_renderer || !source) return JNI_FALSE;
     try {
         const jsize size=env->GetArrayLength(source);
         if (size<32 || static_cast<size_t>(size)>kMaxJournal) return JNI_FALSE;
@@ -174,7 +206,7 @@ extern "C" JNIEXPORT jboolean JNICALL APP(restore)(JNIEnv* env,jclass,jlong key,
         env->GetByteArrayRegion(source,0,size,reinterpret_cast<jbyte*>(bytes.data()));
         if (env->ExceptionCheck()) return JNI_FALSE;
         std::unique_ptr<AppWorld,decltype(&ab_android_destroy)> candidate(ab_android_reopen(bytes.data(),bytes.size()),ab_android_destroy);
-        if (!candidate || !uploadAtlas(h->renderer,candidate.get())) return JNI_FALSE;
+        if (!candidate || !uploadAtlas(*h->renderer,candidate.get())) return JNI_FALSE;
         ab_android_destroy(h->world);
         h->world=candidate.release();
         return JNI_TRUE;
@@ -207,7 +239,7 @@ extern "C" JNIEXPORT jlongArray JNICALL APP(rendererDiagnostics)(JNIEnv* env,jcl
     auto* h=host(key);
     if (!h) return nullptr;
     uint64_t proof[4]{};
-    h->renderer.proofSnapshot(proof);
+    h->renderer->proofSnapshot(proof);
     jlong out[]{static_cast<jlong>(proof[0]),static_cast<jlong>(proof[1]),static_cast<jlong>(proof[2]),
         static_cast<jlong>(proof[3]),static_cast<jlong>(ab_android_tick(h->world)),h->surface?1:0};
     auto report=env->NewLongArray(sizeof(out)/sizeof(out[0]));
@@ -250,7 +282,7 @@ extern "C" JNIEXPORT jint JNICALL APP(inspectedTile)(JNIEnv*,jclass,jlong key) {
 
 extern "C" JNIEXPORT jboolean JNICALL APP(importEth1)(JNIEnv* env,jclass,jlong key,jint tile,jbyteArray source) {
     auto* h=host(key);
-    if(!h||tile<=0||!source||env->GetArrayLength(source)!=228)return JNI_FALSE;
+    if(!h||h->gallery_pose>=0||h->fallback_renderer||tile<=0||!source||env->GetArrayLength(source)!=228)return JNI_FALSE;
     uint8_t card[228]{};
     env->GetByteArrayRegion(source,0,228,reinterpret_cast<jbyte*>(card));
     if(env->ExceptionCheck())return JNI_FALSE;
@@ -273,21 +305,32 @@ extern "C" JNIEXPORT jbyteArray JNICALL APP(inspectorReport)(JNIEnv* env,jclass,
 
 extern "C" JNIEXPORT jboolean JNICALL APP(specimenStudio)(JNIEnv*,jclass,jlong key,jint pose) {
     auto* h=host(key);
-    if(!h||pose< -1||pose>3||(!h->surface&&pose>=0)||!h->playing)return JNI_FALSE;
+    if(!h||pose< -2||pose>3||(!h->surface&&pose>=0)||!h->playing)return JNI_FALSE;
     try {
+        if(pose==-2) {
+            if(h->gallery_pose<0||h->fallback_renderer)return JNI_FALSE;
+            auto bytes=exactJournal(h->world);
+            auto fresh=std::make_unique<Renderer>();
+            if(bytes.empty()||!initialWorldAssets(*fresh,h->world))return JNI_FALSE;
+            h->fallback_journal=std::move(bytes);
+            h->fallback_renderer=std::move(fresh);
+            h->gallery_pose=-1;
+            h->renderer->setPaused(true);
+            return JNI_TRUE;
+        }
         if(pose>=0&&!h->scene_queued) {
             constexpr size_t bytes=512u*512u*4u;
             std::vector<uint8_t> rgba(bytes);
             if(ab_android_gallery_atlas(rgba.data(),bytes)!=bytes||
-                !h->renderer.uploadSceneAtlas(rgba.data(),static_cast<int32_t>(bytes)))return JNI_FALSE;
+                !h->renderer->uploadSceneAtlas(rgba.data(),static_cast<int32_t>(bytes)))return JNI_FALSE;
             h->scene_queued=true;
         }
         h->gallery_pose=pose;
         // Revoke previous frame proof before changing interpretation of the same
         // Surface. The stock worker checks all pending atlas uploads before it
         // will submit any frame in the new epoch.
-        h->renderer.setPaused(true);
-        h->renderer.setPaused(false);
+        h->renderer->setPaused(true);
+        h->renderer->setPaused(false);
         return JNI_TRUE;
     }catch(...){return JNI_FALSE;}
 }

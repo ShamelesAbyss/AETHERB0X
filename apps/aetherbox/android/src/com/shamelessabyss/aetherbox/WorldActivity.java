@@ -45,13 +45,18 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private static final int[] STEP_DELAY_MS={250,125,62,25,7};
     private static final String[] STEP_SPEED={"0.5×","1×","2×","5×","20×"};
     private static final int FRAME_RETRIES = 80;
+    private static final String[] SPECIMEN_POSES={"Idle A","Idle B","Walk A","Walk B"};
     private static final int SAF_WRITE=831, SAF_READ=832, MAX_PNG_BYTES=2*1024*1024, ETH1_BYTES=228;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private HandlerThread ownerThread;
     private Handler work;
     private SurfaceView board;
+    private LinearLayout rootLayout;
     private TextView status;
-    private Button play, speedButton, audioButton;
+    private Button play, speedButton, audioButton, studioPoseButton;
+    private LinearLayout simRow, fileRow, studioRow;
+    private volatile boolean studioOpen, recoveringStudioRenderer;
+    private volatile int studioPose;
     private SoundscapePlayer audio;
     private volatile boolean audioOptIn;
     private volatile boolean requestedAudio;
@@ -86,7 +91,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             ++pulseAttempts;
             if (!active()) return;
             long now=SystemClock.uptimeMillis();
-            if (playing && now>=nextStepMs) {
+            if (!studioOpen && playing && now>=nextStepMs) {
                 if (action(nativeHost,0,0,0,1)!=0) { dirty=true; maybeCue(); }
                 else {
                     stopSimulation();
@@ -117,7 +122,10 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         if(proven!=proof){proof=proven;publishStatus();}
         dirty=false;
         nextDrawMs=SystemClock.uptimeMillis()+33;
-        if(!proven&&retries>0&&--retries==0)publishStatus();
+        if(!proven&&retries>0&&--retries==0) {
+            if(studioOpen)recoverStudioRenderer();
+            else publishStatus();
+        }
         kick();
     };
 
@@ -125,7 +133,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private static native long create(long seed,int preset);
     private static native void destroy(long host);
     private static native boolean surface(long host,Surface window,int width,int height);
-    private static native void detach(long host);
+    private static native boolean detach(long host);
     private static native void pause(long host,boolean stopped);
     private static native boolean frame(long host);
     private static native int action(long host,int operation,float x,float y,float value);
@@ -140,8 +148,9 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private static native int inspectedTile(long host);
     private static native byte[] inspectorReport(long host,int token);
     private static native boolean importEth1(long host,int tile,byte[] bytes);
+    private static native boolean specimenStudio(long host,int pose);
 
-    private boolean active() { return foreground && resumed && hasSurface && surfaceGeneration==requestedGeneration && nativeHost!=0 && !busy && !storagePending && !destroyed; }
+    private boolean active() { return foreground && resumed && hasSurface && surfaceGeneration==requestedGeneration && nativeHost!=0 && !busy && !storagePending && !recoveringStudioRenderer && !destroyed; }
     private boolean wantsDraw() {return playing||dirty||(!proof&&retries>0);}
     private void cancelDraw() {
         if(drawPending&&choreographer!=null){
@@ -205,7 +214,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         ownerThread=new HandlerThread("AetherboxWorldOwner");
         ownerThread.start();
         work=new Handler(ownerThread.getLooper());
-        LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout root=new LinearLayout(this);rootLayout=root;root.setOrientation(LinearLayout.VERTICAL);
         root.setOnApplyWindowInsetsListener((v,insets)->{
             if (android.os.Build.VERSION.SDK_INT>=30) {
                 android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
@@ -221,7 +230,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         board=new SurfaceView(this);
         board.setContentDescription("World map. Drag to pan, pinch to zoom. Tap the game toolbar to choose powers.");
         root.addView(board,new LinearLayout.LayoutParams(-1,0,1f));
-        LinearLayout sim=new LinearLayout(this);root.addView(sim);
+        LinearLayout sim=new LinearLayout(this);simRow=sim;root.addView(sim);
         play=button(sim,"Play",()->work.post(()->{
             if(!active())return;
             playing=!playing;
@@ -238,12 +247,17 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             kick();
         }));
         audioButton=button(sim,"Sound off",this::toggleAudio);
-        LinearLayout files=new LinearLayout(this);root.addView(files);
+        LinearLayout files=new LinearLayout(this);fileRow=files;root.addView(files);
         button(files,"Fit",()->postInput(4,0,0,1));
         button(files,"New",this::showNewWorld);
         button(files,"Save",()->requestStorage(null));
         button(files,"Load",this::showWorldShelf);
         button(files,"More",this::showMore);
+        studioRow=new LinearLayout(this);
+        studioRow.setVisibility(android.view.View.GONE);
+        root.addView(studioRow);
+        studioPoseButton=button(studioRow,"Pose · Idle A",this::chooseStudioPose);
+        button(studioRow,"Back to world",()->work.post(()->leaveStudio("World resumed in pause · no specimen installed")));
         pinch=new ScaleGestureDetector(this,new ScaleGestureDetector.SimpleOnScaleGestureListener() {
             @Override public boolean onScaleBegin(ScaleGestureDetector detector) {
                 scaled=true;return uiSurface&&down;
@@ -279,10 +293,10 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private float py(float logical){return logical*height/Math.max(1,board.getHeight());}
 
     private void postInput(int op,float x,float y,float value) {
-        if(storagePending) return;
+        if(storagePending||studioOpen) return;
         final int generation=requestedGeneration;
         work.post(()->{
-            if(!active()||generation!=requestedGeneration)return;
+            if(!active()||studioOpen||generation!=requestedGeneration)return;
             int response=action(nativeHost,op,x,y,value);
             if(response==2||response==3) {
                 playing=response==3;nextStepMs=0;updatePlay();
@@ -308,7 +322,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     }
 
     private boolean touch(MotionEvent e) {
-        if(!uiSurface||storagePending)return true;
+        if(!uiSurface||storagePending||studioOpen)return true;
         pinch.onTouchEvent(e);
         final float x=e.getX(),y=e.getY();
         switch(e.getActionMasked()){
@@ -345,7 +359,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         new AlertDialog.Builder(this).setTitle("World tools")
             .setItems(new String[]{"Renderer & lifecycle report","Run separate rehearsal","Export map PNG",
                 "Export ORACLE diagnostics JSON","Export inspected creature portrait PNG",
-                "Export inspected creature ETH1","Import ETH1 at inspected tile"},(dialog,index)->{
+                "Export inspected creature ETH1","Import ETH1 at inspected tile","Specimen Studio"},(dialog,index)->{
                 if(index==0)showDiagnostics();
                 else if(index==1)new AlertDialog.Builder(this).setTitle("Run separate rehearsal?")
                         .setMessage("Runs a six-tick scripted test in a temporary world. Your current world pauses. No checkpoint or live world is modified.")
@@ -356,7 +370,116 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 else if(index==4)stageExport(1);
                 else if(index==5)stageExport(2);
                 else if(index==6)stageImport();
+                else if(index==7)openStudio();
             }).setNegativeButton("Close",null).show();
+    }
+
+    private void renderStudioControls() {
+        final boolean open=studioOpen;
+        final int pose=studioPose;
+        ui.post(()->{
+            if(destroyed)return;
+            simRow.setVisibility(open?android.view.View.GONE:android.view.View.VISIBLE);
+            fileRow.setVisibility(open?android.view.View.GONE:android.view.View.VISIBLE);
+            studioRow.setVisibility(open?android.view.View.VISIBLE:android.view.View.GONE);
+            studioPoseButton.setText("Pose · "+SPECIMEN_POSES[pose]);
+            board.setContentDescription(open
+                ?"Representative-only Specimen Studio. Use Pose to compare previews or Back to world to leave."
+                :"World map. Drag to pan, pinch to zoom. Tap the game toolbar to choose powers.");
+        });
+    }
+
+    private void presentStudioPose(int pose) {
+        studioPose=pose;
+        proof=false;
+        retries=FRAME_RETRIES;
+        nextDrawMs=0;
+        announce("Specimen Studio · "+SPECIMEN_POSES[pose]+" · representative only");
+        renderStudioControls();changed();
+    }
+
+    private void openStudio() {
+        if(studioOpen||storagePending)return;
+        queueStorage(()->{
+            if(!hasSurface||surfaceGeneration!=requestedGeneration)
+                throw new IOException("A live surface is required");
+            announce("Preparing the representative Specimen Studio…");
+            if(!specimenStudio(nativeHost,0))throw new IOException("Scene page unavailable");
+            studioOpen=true;
+            presentStudioPose(0);
+        },"Specimen Studio unavailable · world unchanged");
+    }
+
+    private void chooseStudioPose() {
+        if(!studioOpen||destroyed||!foreground)return;
+        new AlertDialog.Builder(this).setTitle("Representative pose preview")
+            .setSingleChoiceItems(SPECIMEN_POSES,studioPose,(dialog,index)->{
+                dialog.dismiss();
+                work.post(()->{
+                    if(!active()||!studioOpen||index==studioPose)return;
+                    if(specimenStudio(nativeHost,index))presentStudioPose(index);
+                    else leaveStudio("Specimen Studio pose unavailable · world unchanged");
+                });
+            }).setNegativeButton("Cancel",null).show();
+    }
+
+    private void leaveStudio(String notice) {
+        if(!studioOpen||nativeHost==0)return;
+        if(!specimenStudio(nativeHost,-1))return;
+        studioOpen=false;
+        proof=false;retries=FRAME_RETRIES;nextDrawMs=0;
+        renderStudioControls();
+        announce(notice);
+        changed();
+    }
+
+    @Override public void onBackPressed() {
+        if(recoveringStudioRenderer)return;
+        if(studioOpen){
+            work.post(()->leaveStudio("Back to world · paused"));
+        }else super.onBackPressed();
+    }
+
+    private void recoverStudioRenderer() {
+        if(!studioOpen||nativeHost==0||recoveringStudioRenderer)return;
+        if(!specimenStudio(nativeHost,-2)){
+            leaveStudio("Studio unproven · world paused; presentation may remain unavailable");
+            return;
+        }
+        recoveringStudioRenderer=true;
+        studioOpen=false;
+        proof=false;
+        announce("Specimen Studio unproven · retiring its surface");
+        kick();
+        ui.post(()->{
+            if(destroyed||!recoveringStudioRenderer)return;
+            final SurfaceView retired=board;
+            final boolean hadSurface=uiSurface;
+            rootLayout.removeView(retired);
+            // If Android already issued surfaceDestroyed, the isolated native
+            // detach win can proceed; otherwise that exact callback drives it.
+            if(!hadSurface)work.post(()->completeStudioRetirement(retired));
+        });
+    }
+
+    private void completeStudioRetirement(SurfaceView retired) {
+        if(!recoveringStudioRenderer||destroyed||nativeHost==0)return;
+        hasSurface=proof=false;
+        final boolean replaced=detach(nativeHost);
+        recoveringStudioRenderer=false;
+        retries=FRAME_RETRIES;nextDrawMs=0;
+        announce(replaced?"Same world paused · new renderer requested":
+            "World unchanged · renderer unavailable; Save still works");
+        ui.post(()->{
+            if(destroyed||board!=retired)return;
+            retired.getHolder().removeCallback(this);
+            if(retired.getParent()==rootLayout)rootLayout.removeView(retired);
+            board=new SurfaceView(this);
+            board.setOnTouchListener((view,event)->touch(event));
+            board.getHolder().addCallback(this);
+            rootLayout.addView(board,1,new LinearLayout.LayoutParams(-1,0,1f));
+            renderStudioControls();
+        });
     }
 
     private void showDiagnostics() {
@@ -669,7 +792,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private interface StorageJob {void run() throws IOException;}
 
     private void queueStorage(StorageJob job,String error) {
-        if(storagePending||destroyed||!foreground)return;
+        if(storagePending||recoveringStudioRenderer||destroyed||!foreground)return;
         storagePending=true;
         down=false;
         if(!work.post(()->{
@@ -728,6 +851,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
 
     @Override public void surfaceCreated(SurfaceHolder holder) {}
     @Override public void surfaceChanged(SurfaceHolder holder,int format,int w,int h) {
+        if(holder!=board.getHolder())return;
         ++surfaceChanges;
         down=false;width=w;height=h;uiSurface=w>0&&h>0;
         final int generation=++requestedGeneration;
@@ -741,10 +865,13 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         });
     }
     @Override public void surfaceDestroyed(SurfaceHolder holder) {
+        if(holder!=board.getHolder())return;
         ++surfaceDestroys;
         uiSurface=down=false;
         ++requestedGeneration;
+        final SurfaceView retired=board;
         work.post(()->{
+            if(recoveringStudioRenderer){completeStudioRetirement(retired);return;}
             hasSurface=proof=false;kick();
             if(nativeHost!=0)detach(nativeHost);
         });

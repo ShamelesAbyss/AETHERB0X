@@ -117,4 +117,19 @@ loosen the separate exact-one-creature requirement for a portrait/card selection
 
 The inspector does not advance, observe by training, save, request audio, or
 change the world. A stale Surface hit is not delivered. The build script checks
-18 app JNI exports including the bounded UTF-8 inspector bridge.
+19 app JNI exports including the bounded UTF-8 inspector bridge.
+
+### Optional Specimen Studio
+More → Specimen Studio prepares the actual 51 representative Ethelia archetypes
+only when opened. The app keeps the 512×512 RGBA page immutable after the first
+successful Rust bake and submits it through the stock LUMEN Scene atlas
+(selector 4). Pose chooses deterministic Idle A/B and Walk A/B previews.
+The Studio pauses the current world, blocks gameplay input and hides world
+buttons until Back to world. No representative specimen is installed or
+saved. Opening, changing pose and closing each request a fresh Vulkan epoch;
+if no accepted present can prove the Studio after bounded retries, Android
+stages a clean world-only renderer. It waits for the old SurfaceView lifecycle
+to retire, verifies the same exact journal, and attaches the new renderer to a
+new SurfaceView without replacing the paused World or save slot. Recovery only
+claims presentation when a new Vulkan accepted-present is observed; the recovery
+path is not yet tested on a physical device. Panel scanout is not claimed.
