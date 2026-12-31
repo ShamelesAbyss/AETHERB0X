@@ -147,6 +147,8 @@ pub enum AfflictionEffect {
     PrismBind = 0,
     LanternSurge = 1,
     Clear = 2,
+    Wardlight = 3,
+    Dreamhold = 4,
 }
 
 impl AfflictionEffect {
@@ -155,6 +157,8 @@ impl AfflictionEffect {
             0 => Some(Self::PrismBind),
             1 => Some(Self::LanternSurge),
             2 => Some(Self::Clear),
+            3 => Some(Self::Wardlight),
+            4 => Some(Self::Dreamhold),
             _ => None,
         }
     }
@@ -164,6 +168,8 @@ impl AfflictionEffect {
             Self::PrismBind => "Prism Bind",
             Self::LanternSurge => "Lantern Surge",
             Self::Clear => "Clear Enchantment",
+            Self::Wardlight => "Wardlight",
+            Self::Dreamhold => "Dreamhold",
         }
     }
 
@@ -172,6 +178,8 @@ impl AfflictionEffect {
             Self::PrismBind => Some(AfflictionProfile::PRISM_BLIGHT),
             Self::LanternSurge => Some(AfflictionProfile::SPORE_OVERBLOOM),
             Self::Clear => None,
+            Self::Wardlight => Some(AfflictionProfile::PRISM_BLIGHT),
+            Self::Dreamhold => Some(AfflictionProfile::HOLLOW_MIRE),
         }
     }
 
@@ -180,6 +188,17 @@ impl AfflictionEffect {
             Self::PrismBind => 32,
             Self::LanternSurge => 24,
             Self::Clear => 0,
+            Self::Wardlight => 20,
+            Self::Dreamhold => 16,
+        }
+    }
+
+    fn eligible(self, target: Kind) -> bool {
+        match self {
+            Self::PrismBind => target != Kind::CrystalGrazer,
+            Self::Wardlight => matches!(target, Kind::VerdantStag | Kind::LanternMycelith),
+            Self::Dreamhold => target != Kind::GloomStalker,
+            _ => true,
         }
     }
 }
@@ -656,7 +675,8 @@ impl Bestiary {
                 Some(AfflictionEffect::LanternSurge) => cadence.saturating_sub(1).max(1),
                 _ => cadence,
             };
-            if !safe || (tick.wrapping_add(c.id) % cadence) == 0 {
+            let resting = effect == Some(AfflictionEffect::Dreamhold);
+            if !safe || (!resting && (tick.wrapping_add(c.id) % cadence) == 0) {
                 let best = neighbors(original, side)
                     .into_iter()
                     .flatten()
@@ -694,6 +714,8 @@ impl Bestiary {
             let unsafe_cell = !now.is_some_and(|cell| traversable(c.kind, cell));
             let cost = if unsafe_cell {
                 46
+            } else if resting {
+                4 + (c.expressed.body_scale * 3.0) as u16
             } else {
                 8 + (c.expressed.body_scale * 3.0) as u16
                     + if effect == Some(AfflictionEffect::PrismBind) {
@@ -772,9 +794,18 @@ impl Bestiary {
                             )
                     });
                 if let Some(prey) = prey {
-                    dead.insert(prey, DeathCause::Predation { id });
-                    self.entries.get_mut(&id).unwrap().energy = (c.energy + 360).min(MAX_ENERGY);
-                    report.hunted += 1;
+                    let warded = self.entries[&prey]
+                        .affliction
+                        .is_some_and(|a| a.effect == AfflictionEffect::Wardlight);
+                    if warded {
+                        clear_affliction(self.entries.get_mut(&prey).expect("selected prey"))
+                            .expect("locally validated base profile and taxon");
+                        report.ward_blocks += 1;
+                    } else {
+                        dead.insert(prey, DeathCause::Predation { id });
+                        self.entries.get_mut(&id).unwrap().energy = (c.energy + 360).min(MAX_ENERGY);
+                        report.hunted += 1;
+                    }
                 }
             }
             let c = self.entries.get_mut(&id).unwrap();
@@ -1081,7 +1112,7 @@ fn install_affliction(
     remaining_ticks: u8,
     echo_pending: bool,
 ) -> Result<(), BestiaryError> {
-    if effect == AfflictionEffect::PrismBind && c.kind == Kind::CrystalGrazer {
+    if !effect.eligible(c.kind) {
         return Err(BestiaryError::Immune);
     }
     let existing = c
@@ -1136,7 +1167,7 @@ fn decode_affliction(
     if effect == AfflictionEffect::Clear
         || remaining_ticks == 0
         || remaining_ticks > effect.direct_duration()
-        || (effect == AfflictionEffect::PrismBind && kind == Kind::CrystalGrazer)
+        || !effect.eligible(kind)
         || (echo_pending && (effect != AfflictionEffect::PrismBind || remaining_ticks < 24))
         || AfflictionProfile::from_code(base_profile).is_none()
         || bp.affliction != effect.profile()
@@ -1171,6 +1202,7 @@ pub struct StepReport {
     pub moved: u32,
     pub habitat_fed: u32,
     pub hunted: u32,
+    pub ward_blocks: u32,
     pub affliction_contacts: Vec<AfflictionContact>,
     pub deaths: Vec<Death>,
     pub extinctions: Vec<Kind>,
@@ -2486,4 +2518,58 @@ mod tests {
         assert_eq!(child.genome.parent_b, Some(lineages[1]));
         assert_eq!(Bestiary::decode(&target.encode(), 201, 32).unwrap(), target);
     }
+
+    #[test]
+    fn wardlight_survives_one_real_hunt_without_keeping_prey_immortal() {
+        let mut bank = Bestiary::new(989, 32);
+        let prey = bank.spawn(Kind::VerdantStag, 8, 8, land()).unwrap();
+        let hunter = bank.spawn(Kind::GloomStalker, 8, 8, land()).unwrap();
+        let plain = bank.encode();
+        assert_eq!(bank.cast_affliction(hunter, AfflictionEffect::Wardlight), Err(BestiaryError::Immune));
+        assert_eq!(bank.encode(), plain);
+        bank.cast_affliction(prey, AfflictionEffect::Wardlight).unwrap();
+        let mut cold = Bestiary::decode(&bank.encode(), 989, 32).unwrap();
+        let habitat = |x, y| ((x, y) == (8, 8)).then_some(land());
+        let first = bank.step(1, habitat);
+        assert_eq!(first, cold.step(1, habitat));
+        assert_eq!((first.ward_blocks, first.hunted), (1, 0));
+        assert!(bank.get(prey).unwrap().affliction().is_none());
+        assert!(bank.get(hunter).unwrap().energy < 640);
+        assert_eq!(bank.encode(), cold.encode());
+        let second = bank.step(2, habitat);
+        assert_eq!(second, cold.step(2, habitat));
+        assert_eq!((second.ward_blocks, second.hunted), (0, 1));
+        assert!(bank.get(prey).is_none());
+    }
+
+    #[test]
+    fn dreamhold_persists_then_releases_but_never_stops_hazard_escape() {
+        let mut bank = Bestiary::new(181, 32);
+        let id = bank.spawn(Kind::VerdantStag, 8, 8, land()).unwrap();
+        let mut active = bank.clone();
+        bank.cast_affliction(id, AfflictionEffect::Dreamhold).unwrap();
+        let mut cold = Bestiary::decode(&bank.encode(), 181, 32).unwrap();
+        let initial_position = (8, 8);
+        let mut awake_moves = 0;
+        for tick in 1..=16 {
+            let report = bank.step(tick, |_, _| Some(land()));
+            assert_eq!(report, cold.step(tick, |_, _| Some(land())));
+            assert_eq!(report.moved, 0);
+            awake_moves += active.step(tick, |_, _| Some(land())).moved;
+        }
+        assert!(awake_moves > 0);
+        assert_eq!(bank.encode(), cold.encode());
+        assert_eq!((bank.get(id).unwrap().x, bank.get(id).unwrap().y), initial_position);
+        assert!(bank.get(id).unwrap().affliction().is_none());
+        assert!(bank.get(id).unwrap().energy > active.get(id).unwrap().energy);
+
+        cold.cast_affliction(id, AfflictionEffect::Dreamhold).unwrap();
+        let result = cold.step(17, |x, y| Some(EntropyCell {
+            burning: (x, y) == initial_position,
+            ..land()
+        }));
+        assert_eq!(result.moved, 1);
+        assert!(cold.get(id).unwrap().affliction().is_some());
+    }
+
 }

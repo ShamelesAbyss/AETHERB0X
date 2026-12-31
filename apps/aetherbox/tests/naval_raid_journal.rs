@@ -239,3 +239,54 @@ fn journal_cold_fork_proves_raid_landing_vs_ceasefire_return() {
         truce.canonical_bytes().unwrap()
     );
 }
+
+#[test]
+fn allied_food_crosses_actual_sea_once_and_replays_with_same_crew() {
+    let (mut j, mut warm) = initial();
+    j.commit(
+        &mut warm,
+        Command::Decree {
+            a: 1,
+            b: 2,
+            kind: Decree::Alliance,
+        },
+    )
+    .unwrap();
+    let before = warm.civilizations().towns()[0].food;
+    assert_eq!(
+        j.commit(
+            &mut warm,
+            Command::Supply {
+                origin: 1,
+                destination: 2
+            }
+        )
+        .unwrap_or_else(|e| panic!("source stocks {:?}: {e:?}", warm.civilizations().towns())),
+        Receipt::Voyage
+    );
+    assert_eq!(warm.civilizations().towns()[0].food, before - 16);
+    let voyage = &warm.civilizations().voyages()[0];
+    let crew = voyage.passenger;
+    assert_eq!(voyage.cargo_food, 12);
+    let (mut clone_j, mut cold) = Journal::reopen(&j.encode()).unwrap();
+    for _ in 0..14 {
+        j.advance(&mut warm).unwrap();
+        clone_j.advance(&mut cold).unwrap();
+        assert_eq!(
+            warm.canonical_bytes().unwrap(),
+            cold.canonical_bytes().unwrap()
+        );
+    }
+    let mut events = warm
+        .civilizations()
+        .maritime_events()
+        .filter(|e| e.passenger == crew && e.purpose == VoyagePurpose::Supply);
+    assert!(events.any(|e| e.kind == MaritimeKind::Delivered && e.cargo_food == 12));
+    assert!(events.any(|e| e.kind == MaritimeKind::Returned));
+    assert!(warm
+        .civilizations()
+        .workers()
+        .iter()
+        .any(|w| w.id == crew && w.town == 1));
+    assert!(chronicle(&warm).contains("supply_delivered"));
+}

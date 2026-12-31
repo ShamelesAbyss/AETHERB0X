@@ -6,6 +6,7 @@ pub mod biome_brush;
 pub mod biome_creep;
 pub mod calamities;
 pub mod civilizations;
+pub mod crop_plots;
 pub mod exotics;
 pub mod field_specimens;
 pub mod gales;
@@ -13,6 +14,7 @@ pub mod godcraft;
 pub mod hud;
 pub mod industry;
 pub mod journal;
+pub mod living_ambience;
 pub mod motion;
 pub mod observatory;
 pub mod political;
@@ -77,6 +79,8 @@ pub enum WorldError {
     TideRejected(tide_call::TideError),
     FieldRejected(field_specimens::FieldError),
     SettlerRejected(settlers::SettlerError),
+    CropRejected(crop_plots::CropError),
+    FortRejected(civilizations::FortError),
     StudioRejected(specimen_studio::StudioError),
     Atlas(AtlasError),
     Entropy(EntropyError),
@@ -182,6 +186,8 @@ pub struct World {
     field: Option<field_specimens::FieldSpecimens>,
     field_previous: BTreeMap<u64, (u16, u16)>,
     settlers: Option<settlers::Settlers>,
+    crops: Option<crop_plots::CropPlots>,
+    crop_receipts: VecDeque<crop_plots::CropReceipt>,
     settler_receipts: VecDeque<(settlers::Receipt, Option<u32>)>,
     fx: world_fx::WorldFx,
     fx_serial: u64,
@@ -261,6 +267,8 @@ impl World {
             field: None,
             field_previous: BTreeMap::new(),
             settlers: None,
+            crops: None,
+            crop_receipts: VecDeque::with_capacity(48),
             settler_receipts: VecDeque::with_capacity(48),
             fx: world_fx::WorldFx::default(),
             fx_serial: 1,
@@ -376,6 +384,121 @@ impl World {
             self.field = Some(active);
             Ok(id)
         }
+    }
+
+    pub fn crops(&self) -> Option<&crop_plots::CropPlots> {
+        self.crops.as_ref()
+    }
+
+    pub fn crop_receipts(&self) -> impl DoubleEndedIterator<Item = &crop_plots::CropReceipt> {
+        self.crop_receipts.iter()
+    }
+
+    pub fn build_fort(&mut self, town: u32) -> Result<(), WorldError> {
+        let surface = &self.surface;
+        self.civilizations
+            .build_fort(town, |x, y| surface.get_cell(i32::from(x), i32::from(y)))
+            .map_err(WorldError::FortRejected)
+    }
+
+    pub fn plant_crop(&mut self, town: u32, x: u16, y: u16) -> Result<u64, WorldError> {
+        let tick = self.tick();
+        let light = ((u32::from(self.age().weather().daylight_permille) * 255) / 1000) as u8;
+        let lease = crop_lease(&self.civilizations, town, (x, y));
+        let terrain = |p| crop_site(&self.surface, light, p);
+        let debit = || {
+            self.civilizations.try_debit_industry(
+                town,
+                industry::Stores {
+                    food: 2,
+                    wood: 0,
+                    stone: 0,
+                },
+            )
+        };
+        if let Some(plots) = self.crops.as_mut() {
+            plots
+                .plant(town, (x, y), |_, _| lease, terrain, debit)
+                .map_err(WorldError::CropRejected)
+        } else {
+            let mut plots =
+                crop_plots::CropPlots::new(self.side, tick).map_err(WorldError::CropRejected)?;
+            let id = plots
+                .plant(town, (x, y), |_, _| lease, terrain, debit)
+                .map_err(WorldError::CropRejected)?;
+            self.crops = Some(plots);
+            Ok(id)
+        }
+    }
+
+    pub fn harvest_crop(&mut self, id: u64) -> Result<crop_plots::CropReceipt, WorldError> {
+        let light = ((u32::from(self.age().weather().daylight_permille) * 255) / 1000) as u8;
+        let plot = self
+            .crops
+            .as_ref()
+            .and_then(|r| r.plots().iter().find(|p| p.id() == id))
+            .copied()
+            .ok_or(WorldError::CropRejected(crop_plots::CropError::Unknown))?;
+        let lease = crop_lease(&self.civilizations, plot.town(), plot.tile());
+        let plots = self
+            .crops
+            .as_mut()
+            .ok_or(WorldError::CropRejected(crop_plots::CropError::Unknown))?;
+        let r = plots
+            .harvest(
+                id,
+                |_, _| lease,
+                |p| crop_site(&self.surface, light, p),
+                |town, food| self.civilizations.try_credit_crop(town, food),
+            )
+            .map_err(WorldError::CropRejected)?;
+        self.note_crop(r);
+        self.note_sound(r.tile.0, soundscape::EventKind::Bloom);
+        Ok(r)
+    }
+
+    fn note_crop(&mut self, r: crop_plots::CropReceipt) {
+        if self.crop_receipts.len() >= 48 {
+            self.crop_receipts.pop_front();
+        }
+        self.crop_receipts.push_back(r);
+    }
+
+    fn step_crops(&mut self, tick: u64) -> Result<(), WorldError> {
+        let light = ((u32::from(self.age().weather().daylight_permille) * 255) / 1000) as u8;
+        let Some(plots) = self.crops.as_mut() else {
+            return Ok(());
+        };
+        let events = plots
+            .step(
+                tick,
+                |town, p| crop_lease(&self.civilizations, town, p),
+                |p| crop_site(&self.surface, light, p),
+            )
+            .map_err(WorldError::CropRejected)?;
+        let ready: Vec<_> = plots
+            .plots()
+            .iter()
+            .filter(|p| {
+                p.is_mature()
+                    && self.civilizations.workers().iter().any(|w| {
+                        w.town == p.town()
+                            && (w.x, w.y) == p.tile()
+                            && w.job == civilizations::Job::Forage
+                    })
+            })
+            .map(crop_plots::CropPlot::id)
+            .collect();
+        for r in events {
+            self.note_crop(r);
+        }
+        for id in ready {
+            match self.harvest_crop(id) {
+                Ok(_) | Err(WorldError::CropRejected(crop_plots::CropError::CreditRejected)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
     }
 
     pub fn settlers(&self) -> Option<&settlers::Settlers> {
@@ -887,6 +1010,15 @@ impl World {
             .map_err(WorldError::VoyageRejected)
     }
 
+    pub fn launch_supply(&mut self, origin: u32, destination: u32) -> Result<(), WorldError> {
+        let surface = &self.surface;
+        self.civilizations
+            .launch_supply(origin, destination, |x, y| {
+                surface.get_cell(i32::from(x), i32::from(y))
+            })
+            .map_err(WorldError::VoyageRejected)
+    }
+
     pub fn launch_raid(&mut self, origin: u32, destination: u32) -> Result<(), WorldError> {
         let surface = &self.surface;
         self.civilizations
@@ -1182,6 +1314,7 @@ impl World {
             );
         }
         self.step_settlers(tick)?;
+        self.step_crops(tick)?;
         if tick % 8 == 0 {
             for town in self.civilizations.towns().to_vec() {
                 let survey = industry::WorkshopSurvey::sample(town.x, town.y, |x, y| {
@@ -1337,8 +1470,36 @@ impl World {
                 out.extend_from_slice(&town.unwrap_or_default().to_le_bytes());
             }
         }
+        if let Some(plots) = self.crops.as_ref() {
+            let bytes = plots.encode();
+            out.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
+            out.extend_from_slice(&bytes);
+            out.push(self.crop_receipts.len() as u8);
+            for r in &self.crop_receipts {
+                out.extend_from_slice(&r.id.to_le_bytes());
+                out.extend_from_slice(&r.tick.to_le_bytes());
+                out.extend_from_slice(&r.town.to_le_bytes());
+                out.extend_from_slice(&r.tile.0.to_le_bytes());
+                out.extend_from_slice(&r.tile.1.to_le_bytes());
+                out.push(r.event as u8);
+                out.extend_from_slice(&r.food.to_le_bytes());
+            }
+        }
         Ok(out)
     }
+}
+
+fn crop_site(surface: &EntropyWorld, light: u8, (x, y): crop_plots::Tile) -> crop_plots::CropSite {
+    let cell = surface
+        .get_cell(i32::from(x), i32::from(y))
+        .unwrap_or(EntropyCell {
+            material: EntropyMaterial::Air,
+            ..Default::default()
+        });
+    crop_plots::CropSite { cell, light }
+}
+fn crop_lease(civ: &civilizations::Civilizations, town: u32, (x, y): crop_plots::Tile) -> bool {
+    civ.owner_at(x, y) == Some(town) && civ.towns().iter().any(|t| t.id == town && t.residents > 0)
 }
 
 fn settler_ground(

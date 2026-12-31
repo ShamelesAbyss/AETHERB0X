@@ -31,6 +31,17 @@ pub struct Brush {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(clippy::large_enum_variant)] // Import owns fixed bytes; no borrowed data or extra allocation.
 pub enum Command {
+    Supply {
+        origin: u32,
+        destination: u32,
+    },
+    Fortify(u32),
+    PlantCrop {
+        town: u32,
+        x: u16,
+        y: u16,
+    },
+    HarvestCrop(u64),
     SendSettlers {
         x: u16,
         y: u16,
@@ -179,6 +190,9 @@ pub enum Command {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Receipt {
+    Fortified,
+    CropPlanted(u64),
+    CropHarvested(crate::crop_plots::CropReceipt),
     Settlers(u64),
     SettlersCancelled,
     Tide(crate::tide_call::TideReceipt),
@@ -459,6 +473,26 @@ fn check_budget(side: u16, tick: u64) -> Result<(), JournalError> {
 
 fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
     let (x, y) = match c {
+        Command::Fortify(town) => {
+            return if town > 0 {
+                Ok(())
+            } else {
+                Err(JournalError::InvalidRecord)
+            }
+        }
+        Command::HarvestCrop(id) => {
+            return if id > 0 {
+                Ok(())
+            } else {
+                Err(JournalError::InvalidRecord)
+            }
+        }
+        Command::PlantCrop { town, x, y } => {
+            if town == 0 {
+                return Err(JournalError::InvalidRecord);
+            }
+            (x, y)
+        }
         Command::SendSettlers { x, y, culture } => {
             if !CULTURES.contains(&culture) {
                 return Err(JournalError::InvalidRecord);
@@ -592,7 +626,11 @@ fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
                 Err(JournalError::InvalidRecord)
             };
         }
-        Command::Raid {
+        Command::Supply {
+            origin,
+            destination,
+        }
+        | Command::Raid {
             origin,
             destination,
         }
@@ -642,6 +680,13 @@ fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
 fn apply(w: &mut World, e: Entry) -> Result<Receipt, JournalError> {
     let tick = e.tick;
     Ok(match e.command {
+        Command::Fortify(town) => {
+            w.build_fort(town)?;
+            Receipt::Fortified
+        }
+        Command::PlantCrop { town, x, y } => Receipt::CropPlanted(w.plant_crop(town, x, y)?),
+        Command::HarvestCrop(id) => Receipt::CropHarvested(w.harvest_crop(id)?),
+
         Command::SendSettlers { x, y, culture } => {
             Receipt::Settlers(w.send_settlers(culture, x, y)?)
         }
@@ -729,6 +774,13 @@ fn apply(w: &mut World, e: Entry) -> Result<Receipt, JournalError> {
         } => {
             w.edit_trait(id, slot, value_permille)?;
             Receipt::Trait
+        }
+        Command::Supply {
+            origin,
+            destination,
+        } => {
+            w.launch_supply(origin, destination)?;
+            Receipt::Voyage
         }
         Command::Raid {
             origin,
@@ -867,6 +919,18 @@ fn encode_entry(e: Entry) -> [u8; RECORD] {
     let mut out = [0u8; RECORD];
     out[..8].copy_from_slice(&e.tick.to_le_bytes());
     let (kind, x, y) = match e.command {
+        Command::Fortify(town) => {
+            out[16..20].copy_from_slice(&town.to_le_bytes());
+            (32, 0, 0)
+        }
+        Command::PlantCrop { town, x, y } => {
+            out[16..20].copy_from_slice(&town.to_le_bytes());
+            (33, x, y)
+        }
+        Command::HarvestCrop(id) => {
+            out[16..24].copy_from_slice(&id.to_le_bytes());
+            (34, 0, 0)
+        }
         Command::SendSettlers { x, y, culture } => {
             out[13] = encode_enum(&CULTURES, culture);
             (30, x, y)
@@ -1032,6 +1096,14 @@ fn encode_entry(e: Entry) -> [u8; RECORD] {
             out[16..24].copy_from_slice(&id.to_le_bytes());
             (6, 0, 0)
         }
+        Command::Supply {
+            origin,
+            destination,
+        } => {
+            out[16..20].copy_from_slice(&origin.to_le_bytes());
+            out[20..24].copy_from_slice(&destination.to_le_bytes());
+            (35, 0, 0)
+        }
         Command::Raid {
             origin,
             destination,
@@ -1116,6 +1188,10 @@ fn decode_entry(bytes: &[u8]) -> Result<Entry, JournalError> {
             id: u64_at(bytes, 16),
             slot: bytes[13],
             value_permille: u16_at(bytes, 14),
+        },
+        35 => Command::Supply {
+            origin: u32_at(bytes, 16),
+            destination: u32_at(bytes, 20),
         },
         24 => Command::Raid {
             origin: u32_at(bytes, 16),
@@ -1223,6 +1299,13 @@ fn decode_entry(bytes: &[u8]) -> Result<Entry, JournalError> {
                 _ => return Err(JournalError::InvalidRecord),
             },
         },
+        32 => Command::Fortify(u32_at(bytes, 16)),
+        33 => Command::PlantCrop {
+            town: u32_at(bytes, 16),
+            x,
+            y,
+        },
+        34 => Command::HarvestCrop(u64_at(bytes, 16)),
         30 => Command::SendSettlers {
             x,
             y,

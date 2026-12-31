@@ -191,6 +191,7 @@ enum TimelineEvent {
     Leadership(LeadershipEvent),
     Accord(AccordEvent),
     Charter(crate::settlers::Receipt, Option<u32>),
+    Crop(crate::crop_plots::CropReceipt),
 }
 impl TimelineEvent {
     fn tick(self) -> u64 {
@@ -203,6 +204,7 @@ impl TimelineEvent {
             Self::Leadership(e) => e.tick,
             Self::Accord(e) => e.tick,
             Self::Charter(e, _) => e.tick,
+            Self::Crop(e) => e.tick,
         }
     }
     fn source(self) -> &'static str {
@@ -215,6 +217,7 @@ impl TimelineEvent {
             Self::Leadership(_) => "leadership",
             Self::Accord(_) => "diplomacy",
             Self::Charter(..) => "settlers",
+            Self::Crop(_) => "crops",
         }
     }
     fn label(self) -> &'static str {
@@ -229,6 +232,12 @@ impl TimelineEvent {
                 AccordEventKind::AllianceDissolved => "alliance_dissolved",
                 AccordEventKind::TruceExpired => "truce_expired",
                 AccordEventKind::AlliedAid => "allied_aid",
+            },
+            Self::Crop(e) => match e.event {
+                crate::crop_plots::CropEvent::Matured => "crop_matured",
+                crate::crop_plots::CropEvent::Abandoned => "crop_abandoned",
+                crate::crop_plots::CropEvent::Failed => "crop_failed",
+                crate::crop_plots::CropEvent::Harvested => "crop_harvested",
             },
             Self::Charter(e, _) => match e.kind {
                 crate::settlers::ReceiptKind::Moved => "charter_moved",
@@ -252,6 +261,13 @@ impl TimelineEvent {
                 (VoyagePurpose::Raid, MaritimeKind::Arrived) => "raid_arrived",
                 (VoyagePurpose::Migration, MaritimeKind::Returned) => "voyage_returned",
                 (VoyagePurpose::Raid, MaritimeKind::Returned) => "raid_returned",
+                (VoyagePurpose::Supply, MaritimeKind::Launched) => "supply_launched",
+                (VoyagePurpose::Supply, MaritimeKind::Blocked) => "supply_blocked",
+                (VoyagePurpose::Supply, MaritimeKind::TurningBack) => "supply_turning_back",
+                (VoyagePurpose::Supply, MaritimeKind::Arrived) => "supply_landing",
+                (VoyagePurpose::Supply, MaritimeKind::Returned) => "supply_returned",
+                (_, MaritimeKind::Delivered) => "supply_delivered",
+                (_, MaritimeKind::Reclaimed) => "supply_reclaimed",
             },
             Self::Calamity(e) => match e.kind {
                 ReceiptKind::Summoned => "calamity_summoned",
@@ -300,6 +316,13 @@ impl TimelineEvent {
                     e.a, e.b, e.value
                 );
             }
+            Self::Crop(e) => {
+                let _ = write!(
+                    out,
+                    ",\"plot\":\"{:016x}\",\"town\":{},\"site\":[{},{}],\"food_credited\":{}",
+                    e.id, e.town, e.tile.0, e.tile.1, e.food
+                );
+            }
             Self::Charter(e, town) => {
                 let _ = write!(
                     out,
@@ -321,8 +344,8 @@ impl TimelineEvent {
             Self::Maritime(e) => {
                 let _ = write!(
                     out,
-                    ",\"origin\":{},\"destination\":{},\"passenger\":{}",
-                    e.origin, e.destination, e.passenger
+                    ",\"origin\":{},\"destination\":{},\"passenger\":{},\"cargo_food\":{}",
+                    e.origin, e.destination, e.passenger, e.cargo_food
                 );
             }
             Self::Extinction(_, kind) => {
@@ -401,6 +424,13 @@ impl TimelineEvent {
             Self::Accord(e) => {
                 let _ = write!(out, " | towns {} and {} | value {}", e.a, e.b, e.value);
             }
+            Self::Crop(e) => {
+                let _ = write!(
+                    out,
+                    " | town {} | tile {},{} | food credited {}",
+                    e.town, e.tile.0, e.tile.1, e.food
+                );
+            }
             Self::Charter(e, town) => {
                 let _ = write!(
                     out,
@@ -446,7 +476,7 @@ impl TimelineEvent {
 // Fixed source order breaks same-tick ties without claiming an unobserved
 // cross-system sequence. Within each source newest inserted receipt wins.
 fn history(world: &World) -> impl Iterator<Item = TimelineEvent> {
-    let mut rows = Vec::with_capacity(HISTORY * 8);
+    let mut rows = Vec::with_capacity(HISTORY * 9);
     let mut append = |rank, iter: &mut dyn Iterator<Item = TimelineEvent>| {
         rows.extend(
             iter.take(HISTORY)
@@ -517,6 +547,14 @@ fn history(world: &World) -> impl Iterator<Item = TimelineEvent> {
             .rev()
             .filter(|(r, _)| r.kind != crate::settlers::ReceiptKind::Moved)
             .map(|(r, town)| TimelineEvent::Charter(*r, *town)),
+    );
+    append(
+        8,
+        &mut world
+            .crop_receipts()
+            .rev()
+            .copied()
+            .map(TimelineEvent::Crop),
     );
     rows.sort_unstable_by_key(|(tick, source, index, _)| {
         (std::cmp::Reverse(*tick), *source, *index)
@@ -637,7 +675,7 @@ impl Observatory {
                 e.value
             );
         }
-        out.push_str("],\"timeline_order\":\"newest_tick_then_source_civilization_maritime_calamity_ethelia_bestiary_ages_leadership_diplomacy_settlers\",\"timeline\":[");
+        out.push_str("],\"timeline_order\":\"newest_tick_then_source_civilization_maritime_calamity_ethelia_bestiary_ages_leadership_diplomacy_settlers_crops\",\"timeline\":[");
         for (i, event) in history(world).enumerate() {
             if i != 0 {
                 out.push(',');

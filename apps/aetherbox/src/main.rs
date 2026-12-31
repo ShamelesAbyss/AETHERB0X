@@ -386,6 +386,24 @@ fn command(
                 return Ok(format!("OK changed={} blocked={}\n", p.changed, p.blocked).into_bytes());
             }
         }
+        ["FORTIFY", town] => {
+            journal.commit(state, Command::Fortify(town.parse()?))?;
+        }
+        ["PLANT_CROP", town, x, y] => {
+            let r = journal.commit(
+                state,
+                Command::PlantCrop {
+                    town: town.parse()?,
+                    x: x.parse()?,
+                    y: y.parse()?,
+                },
+            )?;
+            return Ok(format!("OK {r:?}\n").into_bytes());
+        }
+        ["HARVEST_CROP", id] => {
+            let r = journal.commit(state, Command::HarvestCrop(id.parse()?))?;
+            return Ok(format!("OK {r:?}\n").into_bytes());
+        }
         ["SETTLE", culture, x, y] => {
             use aetherbox::civilizations::Culture;
             let culture = match *culture {
@@ -613,6 +631,15 @@ fn command(
             };
             let receipt = journal.commit(state, command)?;
             return Ok(format!("OK {receipt:?}\n").into_bytes());
+        }
+        ["SUPPLY", origin, destination] => {
+            journal.commit(
+                state,
+                Command::Supply {
+                    origin: origin.parse()?,
+                    destination: destination.parse()?,
+                },
+            )?;
         }
         ["RAID", origin, destination] => {
             journal.commit(
@@ -1134,7 +1161,7 @@ fn inspect_tile(state: &World, x: u16, y: u16) -> Result<Vec<u8>, Box<dyn Error>
     let civ = state.civilizations();
     if let Some(town) = civ.towns().iter().find(|t| t.x == x && t.y == y) {
         return Ok(format!(
-            "OK {:?} #{} residents={} houses={} food={} wood={} stone={} scarcity={} workshop={} leader={}\n",
+            "OK {:?} #{} residents={} houses={} food={} wood={} stone={} scarcity={} workshop={} leader={} fortified={}\n",
             town.culture,
             town.id,
             town.residents,
@@ -1145,6 +1172,7 @@ fn inspect_tile(state: &World, x: u16, y: u16) -> Result<Vec<u8>, Box<dyn Error>
             town.hungry_ticks,
             state.industry().tier(town.id).title(town.culture),
             civ.leader(town.id).map_or_else(|| "none".to_owned(), |leader| format!("#{} since {}",leader.worker_id,leader.since_tick)),
+            civ.is_fortified(town.id),
         )
         .into_bytes());
     }
@@ -1170,6 +1198,21 @@ fn inspect_tile(state: &World, x: u16, y: u16) -> Result<Vec<u8>, Box<dyn Error>
             worker.job,
             brain.as_ref().and_then(|b| b.proposed_action),
             brain.map_or(0, |b| b.memory_total_records)
+        )
+        .into_bytes());
+    }
+    if let Some(plot) = state
+        .crops()
+        .and_then(|r| r.plots().iter().find(|p| p.tile() == (x, y)))
+    {
+        return Ok(format!(
+            "OK plot #{} town={} growth={} stress={} mature={} moisture={}\n",
+            plot.id(),
+            plot.town(),
+            plot.growth(),
+            plot.stress(),
+            plot.is_mature(),
+            c.soil_moisture_mu
         )
         .into_bytes());
     }

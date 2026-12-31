@@ -53,8 +53,11 @@ fn world_frame(
     if let Some(page) = scene_page {
         crate::specimen_gallery::append_architecture(state, page, camera, pane, &mut frame);
         crate::specimen_gallery::append_field(state, page, camera, pane, progress, &mut frame);
+    } else {
+        append_unbound_specimen_markers(state, camera, pane, &mut frame);
     }
     let weather = state.age().weather();
+    append_crops(state, camera, pane, &mut frame);
     append_mire(state, camera, pane, &mut frame);
     append_runes(state, camera, pane, &mut frame);
     if pressure < 4 {
@@ -134,6 +137,119 @@ fn world_frame(
         });
     }
     frame
+}
+
+/// A restored live specimen still has an inspectable map marker while the
+/// host has no valid scene texture for this renderer/surface generation.
+fn append_unbound_specimen_markers(
+    state: &World,
+    camera: Camera,
+    pane: [u16; 2],
+    out: &mut Vec<LumenQuadInstance>,
+) {
+    let Some(field) = state.field() else { return };
+    let pitch = camera.pitch();
+    if pane.contains(&0) || pitch < 4.0 {
+        return;
+    }
+    let origin = camera.origin(pane);
+    let [w, h] = pane.map(f32::from);
+    let width = (pitch * 0.15).clamp(1.0, 5.5);
+    for actor in field.individuals() {
+        let (x, y) = actor.tile();
+        let px = origin[0] + (f32::from(x) + 0.5) * pitch;
+        let py = origin[1] + (f32::from(y) + 0.5) * pitch;
+        let color = match actor.motion() {
+            crate::field_specimens::FieldMotion::Rooted => [0.60, 0.82, 0.40],
+            crate::field_specimens::FieldMotion::Ground => [0.87, 0.72, 0.43],
+            crate::field_specimens::FieldMotion::Water => [0.57, 0.83, 0.91],
+        };
+        for [l, t, r, b] in [
+            [px - width, py - width * 0.36, px + width, py + width * 0.36],
+            [px - width * 0.36, py - width, px + width * 0.36, py + width],
+        ] {
+            if out.len() >= crate::view::MAX_FRAME_QUADS {
+                return;
+            }
+            let (x0, y0, x1, y1) = (l.max(0.0), t.max(0.0), r.min(w), b.min(h));
+            if x1 <= x0 || y1 <= y0 {
+                continue;
+            }
+            let [r, g, b] = color;
+            out.push(LumenQuadInstance {
+                x0,
+                y0,
+                x1,
+                y1,
+                u0: 0.0,
+                v0: 0.0,
+                u1: 0.0,
+                v1: 0.0,
+                tr: r,
+                tg: g,
+                tb: b,
+                ta: 0.90,
+                br: r,
+                bg: g,
+                bb: b,
+                ba: 0.78,
+                flags: 0,
+            });
+        }
+    }
+}
+
+fn append_crops(state: &World, camera: Camera, pane: [u16; 2], out: &mut Vec<LumenQuadInstance>) {
+    let Some(plots) = state.crops() else { return };
+    let pitch = camera.pitch();
+    if pitch < 7.0 || pane.contains(&0) {
+        return;
+    }
+    let origin = camera.origin(pane);
+    let [w, h] = pane.map(f32::from);
+    for plot in plots.plots() {
+        let (x, y) = plot.tile();
+        let px = origin[0] + f32::from(x) * pitch;
+        let py = origin[1] + f32::from(y) * pitch;
+        let plant_height = 0.12 + 0.032 * f32::from(plot.growth());
+        for i in 0..3 {
+            if out.len() >= crate::view::MAX_FRAME_QUADS {
+                return;
+            }
+            let cx = px + (0.24 + 0.26 * i as f32) * pitch;
+            let x0 = (cx - pitch * 0.085).max(0.0);
+            let x1 = (cx + pitch * 0.085).min(w);
+            let y0 = (py + (0.77 - plant_height) * pitch).max(0.0);
+            let y1 = (py + 0.77 * pitch).min(h);
+            if x0 >= x1 || y0 >= y1 {
+                continue;
+            }
+            let [r, g, b] = if plot.is_mature() {
+                [0.85, 0.76, 0.27]
+            } else {
+                [0.43, 0.72, 0.34]
+            };
+            out.push(LumenQuadInstance {
+                x0,
+                y0,
+                x1,
+                y1,
+                u0: 0.0,
+                v0: 0.0,
+                u1: 0.0,
+                v1: 0.0,
+                tr: r,
+                tg: g,
+                tb: b,
+                ta: 0.95,
+                br: 0.26,
+                bg: 0.43,
+                bb: 0.24,
+                ba: 0.85,
+                flags: 0,
+            });
+        }
+    }
 }
 
 fn append_mire(state: &World, camera: Camera, pane: [u16; 2], out: &mut Vec<LumenQuadInstance>) {
@@ -402,7 +518,7 @@ fn phased_overlays(state: &World, progress: f32) -> Vec<crate::studio_view::Stud
         })
     };
     for city in civ.towns() {
-        let frame = if city.houses >= 5 {
+        let frame = if civ.is_fortified(city.id) {
             F::Fort
         } else if city.houses >= 2 {
             F::Hall
@@ -476,6 +592,22 @@ fn phased_overlays(state: &World, progress: f32) -> Vec<crate::studio_view::Stud
         let o = animal.organism();
         let vigor = 0.74 + f32::from(animal.health) / u8::MAX as f32 * 0.26;
         let size = (0.87 + 0.15 * o.body_scale).clamp(0.8, 1.4);
+        let glow = o.bioluminescence.clamp(0.0, 1.0);
+        let sheen = o.iridescence.clamp(0.0, 1.0);
+        let surface = [
+            vigor,
+            (vigor + glow * 0.16).min(1.0),
+            (vigor + sheen * 0.19).min(1.0),
+        ];
+        use crate::bestiary::AfflictionEffect::*;
+        let effect_tint = match animal.affliction().map(|a| a.effect) {
+            Some(PrismBind) => [0.83, 0.77, 1.0],
+            Some(LanternSurge) => [1.0, 0.93, 0.68],
+            Some(Wardlight) => [0.86, 1.0, 0.91],
+            Some(Dreamhold) => [0.77, 0.85, 1.0],
+            _ => [1.0; 3],
+        };
+        let [red, green, blue] = std::array::from_fn(|i| surface[i] * effect_tint[i]);
         overlays.push(StudioOverlay {
             frame,
             motion: Some(motion),
@@ -484,7 +616,7 @@ fn phased_overlays(state: &World, progress: f32) -> Vec<crate::studio_view::Stud
             feet: [p.feet[0], p.feet[1] + 0.45],
             size_tiles: size,
             facing_left: p.facing_left,
-            tint: [vigor, vigor, vigor, 1.0],
+            tint: [red, green, blue, 1.0],
             stable_id,
         });
     }
@@ -688,7 +820,8 @@ impl WorldUi {
 
     /// The host owns texture upload and visibility proof for the current renderer.
     pub fn set_scene_page_ready(&mut self, ready: bool) {
-        self.scene_page_ready = ready;
+        self.scene_page_ready = ready && crate::specimen_gallery::cached_page().is_some();
+        self.hud.set_scene_page_ready(self.scene_page_ready);
     }
 
     pub fn set_layer(&mut self, layer: crate::political::PoliticalLayer) {
@@ -847,6 +980,18 @@ impl WorldUi {
                 tool: crate::Tool::Paint(material),
             },
             Action::Spawn(kind) => Command::Spawn { x, y, kind },
+            Action::DeployField(choice) => {
+                if !self.scene_page_ready {
+                    return Ok(Tap::Outside);
+                }
+                Command::DeploySpecimen {
+                    x,
+                    y,
+                    entry: choice.entry(),
+                    stage: choice.stage(),
+                    design: choice.design(state.seed(), state.tick(), x, y),
+                }
+            }
             Action::SpawnExotic(recipe) => Command::SpawnExotic { recipe, x, y },
             Action::Rune(rule, stamp) => {
                 let Some((origin, size)) = crate::hud::rune_window(state.side(), x, y) else {
@@ -903,6 +1048,10 @@ impl WorldUi {
                                 origin,
                                 destination,
                             },
+                            VoyagePurpose::Supply => Command::Supply {
+                                origin,
+                                destination,
+                            },
                         };
                         let receipt = journal.commit(state, command)?;
                         self.hud.finish_naval();
@@ -911,6 +1060,24 @@ impl WorldUi {
                 };
             }
             Action::SendSettlers(culture) => Command::SendSettlers { x, y, culture },
+            Action::Fortify => {
+                let Some(town) = crate::hud::town_target(state, x, y) else {
+                    return Ok(Tap::Outside);
+                };
+                Command::Fortify(town)
+            }
+            Action::PlantCrop => {
+                let Some(town) = crate::hud::crop_town_target(state, x, y) else {
+                    return Ok(Tap::Outside);
+                };
+                Command::PlantCrop { town, x, y }
+            }
+            Action::HarvestCrop => {
+                let Some(id) = crate::hud::crop_target(state, x, y) else {
+                    return Ok(Tap::Outside);
+                };
+                Command::HarvestCrop(id)
+            }
             Action::Found(culture) => Command::Found { x, y, culture },
             Action::Summon(kind) => Command::Summon { kind, x, y },
             Action::Ward => {
@@ -958,6 +1125,16 @@ impl WorldUi {
                     return Ok(Tap::Outside);
                 };
                 Command::ReleaseCalamity { id }
+            }
+            Action::EditTrait(slot) => {
+                let Some(id) = crate::hud::creature_target(state, x, y) else {
+                    return Ok(Tap::Outside);
+                };
+                Command::Trait {
+                    id,
+                    slot: slot as u8,
+                    value_permille: self.hud.trait_value_permille(),
+                }
             }
             Action::Afflict(effect) => {
                 let Some(id) = crate::hud::creature_target(state, x, y) else {

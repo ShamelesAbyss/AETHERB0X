@@ -59,6 +59,11 @@ fn settlers_several_real_moves_before_native_founding_or_hazard_abort() {
     assert!(scorched
         .settler_receipts()
         .any(|(r, city)| r.id == id && r.kind == ReceiptKind::Hazard && city.is_none()));
+    let (_, hazard_replay) = Journal::reopen(&fork_log.encode()).unwrap();
+    assert_eq!(
+        hazard_replay.canonical_bytes().unwrap(),
+        scorched.canonical_bytes().unwrap()
+    );
     let mut last = (x, y);
     for tick in 1..=16 {
         log.advance(&mut world).unwrap();

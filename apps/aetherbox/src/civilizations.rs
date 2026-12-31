@@ -160,6 +160,19 @@ pub struct Event {
     pub value: u32,
 }
 
+pub const FORT_WOOD_COST: u16 = 12;
+pub const FORT_STONE_COST: u16 = 16;
+const FORT_REACH: u32 = 1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FortError {
+    UnknownTown,
+    EmptyTown,
+    UnsafeSite,
+    AlreadyFortified,
+    InsufficientSupplies,
+}
+
 pub const DECREE_COOLDOWN_TICKS: u64 = 24;
 pub const TRUCE_TICKS: u64 = 64;
 const MAX_ACCORD_EVENTS: usize = 64;
@@ -248,6 +261,7 @@ impl Culture {
 
 pub const VOYAGE_WOOD: u16 = 6;
 pub const VOYAGE_FOOD: u16 = 4;
+pub const SUPPLY_FOOD: u16 = 12;
 const MAX_VOYAGES: usize = 3;
 const MAX_MARITIME_EVENTS: usize = 48;
 const MAX_SEA_STEPS: u8 = 32;
@@ -264,6 +278,7 @@ pub enum VoyageError {
     NoSeaLane,
     NoPassenger,
     NotAtWar,
+    NotAllied,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VoyagePhase {
@@ -275,6 +290,7 @@ pub enum VoyagePurpose {
     #[default]
     Migration,
     Raid,
+    Supply,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MaritimeKind {
@@ -283,10 +299,13 @@ pub enum MaritimeKind {
     TurningBack,
     Arrived,
     Returned,
+    Delivered,
+    Reclaimed,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MaritimeEvent {
     pub purpose: VoyagePurpose,
+    pub cargo_food: u16,
     pub tick: u64,
     pub origin: u32,
     pub destination: u32,
@@ -296,6 +315,7 @@ pub struct MaritimeEvent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Voyage {
     pub purpose: VoyagePurpose,
+    pub cargo_food: u16,
     pub origin: u32,
     pub destination: u32,
     pub passenger: u32,
@@ -378,6 +398,7 @@ pub struct Civilizations {
     tick: u64,
     next_id: u32,
     towns: Vec<Town>,
+    fortified: [bool; MAX_TOWNS],
     leaders: [Option<CivicLeader>; MAX_TOWNS],
     leadership_events: VecDeque<LeadershipEvent>,
     workers: Vec<Worker>,
@@ -549,6 +570,7 @@ impl Civilizations {
             tick: 0,
             next_id: 1,
             towns: Vec::new(),
+            fortified: [false; MAX_TOWNS],
             leaders: [None; MAX_TOWNS],
             leadership_events: VecDeque::new(),
             workers: Vec::new(),
@@ -668,6 +690,66 @@ impl Civilizations {
         self.remember(id, 0, EventKind::Founded, 3);
         self.update_leader(self.towns.len() - 1);
         Some(id)
+    }
+
+    pub fn is_fortified(&self, town: u32) -> bool {
+        self.index(town).is_some_and(|index| self.fortified[index])
+    }
+
+    /// Pay native settlement supplies once. A living, on-site resident
+    /// must be present; no stock is reserved or spent on a rejected command.
+    pub fn build_fort(
+        &mut self,
+        town: u32,
+        terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
+    ) -> Result<(), FortError> {
+        let index = self.index(town).ok_or(FortError::UnknownTown)?;
+        if self.fortified[index] {
+            return Err(FortError::AlreadyFortified);
+        }
+        let site = self.towns[index];
+        let traits = site.culture.traits();
+        if site.residents == 0 {
+            return Err(FortError::EmptyTown);
+        }
+        if !terrain(site.x, site.y).is_some_and(|cell| safe(&cell, traits)) {
+            return Err(FortError::UnsafeSite);
+        }
+        if !self.workers.iter().any(|worker| {
+            worker.town == town
+                && worker.hp > 0
+                && distance((worker.x, worker.y), (site.x, site.y)) <= FORT_REACH
+                && !self
+                    .voyages
+                    .iter()
+                    .any(|voyage| voyage.passenger == worker.id)
+                && terrain(worker.x, worker.y).is_some_and(|cell| safe(&cell, traits))
+        }) {
+            return Err(FortError::EmptyTown);
+        }
+        if site.wood < FORT_WOOD_COST || site.stone < FORT_STONE_COST {
+            return Err(FortError::InsufficientSupplies);
+        }
+        self.towns[index].wood -= FORT_WOOD_COST;
+        self.towns[index].stone -= FORT_STONE_COST;
+        self.fortified[index] = true;
+        Ok(())
+    }
+
+    fn protected_contact(
+        &self,
+        defender: Worker,
+        terrain: &impl Fn(u16, u16) -> Option<EntropyCell>,
+    ) -> bool {
+        let Some(index) = self.index(defender.town) else {
+            return false;
+        };
+        let site = self.towns[index];
+        let traits = site.culture.traits();
+        self.fortified[index]
+            && distance((defender.x, defender.y), (site.x, site.y)) <= FORT_REACH
+            && terrain(site.x, site.y).is_some_and(|cell| safe(&cell, traits))
+            && terrain(defender.x, defender.y).is_some_and(|cell| safe(&cell, traits))
     }
 
     pub fn leader(&self, town: u32) -> Option<CivicLeader> {
@@ -964,6 +1046,21 @@ impl Civilizations {
         self.launch_tidecraft(origin_town, destination_town, VoyagePurpose::Raid, terrain)
     }
 
+    /// Ship a single paid food parcel to a current ally; the crew comes home.
+    pub fn launch_supply(
+        &mut self,
+        origin_town: u32,
+        destination_town: u32,
+        terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
+    ) -> Result<(), VoyageError> {
+        self.launch_tidecraft(
+            origin_town,
+            destination_town,
+            VoyagePurpose::Supply,
+            terrain,
+        )
+    }
+
     fn launch_tidecraft(
         &mut self,
         origin_town: u32,
@@ -986,6 +1083,14 @@ impl Civilizations {
         if purpose == VoyagePurpose::Raid && self.relations[from][to] != Relation::War {
             return Err(VoyageError::NotAtWar);
         }
+        if purpose == VoyagePurpose::Supply && self.accords[from][to] != Accord::Alliance {
+            return Err(VoyageError::NotAllied);
+        }
+        let cargo_food = if purpose == VoyagePurpose::Supply {
+            SUPPLY_FOOD
+        } else {
+            0
+        };
         if self.voyages.len() >= MAX_VOYAGES
             || self.voyages.iter().any(|v| {
                 [v.origin, v.destination].contains(&origin_town)
@@ -997,16 +1102,27 @@ impl Civilizations {
         if purpose == VoyagePurpose::Migration && landing.residents >= landing.houses * 4 {
             return Err(VoyageError::NoBed);
         }
-        if origin.wood < VOYAGE_WOOD || origin.food < u16::from(origin.residents) * 2 + VOYAGE_FOOD
+        if origin.wood < VOYAGE_WOOD
+            || origin.food < u16::from(origin.residents) * 2 + VOYAGE_FOOD + cargo_food
         {
             return Err(VoyageError::Supplies);
         }
         let traits = origin.culture.traits();
         let start = (origin.x, origin.y);
         let goal = (landing.x, landing.y);
-        if ![start, goal]
-            .into_iter()
-            .all(|(x, y)| terrain(x, y).is_some_and(|c| safe(&c, traits)))
+        if ![
+            (start, traits),
+            (
+                goal,
+                if purpose == VoyagePurpose::Supply {
+                    landing.culture.traits()
+                } else {
+                    traits
+                },
+            ),
+        ]
+        .into_iter()
+        .all(|((x, y), harbor_traits)| terrain(x, y).is_some_and(|c| safe(&c, harbor_traits)))
         {
             return Err(VoyageError::Harbor);
         }
@@ -1019,9 +1135,10 @@ impl Civilizations {
         worker.job = Job::Rest;
         let passenger = worker.id;
         self.towns[from].wood -= VOYAGE_WOOD;
-        self.towns[from].food -= VOYAGE_FOOD;
-        self.voyages.push(Voyage {
+        self.towns[from].food -= VOYAGE_FOOD + cargo_food;
+        let voyage = Voyage {
             purpose,
+            cargo_food,
             origin: origin_town,
             destination: destination_town,
             passenger,
@@ -1030,14 +1147,9 @@ impl Civilizations {
             route,
             cursor: 0,
             blocked: 0,
-        });
-        self.maritime_receipt(
-            origin_town,
-            destination_town,
-            passenger,
-            MaritimeKind::Launched,
-            purpose,
-        );
+        };
+        self.maritime_receipt(&voyage, MaritimeKind::Launched, cargo_food);
+        self.voyages.push(voyage);
         Ok(())
     }
 
@@ -1049,25 +1161,27 @@ impl Civilizations {
         self.maritime_events.iter()
     }
 
-    fn maritime_receipt(
-        &mut self,
-        origin: u32,
-        destination: u32,
-        passenger: u32,
-        kind: MaritimeKind,
-        purpose: VoyagePurpose,
-    ) {
+    fn maritime_receipt(&mut self, voyage: &Voyage, kind: MaritimeKind, cargo_food: u16) {
         if self.maritime_events.len() == MAX_MARITIME_EVENTS {
             self.maritime_events.pop_front();
         }
         self.maritime_events.push_back(MaritimeEvent {
-            purpose,
+            purpose: voyage.purpose,
             tick: self.tick,
-            origin,
-            destination,
-            passenger,
+            origin: voyage.origin,
+            destination: voyage.destination,
+            passenger: voyage.passenger,
             kind,
+            cargo_food,
         });
+    }
+
+    fn finish_return(&mut self, v: &Voyage, from: usize) {
+        if v.cargo_food > 0 {
+            self.towns[from].food += v.cargo_food;
+            self.maritime_receipt(v, MaritimeKind::Reclaimed, v.cargo_food);
+        }
+        self.maritime_receipt(v, MaritimeKind::Returned, 0);
     }
 
     fn step_voyages(&mut self, terrain: &impl Fn(u16, u16) -> Option<EntropyCell>) {
@@ -1077,122 +1191,130 @@ impl Civilizations {
                 .iter()
                 .position(|w| w.id == v.passenger && w.hp > 0)
             else {
+                // Existing active crew are excluded from land processes. Should
+                // another rule remove one, leave a supply vessel/cargo in place.
+                if v.purpose == VoyagePurpose::Supply {
+                    if v.blocked == 0 {
+                        self.maritime_receipt(&v, MaritimeKind::Blocked, v.cargo_food);
+                    }
+                    v.blocked = v.blocked.saturating_add(1);
+                    self.voyages.push(v);
+                }
                 continue;
             };
             let from = v.origin as usize - 1;
             let to = v.destination as usize - 1;
             let traits = self.towns[from].culture.traits();
             let last = v.route.len() - 1;
-            if v.purpose == VoyagePurpose::Raid
-                && v.phase == VoyagePhase::Outbound
-                && (self.relations[from][to] != Relation::War || self.towns[to].residents == 0)
+            let live_partner = self.towns[to].residents > 0;
+            let alliance = self.accords[from][to] == Accord::Alliance;
+            if v.phase == VoyagePhase::Outbound
+                && match v.purpose {
+                    VoyagePurpose::Raid => {
+                        self.relations[from][to] != Relation::War || !live_partner
+                    }
+                    VoyagePurpose::Supply => !alliance || !live_partner,
+                    VoyagePurpose::Migration => false,
+                }
             {
                 v.phase = VoyagePhase::Returning;
-                self.maritime_receipt(
-                    v.origin,
-                    v.destination,
-                    v.passenger,
-                    MaritimeKind::TurningBack,
-                    v.purpose,
-                );
+                self.maritime_receipt(&v, MaritimeKind::TurningBack, v.cargo_food);
             }
+            let refund_fits = v.cargo_food == 0
+                || (self.towns[from].residents > 0
+                    && self.towns[from].food <= MAX_STOCK - v.cargo_food);
             let next = match v.phase {
                 VoyagePhase::Outbound => v.cursor + 1,
                 VoyagePhase::Returning if v.cursor > 0 => v.cursor - 1,
                 VoyagePhase::Returning => {
-                    self.maritime_receipt(
-                        v.origin,
-                        v.destination,
-                        v.passenger,
-                        MaritimeKind::Returned,
-                        v.purpose,
-                    );
+                    if v.purpose == VoyagePurpose::Supply
+                        && (!refund_fits
+                            || !terrain(v.position.0, v.position.1)
+                                .is_some_and(|c| safe(&c, traits)))
+                    {
+                        if v.blocked == 0 {
+                            self.maritime_receipt(&v, MaritimeKind::Blocked, v.cargo_food);
+                        }
+                        v.blocked = v.blocked.saturating_add(1);
+                        self.voyages.push(v);
+                    } else {
+                        self.finish_return(&v, from);
+                    }
                     continue;
                 }
             };
-            let (x, y) = v.route[next];
-            let at_harbor = next == 0 || next == last;
-            let live = terrain(x, y).is_some_and(|c| {
-                if at_harbor {
-                    safe(&c, traits)
+
+            let harbor_traits = |cursor| {
+                if v.purpose == VoyagePurpose::Supply && cursor == last {
+                    self.towns[to].culture.traits()
                 } else {
-                    navigable(&c)
-                }
-            });
-            let afloat = terrain(v.position.0, v.position.1).is_some_and(|c| {
-                if v.cursor == 0 {
-                    safe(&c, traits)
-                } else {
-                    navigable(&c)
-                }
-            });
-            let may_land = match v.purpose {
-                VoyagePurpose::Migration => {
-                    self.towns[to].residents > 0
-                        && self.towns[to].residents < self.towns[to].houses * 4
-                }
-                VoyagePurpose::Raid => {
-                    self.towns[to].residents > 0 && self.relations[from][to] == Relation::War
+                    traits
                 }
             };
-            if !afloat || !live || (next == last && !may_land) {
+            let compatible = |cursor: usize| {
+                let p = v.route[cursor];
+                terrain(p.0, p.1).is_some_and(|c| {
+                    if cursor == 0 || (cursor == last && v.purpose == VoyagePurpose::Supply) {
+                        safe(&c, harbor_traits(cursor))
+                    } else if cursor == last {
+                        safe(&c, traits)
+                    } else {
+                        navigable(&c)
+                    }
+                })
+            };
+            let may_land = match v.purpose {
+                VoyagePurpose::Migration => {
+                    live_partner && self.towns[to].residents < self.towns[to].houses * 4
+                }
+                VoyagePurpose::Raid => live_partner && self.relations[from][to] == Relation::War,
+                VoyagePurpose::Supply => {
+                    live_partner && alliance && self.towns[to].food <= MAX_STOCK - v.cargo_food
+                }
+            };
+            if !compatible(v.cursor)
+                || !compatible(next)
+                || (next == last && !may_land)
+                || (next == 0 && !refund_fits)
+            {
                 if v.blocked == 0 {
-                    self.maritime_receipt(
-                        v.origin,
-                        v.destination,
-                        v.passenger,
-                        MaritimeKind::Blocked,
-                        v.purpose,
-                    );
+                    self.maritime_receipt(&v, MaritimeKind::Blocked, v.cargo_food);
                 }
                 v.blocked = v.blocked.saturating_add(1);
                 if v.phase == VoyagePhase::Outbound && v.blocked >= 3 {
                     v.phase = VoyagePhase::Returning;
-                    self.maritime_receipt(
-                        v.origin,
-                        v.destination,
-                        v.passenger,
-                        MaritimeKind::TurningBack,
-                        v.purpose,
-                    );
+                    self.maritime_receipt(&v, MaritimeKind::TurningBack, v.cargo_food);
                 }
                 self.voyages.push(v);
                 continue;
             }
             v.cursor = next;
             v.blocked = 0;
-            v.position = (x, y);
-            self.workers[worker].x = x;
-            self.workers[worker].y = y;
+            v.position = v.route[next];
+            (self.workers[worker].x, self.workers[worker].y) = v.position;
             if next == last {
+                if v.purpose == VoyagePurpose::Supply {
+                    self.towns[to].food += v.cargo_food;
+                    self.maritime_receipt(&v, MaritimeKind::Delivered, v.cargo_food);
+                    v.cargo_food = 0;
+                    v.phase = VoyagePhase::Returning;
+                    self.voyages.push(v);
+                    continue;
+                }
                 if v.purpose == VoyagePurpose::Migration {
                     self.workers[worker].town = v.destination;
                     self.towns[from].residents = self.towns[from].residents.saturating_sub(1);
                     self.towns[to].residents += 1;
                 }
-                // The raider is again eligible for ordinary land CORTEX
-                // decisions; the first job and native strike aren't scripted.
-                self.maritime_receipt(
-                    v.origin,
-                    v.destination,
-                    v.passenger,
-                    MaritimeKind::Arrived,
-                    v.purpose,
-                );
+                // The raider can now take ordinary land CORTEX decisions.
+                self.maritime_receipt(&v, MaritimeKind::Arrived, 0);
             } else if next == 0 {
-                self.maritime_receipt(
-                    v.origin,
-                    v.destination,
-                    v.passenger,
-                    MaritimeKind::Returned,
-                    v.purpose,
-                );
+                self.finish_return(&v, from);
             } else {
                 self.voyages.push(v);
             }
         }
     }
-
     pub fn step(&mut self, tick: u64, terrain: impl Fn(u16, u16) -> Option<EntropyCell>) {
         self.step_measured(
             tick,
@@ -1200,6 +1322,25 @@ impl Civilizations {
             |_| crate::industry::Equipment::default(),
             |_, _, _, units| units,
         );
+    }
+
+    /// Accept a bounded receipt from the crop registry, or leave stores untouched.
+    pub fn try_credit_crop(&mut self, id: u32, food: u16) -> bool {
+        if !(2..=8).contains(&food) {
+            return false;
+        }
+        let Some(t) = self
+            .towns
+            .iter_mut()
+            .find(|t| t.id == id && t.residents > 0)
+        else {
+            return false;
+        };
+        let Some(total) = t.food.checked_add(food) else {
+            return false;
+        };
+        t.food = total;
+        true
     }
 
     pub fn try_debit_industry(&mut self, id: u32, spent: crate::industry::Stores) -> bool {
@@ -1580,9 +1721,14 @@ impl Civilizations {
                 Combatant::new(b.id, b.town as u8, f32::from(b.x), f32::from(b.y), 100.0);
             defender.hp = f32::from(b.hp);
             let mut events = CombatEventBuffer::new(12);
+            let shelter = if self.protected_contact(b, terrain) {
+                0.5
+            } else {
+                1.0
+            };
             let _ = apply_strike_to_combatant(
                 a.id,
-                f32::from(l.culture.traits().attack),
+                f32::from(l.culture.traits().attack) * shelter,
                 0.0,
                 Element::Physical,
                 false,
@@ -1663,6 +1809,12 @@ impl Civilizations {
                 mix(value.into());
             }
         }
+        for (i, &fortified) in self.fortified.iter().enumerate() {
+            if fortified {
+                mix(0x464f5254);
+                mix(i as u64);
+            }
+        }
         for (i, leader) in self.leaders.iter().enumerate() {
             if let Some(leader) = leader {
                 mix(0x4c454144);
@@ -1734,6 +1886,9 @@ impl Civilizations {
         for v in &self.voyages {
             if v.purpose == VoyagePurpose::Raid {
                 mix(0x52414944);
+            } else if v.purpose == VoyagePurpose::Supply {
+                mix(0x53555050);
+                mix(u64::from(v.cargo_food));
             }
             for n in [
                 v.origin.into(),
@@ -1753,6 +1908,9 @@ impl Civilizations {
         for e in &self.maritime_events {
             if e.purpose == VoyagePurpose::Raid {
                 mix(0x52414944);
+            } else if e.purpose == VoyagePurpose::Supply {
+                mix(0x53555050);
+                mix(u64::from(e.cargo_food));
             }
             for n in [
                 e.tick,
@@ -2193,6 +2351,97 @@ mod tests {
     }
 
     #[test]
+    fn allied_supply_delivers_exact_parcel_on_dry_landing_and_returns_same_crew() {
+        let (mut c, w) = harbor_fixture_pair(Culture::Emberborn);
+        let terrain = |x, y| w.get_cell(i32::from(x), i32::from(y));
+        c.towns[0].food = 100;
+        let initial = c.state_hash();
+        assert_eq!(c.launch_supply(1, 2, terrain), Err(VoyageError::NotAllied));
+        assert_eq!(initial, c.state_hash());
+        c.decree(1, 2, Decree::Alliance).unwrap();
+        let initial_food = c.towns[1].food;
+        let residents = (c.towns[0].residents, c.towns[1].residents);
+        c.launch_supply(1, 2, terrain).unwrap();
+        let crew = c.voyages[0].passenger;
+        assert_eq!(c.towns[0].food, 100 - VOYAGE_FOOD - SUPPLY_FOOD);
+        for x in 7..=11 {
+            c.step_voyages(&terrain);
+            assert_eq!(c.voyages[0].position, (x, 10));
+            assert_eq!(c.towns[1].food, initial_food);
+        }
+        c.step_voyages(&terrain);
+        assert_eq!(c.towns[1].food, initial_food + SUPPLY_FOOD);
+        assert_eq!(c.voyages[0].cargo_food, 0);
+        assert_eq!(c.voyages[0].phase, VoyagePhase::Returning);
+        for _ in 0..6 {
+            c.step_voyages(&terrain);
+        }
+        assert!(c.voyages.is_empty());
+        let worker = c.workers.iter().find(|w| w.id == crew).unwrap();
+        assert_eq!((worker.town, worker.x, worker.y), (1, 6, 10));
+        assert_eq!((c.towns[0].residents, c.towns[1].residents), residents);
+        let events = c
+            .maritime_events()
+            .map(|e| (e.kind, e.cargo_food))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            events,
+            vec![
+                (MaritimeKind::Launched, SUPPLY_FOOD),
+                (MaritimeKind::Delivered, SUPPLY_FOOD),
+                (MaritimeKind::Returned, 0)
+            ]
+        );
+    }
+
+    #[test]
+    fn allied_supply_broken_pact_or_flood_refunds_only_undelivered_parcel() {
+        for break_pact in [false, true] {
+            let (mut c, mut w) = harbor_fixture_pair(Culture::Emberborn);
+            c.towns[0].food = 100;
+            c.decree(1, 2, Decree::Alliance).unwrap();
+            let original = c.towns[1].food;
+            c.launch_supply(1, 2, |x, y| w.get_cell(x.into(), y.into()))
+                .unwrap();
+            let crew = c.voyages[0].passenger;
+            for _ in 0..2 {
+                c.step_voyages(&|x, y| w.get_cell(x.into(), y.into()));
+            }
+            if break_pact {
+                c.tick += DECREE_COOLDOWN_TICKS;
+                c.decree(1, 2, Decree::Dissolve).unwrap();
+            } else {
+                let mut flooded = w.get_cell(12, 10).unwrap();
+                flooded.water_mu = 640;
+                w.set_cell(12, 10, flooded).unwrap();
+            }
+            let origin_on_launch = c.towns[0].food;
+            c.towns[0].food = MAX_STOCK;
+            for _ in 0..18 {
+                c.step_voyages(&|x, y| w.get_cell(x.into(), y.into()));
+            }
+            assert_eq!(c.voyages[0].position, (7, 10));
+            assert_eq!(c.voyages[0].cargo_food, SUPPLY_FOOD);
+            assert_eq!(c.towns[1].food, original);
+            assert!(!c
+                .maritime_events()
+                .any(|e| e.kind == MaritimeKind::Delivered));
+            c.towns[0].food = origin_on_launch;
+            c.step_voyages(&|x, y| w.get_cell(x.into(), y.into()));
+            assert!(c.voyages.is_empty());
+            assert_eq!(c.towns[0].food, 100 - VOYAGE_FOOD);
+            assert_eq!(
+                c.maritime_events()
+                    .filter(|e| e.kind == MaritimeKind::Reclaimed)
+                    .count(),
+                1
+            );
+            let worker = c.workers.iter().find(|w| w.id == crew).unwrap();
+            assert_eq!((worker.town, worker.x, worker.y), (1, 6, 10));
+        }
+    }
+
+    #[test]
     fn hostile_landing_moves_one_existing_worker_with_original_allegiance() {
         let run = || {
             let (mut c, w) = harbor_fixture_pair(Culture::Emberborn);
@@ -2566,5 +2815,99 @@ mod tests {
         assert!(run(false).1 >= 4);
         assert_eq!(run(true).1, 0);
         assert_ne!(run(false).0, run(true).0);
+    }
+
+    #[test]
+    fn fort_spends_native_stocks_once_and_rejections_are_atomic() {
+        let mut c = Civilizations::new(123, 64);
+        let town = c.found(Culture::Stonekin, 20, 20, meadow).unwrap();
+        let initial = c.state_hash();
+        assert_eq!(c.build_fort(999, meadow), Err(FortError::UnknownTown));
+        assert_eq!(
+            c.build_fort(town, meadow),
+            Err(FortError::InsufficientSupplies)
+        );
+        assert_eq!(c.state_hash(), initial);
+
+        c.towns[0].wood = FORT_WOOD_COST + 3;
+        c.towns[0].stone = FORT_STONE_COST + 1;
+        let before = c.state_hash();
+        assert_eq!(
+            c.build_fort(town, |x, y| meadow(x, y).map(|cell| EntropyCell {
+                water_mu: 100,
+                ..cell
+            })),
+            Err(FortError::UnsafeSite)
+        );
+        assert_eq!(c.state_hash(), before);
+        assert!(!c.is_fortified(town));
+
+        for worker in &mut c.workers {
+            worker.x += 2;
+        }
+        let absent = c.state_hash();
+        assert_eq!(c.build_fort(town, meadow), Err(FortError::EmptyTown));
+        assert_eq!(c.state_hash(), absent);
+        c.workers[0].x -= 1;
+
+        c.build_fort(town, meadow).unwrap();
+        assert!(c.is_fortified(town));
+        assert_eq!((c.towns[0].wood, c.towns[0].stone), (3, 1));
+        let built = c.state_hash();
+        assert_eq!(c.build_fort(town, meadow), Err(FortError::AlreadyFortified));
+        assert_eq!(c.state_hash(), built);
+        c.fortified[0] = false;
+        assert_ne!(
+            c.state_hash(),
+            built,
+            "flag itself is independently replay-relevant"
+        );
+    }
+
+    #[test]
+    fn uphill_contact_at_their_own_open_fort_hurts_less_but_can_kill() {
+        fn scenario(fortified: bool, defender_x: u16) -> Civilizations {
+            let mut c = Civilizations::new(7, 64);
+            c.found(Culture::Stonekin, 20, 20, meadow).unwrap();
+            c.found(Culture::Dawnfolk, 26, 20, meadow).unwrap();
+            c.relations[0][1] = Relation::War;
+            c.relations[1][0] = Relation::War;
+            if fortified {
+                c.towns[1].wood = FORT_WOOD_COST;
+                c.towns[1].stone = FORT_STONE_COST;
+                c.build_fort(2, meadow).unwrap();
+            }
+            c.workers[0].job = Job::Patrol;
+            c.workers[0].x = defender_x - 1;
+            c.workers[3].x = defender_x;
+            c
+        }
+        let mut open = scenario(false, 25);
+        let mut wall = scenario(true, 25);
+        open.fight(&meadow);
+        wall.fight(&meadow);
+        assert!(open.workers[3].hp < wall.workers[3].hp);
+        assert!(wall.workers[3].hp < 100, "cover is not invulnerability");
+        for _ in 0..50 {
+            if wall.workers[3].hp == 0 {
+                break;
+            }
+            wall.fight(&meadow);
+        }
+        assert_eq!(wall.workers[3].hp, 0);
+
+        let mut open_outside = scenario(false, 24);
+        let mut wall_outside = scenario(true, 24);
+        open_outside.fight(&meadow);
+        wall_outside.fight(&meadow);
+        assert_eq!(open_outside.workers[3].hp, wall_outside.workers[3].hp);
+        let mut wall_inactive = scenario(true, 25);
+        wall_inactive.fight(&|x, y| {
+            meadow(x, y).map(|c| EntropyCell {
+                burning: x == 26 && y == 20,
+                ..c
+            })
+        });
+        assert_eq!(wall_inactive.workers[3].hp, open.workers[3].hp);
     }
 }

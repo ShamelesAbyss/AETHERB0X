@@ -142,6 +142,8 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private static native int newWorld(long host,long seed,int preset,boolean ecology);
     private static native int populationCount(long host);
     private static native float[] cue(long host,boolean allow);
+    private static native long ambienceTicket(long host);
+    private static native float[] ambiencePcm(long ticket);
     private static native long[] rendererDiagnostics(long host);
     private static native int[] rehearse();
     private static native byte[] prepareExport(long host,int kind);
@@ -359,7 +361,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         new AlertDialog.Builder(this).setTitle("World tools")
             .setItems(new String[]{"Renderer & lifecycle report","Run separate rehearsal","Export map PNG",
                 "Export ORACLE diagnostics JSON","Export inspected creature portrait PNG",
-                "Export inspected creature ETH1","Import ETH1 at inspected tile","Specimen Studio"},(dialog,index)->{
+                "Export inspected creature ETH1","Import ETH1 at inspected tile","Specimen Studio","Preview living ambience"},(dialog,index)->{
                 if(index==0)showDiagnostics();
                 else if(index==1)new AlertDialog.Builder(this).setTitle("Run separate rehearsal?")
                         .setMessage("Runs a six-tick scripted test in a temporary world. Your current world pauses. No checkpoint or live world is modified.")
@@ -371,7 +373,24 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 else if(index==5)stageExport(2);
                 else if(index==6)stageImport();
                 else if(index==7)openStudio();
+                else if(index==8)previewAmbience();
             }).setNegativeButton("Close",null).show();
+    }
+
+    private void previewAmbience() {
+        work.post(()->{
+            if(!active()||studioOpen)return;
+            if(!requestedAudio||!audioOptIn||!audio.hasService()){
+                announce("Turn on Sound to hear the living ambience preview");
+                return;
+            }
+            final long ticket=ambienceTicket(nativeHost);
+            if(ticket==0){announce("No active life to preview");return;}
+            if(audio.submitGenerated(()->ambiencePcm(ticket))){
+                ++audioQueueAccepts;
+                announce("Living ambience preview queued");
+            }else announce("Sound queue busy · try again");
+        });
     }
 
     private void renderStudioControls() {
@@ -427,6 +446,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         if(!studioOpen||nativeHost==0)return;
         if(!specimenStudio(nativeHost,-1))return;
         studioOpen=false;
+        if(foreground&&hasSurface&&!recoveringStudioRenderer)audio.resume();
         proof=false;retries=FRAME_RETRIES;nextDrawMs=0;
         renderStudioControls();
         announce(notice);
@@ -805,7 +825,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             catch(IOException failure){announce(error);}
             finally{
                 busy=false;storagePending=false;
-                if(foreground&&!destroyed)audio.resume();
+                if(foreground&&!destroyed&&hasSurface&&!studioOpen&&!recoveringStudioRenderer)audio.resume();
                 changed();
                 ui.post(this::dispatchReturnedDocument);
             }
@@ -852,6 +872,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     @Override public void surfaceCreated(SurfaceHolder holder) {}
     @Override public void surfaceChanged(SurfaceHolder holder,int format,int w,int h) {
         if(holder!=board.getHolder())return;
+        audio.pause();
         ++surfaceChanges;
         down=false;width=w;height=h;uiSurface=w>0&&h>0;
         final int generation=++requestedGeneration;
@@ -861,11 +882,13 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             proof=false;retries=FRAME_RETRIES;nextDrawMs=0;
             surfaceGeneration=generation;
             hasSurface=nativeHost!=0&&screen.isValid()&&surface(nativeHost,screen,w,h);
+            if(foreground&&resumed&&hasSurface&&!studioOpen&&!storagePending)audio.resume();
             publishStatus();changed();
         });
     }
     @Override public void surfaceDestroyed(SurfaceHolder holder) {
         if(holder!=board.getHolder())return;
+        audio.pause();
         ++surfaceDestroys;
         uiSurface=down=false;
         ++requestedGeneration;
@@ -879,9 +902,9 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     @Override protected void onResume(){
         super.onResume();
         foreground=true;
-        audio.resume();
         work.post(()->{
             resumed=true;retries=FRAME_RETRIES;
+            if(hasSurface&&!studioOpen&&!storagePending&&!recoveringStudioRenderer)audio.resume();
             if(nativeHost!=0)pause(nativeHost,false);
             changed();
         });

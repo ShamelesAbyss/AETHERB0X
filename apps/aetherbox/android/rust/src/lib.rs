@@ -3,6 +3,7 @@
 use aetherbox::{
     journal::{Command, Journal, Receipt},
     presentation::{Tap, WorldUi},
+    living_ambience::{self, AmbienceObservation, LivingAmbience},
     snapshots, soundscape, specimen_gallery,
     studio_species_page::{SpeciesPose, PAGE_SIDE, TEX_SELECTOR},
     trait_cards::{TraitCard, CARD_BYTES},
@@ -14,6 +15,7 @@ use std::{
     fmt::Write as _,
     panic::{catch_unwind, AssertUnwindSafe},
     ptr, slice,
+    sync::{Mutex, atomic::{AtomicU64, Ordering}},
     thread::{self, ThreadId},
 };
 
@@ -22,6 +24,52 @@ const MAX_ATLAS_EDGE: usize = 1024;
 const MAX_ATLAS_BYTES: usize = MAX_ATLAS_EDGE * MAX_ATLAS_EDGE * 4;
 const CUE_MS: u32 = 360;
 const CUE_SAMPLES: usize = CUE_MS as usize * (soundscape::SAMPLE_RATE as usize / 1_000) * 2;
+
+// A single replaceable value-only audition. No gameplay pointer crosses to audio.
+static AMBIENCE_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+static AMBIENCE: Mutex<Option<(u64, u64, AmbienceObservation)>> = Mutex::new(None);
+const AUDITION_BLOCKS: usize = 8;
+const AUDITION_SAMPLES: usize = AUDITION_BLOCKS * living_ambience::MAX_FRAMES * 2;
+
+#[no_mangle]
+pub unsafe extern "C" fn ab_android_ambience_ticket(p: *mut Host) -> u64 {
+    boundary(0, || {
+        let Some(host) = (unsafe { own(p) }) else { return 0 };
+        let obs = living_ambience::observe(&host.world);
+        if obs.is_empty() { return 0 }
+        let ticket = AMBIENCE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        if ticket == 0 { return 0 }
+        let Ok(mut slot) = AMBIENCE.lock() else { return 0 };
+        *slot = Some((ticket, host.world.seed(), obs));
+        ticket
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ab_android_ambience_pcm(ticket:u64, out:*mut f32, cap:usize) -> usize {
+    boundary(0, || {
+        if ticket == 0 || out.is_null() || cap != AUDITION_SAMPLES { return 0 }
+        let entry = {
+            let Ok(mut slot) = AMBIENCE.lock() else { return 0 };
+            if !matches!(slot.as_ref(), Some((id,_,_)) if *id==ticket) { return 0 }
+            slot.take()
+        };
+        let Some((_,seed,obs)) = entry else { return 0 };
+        let mut stream = LivingAmbience::new(seed);
+        let buffer = unsafe { slice::from_raw_parts_mut(out, cap) };
+        for span in buffer.chunks_exact_mut(living_ambience::MAX_FRAMES * 2) {
+            let Ok(pcm) = stream.render(&obs, living_ambience::MAX_FRAMES, true) else { return 0 };
+            span.copy_from_slice(&pcm);
+        }
+        // Fade the last 50 ms to avoid a discontinuity when this short audition ends.
+        for (index, pair) in buffer.rchunks_exact_mut(2).take(2400).enumerate() {
+            let gain = index as f32 / 2400.0;
+            pair[0] *= gain;
+            pair[1] *= gain;
+        }
+        cap
+    })
+}
 
 pub struct Host {
     owner: ThreadId,
@@ -571,6 +619,45 @@ pub unsafe extern "C" fn ab_android_action(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_ambience_audition_is_bounded_single_use_and_worker_safe() {
+        let owner=ab_android_create(4507,0,false);
+        assert!(!owner.is_null());
+        let (before,ticket)=unsafe {
+            let first=ab_android_ambience_ticket(owner);
+            if first == 0 {
+                let host=own(owner).unwrap();
+                let (kind,x,y)=(0..host.world.side())
+                    .flat_map(|y| (0..host.world.side()).map(move |x|(x,y)))
+                    .find_map(|(x,y)| {
+                        let cell=host.world.cell(x,y)?;
+                        aetherbox::bestiary::Kind::ALL.into_iter().find(|k|k.suitable(cell))
+                            .map(|kind|(kind,x,y))
+                    }).unwrap();
+                host.journal.commit(&mut host.world,Command::Spawn{kind,x,y}).unwrap();
+            }
+            let before=own(owner).unwrap().world.canonical_bytes().unwrap();
+            (before,if first==0 {ab_android_ambience_ticket(owner)} else {first})
+        };
+        assert_ne!(ticket,0);
+        std::thread::spawn(move || {
+            let mut out=vec![0.;AUDITION_SAMPLES];
+            unsafe {
+                assert_eq!(ab_android_ambience_pcm(ticket+1,out.as_mut_ptr(),out.len()),0);
+                assert_eq!(ab_android_ambience_pcm(ticket,out.as_mut_ptr(),out.len()-1),0);
+                assert_eq!(ab_android_ambience_pcm(ticket,out.as_mut_ptr(),out.len()),out.len());
+                assert!(out.iter().all(|x| x.is_finite() && x.abs()<=1.));
+                assert!(out.iter().any(|x| x.abs()>0.0001));
+                assert_eq!(&out[out.len()-2..], &[0.,0.]);
+                assert_eq!(ab_android_ambience_pcm(ticket,out.as_mut_ptr(),out.len()),0);
+            }
+        }).join().unwrap();
+        unsafe {
+            assert_eq!(own(owner).unwrap().world.canonical_bytes().unwrap(),before);
+            ab_android_destroy(owner);
+        }
+    }
 
     #[test]
     fn android_specimen_pages_use_scene_texture_and_fixed_poses_without_mutating_world() {

@@ -171,8 +171,7 @@ pub fn append_field(
     out.len() - start
 }
 
-/// Draw only the built stages the population has actually reached. Fort is
-/// explicitly reserved for future simulation rules, not inferred or minted.
+/// Draw a Fort only when the town actually paid for native protection.
 pub fn append_architecture(
     world: &crate::World,
     page: &SpeciesPage,
@@ -198,13 +197,21 @@ pub fn append_architecture(
             return;
         }
         use crate::settlement_architecture::Tier;
-        let tier = if town.houses >= 2 {
+        let tier = if world.civilizations().is_fortified(town.id) {
+            Tier::Fort
+        } else if town.houses >= 2 {
             Tier::Hall
         } else {
             Tier::Hut
         };
         let frame = page.architecture_frame(town.culture, tier);
-        let size = (pitch * if tier == Tier::Hall { 1.65 } else { 1.28 }).max(5.0);
+        let size = (pitch
+            * match tier {
+                Tier::Fort => 1.94,
+                Tier::Hall => 1.65,
+                Tier::Hut => 1.28,
+            })
+        .max(5.0);
         let [px, py] = frame.pivot_px;
         let x0 = origin[0] + (f32::from(town.x) + 0.5) * pitch - size * px / 28.0;
         let y0 = origin[1] + (f32::from(town.y) + 0.93) * pitch - size * py / 28.0;

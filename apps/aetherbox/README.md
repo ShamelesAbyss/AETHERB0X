@@ -97,3 +97,17 @@ families. Living towns use the build stage they really reached. Fort artwork
 in the library does not itself upgrade a town. On Android the expanded
 world artwork is enabled only after current-surface Vulkan proof for the
 Specimen Studio; loss of that renderer clears the proof.
+
+In Towns, Plant Crop leases exact owned soil and spends two in-game food.
+Growth follows real moisture, temperature and authored age daylight; a dry,
+flooded or burned plot can fail. Harvest credits a finite ripe plot once.
+An actual forager can also harvest when standing on its town's ripe plot.
+Fortify needs a safe inhabited settlement with a resident at its approach
+and pays 12 wood and 16 stone; protection reduces close contact damage but
+does not make residents invulnerable or change outside fights.
+
+Supply is a distinct two-tap allied voyage. It carries 12 real food on top
+of the transport cost, lands only on a valid dock and returns the same
+resident. Broken pacts and blocked landings do not credit the destination.
+The Android living ambience preview is original procedural sound triggered
+by the user; it is not yet a continuous device soundtrack.

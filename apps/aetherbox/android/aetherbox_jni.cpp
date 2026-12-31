@@ -12,6 +12,8 @@
 extern "C" {
 struct AppWorld;
 AppWorld* ab_android_create(uint64_t seed,uint32_t preset,bool ecology);
+uint64_t ab_android_ambience_ticket(AppWorld*);
+size_t ab_android_ambience_pcm(uint64_t,float*,size_t);
 size_t ab_android_cue(AppWorld*,float*,size_t);
 uint32_t ab_android_population_count(AppWorld*);
 uint64_t ab_android_tick(AppWorld*);
@@ -353,4 +355,23 @@ extern "C" JNIEXPORT jboolean JNICALL APP(specimenStudio)(JNIEnv*,jclass,jlong k
         h->renderer->setPaused(false);
         return JNI_TRUE;
     }catch(...){return JNI_FALSE;}
+}
+
+extern "C" JNIEXPORT jlong JNICALL APP(ambienceTicket)(JNIEnv*,jclass,jlong key) {
+    auto* h=host(key);
+    if(!h||!h->playing||!h->surface||h->gallery_pose>=0||h->fallback_renderer)return 0;
+    return static_cast<jlong>(ab_android_ambience_ticket(h->world));
+}
+
+extern "C" JNIEXPORT jfloatArray JNICALL APP(ambiencePcm)(JNIEnv* env,jclass,jlong ticket) {
+    if(!ticket)return nullptr;
+    try {
+        constexpr size_t count=8u*4096u*2u;
+        std::vector<float> pcm(count);
+        if(ab_android_ambience_pcm(static_cast<uint64_t>(ticket),pcm.data(),count)!=count)return nullptr;
+        auto out=env->NewFloatArray(static_cast<jsize>(count));
+        if(!out)return nullptr;
+        env->SetFloatArrayRegion(out,0,static_cast<jsize>(count),pcm.data());
+        return env->ExceptionCheck()?nullptr:out;
+    }catch(...){return nullptr;}
 }

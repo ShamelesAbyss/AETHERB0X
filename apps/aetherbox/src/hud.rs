@@ -5,13 +5,16 @@ use crate::{
     biome_brush::Profile,
     calamities::CalamityKind,
     civilizations::{Culture, Decree, VoyagePurpose},
+    crop_plots::CropReceipt,
     exotics::Recipe,
     gales::Spin,
     godcraft::{self, ChanceReceipt, PullReceipt},
     journal::Brush,
     powers::{self, Age, BrushShape, Direction, Intensity, Power, PowerInput},
     runic_patterns::{Rule, Stamp},
+    specimen_studio::CatalogEntry,
     tide_call::{TideReceipt, TideSpec, MAX_HALF_WIDTH, MAX_REACH},
+    trait_book::TraitSlot,
     GaleReceipt, Input, Tool, World, WorldError,
 };
 use eidolith::{
@@ -19,7 +22,74 @@ use eidolith::{
     entropy::{EntropyCell, EntropyMaterial},
     lumen_aion::LumenQuadInstance,
 };
+use eidolith_ethelia::{
+    blueprint::DevelopmentalStage,
+    taxonomy::{BodyPlan, KingdomId},
+};
 use eidolith_prometheus::png::ImageRgba;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldChoice {
+    VerdantHexapod,
+    RootedBotanical,
+    CrystallineOctopod,
+    OceanicPelagic,
+}
+
+impl FieldChoice {
+    pub const ALL: [Self; 4] = [
+        Self::VerdantHexapod,
+        Self::RootedBotanical,
+        Self::CrystallineOctopod,
+        Self::OceanicPelagic,
+    ];
+    pub const fn entry(self) -> CatalogEntry {
+        let (kingdom, plan) = match self {
+            Self::VerdantHexapod => (KingdomId::VerdantWoodlands, BodyPlan::HexapodArthropod),
+            Self::RootedBotanical => (KingdomId::VerdantWoodlands, BodyPlan::BotanicalAmbulatory),
+            Self::CrystallineOctopod => (KingdomId::CrystallineCaverns, BodyPlan::OctopodArachnid),
+            Self::OceanicPelagic => (KingdomId::OceanicAbyssal, BodyPlan::AquaticPelagic),
+        };
+        CatalogEntry { kingdom, plan }
+    }
+    pub const fn stage(self) -> DevelopmentalStage {
+        match self {
+            Self::RootedBotanical => DevelopmentalStage::Dormant,
+            _ => DevelopmentalStage::MatureAdult,
+        }
+    }
+    pub fn design(self, world_seed: u64, tick: u64, x: u16, y: u16) -> u32 {
+        let family = match self {
+            Self::VerdantHexapod => 1u64,
+            Self::RootedBotanical => 2,
+            Self::CrystallineOctopod => 3,
+            Self::OceanicPelagic => 4,
+        };
+        let mut n = world_seed
+            ^ tick.rotate_left(27)
+            ^ (family << 48)
+            ^ (u64::from(x) << 16)
+            ^ u64::from(y);
+        n = (n ^ (n >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        n = (n ^ (n >> 27)).wrapping_mul(0x94d049bb133111eb);
+        (n ^ (n >> 31)) as u32
+    }
+    const fn label(self) -> &'static str {
+        match self {
+            Self::VerdantHexapod => "Field hex",
+            Self::RootedBotanical => "Rooted sprout",
+            Self::CrystallineOctopod => "Crystal octo",
+            Self::OceanicPelagic => "Pelagic",
+        }
+    }
+    const fn hint(self) -> &'static str {
+        match self {
+            Self::VerdantHexapod | Self::RootedBotanical => "Tap temperate canopy",
+            Self::CrystallineOctopod => "Tap mineral shelf",
+            Self::OceanicPelagic => "Tap open water",
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Category {
@@ -90,6 +160,7 @@ pub enum Action {
     Gale(Spin),
     Spawn(Kind),
     SpawnExotic(Recipe),
+    DeployField(FieldChoice),
     Rune(Rule, Stamp),
     ClearRune,
     ShepherdPull,
@@ -98,6 +169,9 @@ pub enum Action {
     TideCall,
     Found(Culture),
     SendSettlers(Culture),
+    Fortify,
+    PlantCrop,
+    HarvestCrop,
     Naval(VoyagePurpose),
     Diplomacy(Decree),
     Summon(CalamityKind),
@@ -105,6 +179,7 @@ pub enum Action {
     Drive,
     ReleaseControl,
     Afflict(AfflictionEffect),
+    EditTrait(TraitSlot),
     Inspect,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,6 +229,41 @@ enum TownPairTap {
     Pair(u32, u32),
 }
 
+/// A live town center takes precedence over an overlapping native claim.
+pub fn town_target(world: &World, x: u16, y: u16) -> Option<u32> {
+    world.cell(x, y)?;
+    world
+        .civilizations()
+        .towns()
+        .iter()
+        .find(|t| (t.x, t.y) == (x, y) && t.residents > 0)
+        .map(|t| t.id)
+        .or_else(|| crop_town_target(world, x, y))
+}
+
+/// Crop leases use the authoritative owner of the exact tapped tile.
+pub fn crop_town_target(world: &World, x: u16, y: u16) -> Option<u32> {
+    world.cell(x, y)?;
+    let civ = world.civilizations();
+    let owner = civ.owner_at(x, y)?;
+    civ.towns()
+        .iter()
+        .any(|t| t.id == owner && t.residents > 0)
+        .then_some(owner)
+}
+
+/// Find an actual current crop plot; do not guess maturity or substitute a
+/// nearby plot. The native harvest path owns the remaining checks.
+pub fn crop_target(world: &World, x: u16, y: u16) -> Option<u64> {
+    world.cell(x, y)?;
+    world
+        .crops()?
+        .plots()
+        .iter()
+        .find(|p| p.tile() == (x, y))
+        .map(|p| p.id())
+}
+
 /// Actual settlement center first, then native authoritative owner. Clear
 /// vanished origins, and never turn a repeated first tap into a command.
 fn pick_town_pair(staged: &mut Option<u32>, world: &World, x: u16, y: u16) -> TownPairTap {
@@ -162,13 +272,7 @@ fn pick_town_pair(staged: &mut Option<u32>, world: &World, x: u16, y: u16) -> To
     if staged.is_some_and(|id| !live(id)) {
         *staged = None;
     }
-    let Some(id) = world.cell(x, y).and_then(|_| {
-        civ.towns()
-            .iter()
-            .find(|t| (t.x, t.y) == (x, y) && t.residents > 0)
-            .map(|t| t.id)
-            .or_else(|| civ.owner_at(x, y).filter(|&id| live(id)))
-    }) else {
+    let Some(id) = town_target(world, x, y) else {
         return TownPairTap::MissingTown;
     };
     match *staged {
@@ -185,6 +289,7 @@ pub enum ActionResult {
     Changed(powers::PowerReceipt),
     Creature(u64),
     ExoticCreature(u32),
+    FieldDeployed(u64),
     BiomePainted(bool),
     Gale(GaleReceipt),
     RunesSeeded(u16),
@@ -195,6 +300,9 @@ pub enum ActionResult {
     Tide(TideReceipt),
     Settlement(u32),
     Settlers(u64),
+    Fortified(u32),
+    CropPlanted(u64),
+    CropHarvested(CropReceipt),
     NavalOrigin(u32),
     NavalLaunched(VoyagePurpose),
     DiplomacyOrigin(u32),
@@ -202,6 +310,11 @@ pub enum ActionResult {
     Summoned(u32),
     Warded(u16),
     Afflicted(u64),
+    TraitEdited {
+        id: u64,
+        slot: TraitSlot,
+        value_permille: u16,
+    },
     Control(ControlRequest),
     Rejected,
     Inspection {
@@ -293,6 +406,8 @@ pub struct Hud {
     naval_origin: Option<u32>,
     diplomacy_origin: Option<u32>,
     paused: bool,
+    scene_page_ready: bool,
+    trait_value_permille: u16,
     accessibility_scale_tenths: Option<u8>,
 }
 impl Default for Hud {
@@ -307,6 +422,8 @@ impl Default for Hud {
             naval_origin: None,
             diplomacy_origin: None,
             paused: true,
+            scene_page_ready: false,
+            trait_value_permille: 500,
             accessibility_scale_tenths: None,
         }
     }
@@ -321,6 +438,7 @@ enum Target {
     Shape,
     Radius,
     Intensity,
+    TraitValue,
     Prev,
     Next,
     Status,
@@ -415,7 +533,7 @@ impl HudTransform {
 
 type Entry = (Target, &'static str);
 
-fn entries(category: Category, paused: bool) -> Vec<Entry> {
+fn entries(category: Category, paused: bool, scene_page_ready: bool) -> Vec<Entry> {
     use Action::{
         Afflict, Drive, Found, Inspect, Paint, Power as PowerAction, ReleaseControl, Spawn, Summon,
         Ward,
@@ -489,6 +607,8 @@ fn entries(category: Category, paused: bool) -> Vec<Entry> {
                 "Lantern surge",
             ),
             (Select(Afflict(AfflictionEffect::Clear)), "Clear effect"),
+            (Select(Afflict(AfflictionEffect::Wardlight)), "Wardlight"),
+            (Select(Afflict(AfflictionEffect::Dreamhold)), "Dreamhold"),
             (
                 Select(Action::SpawnExotic(Recipe::CanopySkimmer)),
                 "Skimmer",
@@ -508,13 +628,22 @@ fn entries(category: Category, paused: bool) -> Vec<Entry> {
             ),
             (Select(Action::SpawnExotic(Recipe::Suncrest)), "Suncrest"),
             (Select(Action::ShepherdPull), "Shepherd"),
-        ],
+        ]
+        .into_iter()
+        .chain(
+            FieldChoice::ALL
+                .into_iter()
+                .filter(move |_| scene_page_ready)
+                .map(|choice| (Select(Action::DeployField(choice)), choice.label())),
+        )
+        .collect(),
         Category::Towns => Culture::ALL
             .into_iter()
             .map(|c| (Select(Found(c)), c.name()))
             .chain([
                 (Select(Action::Naval(VoyagePurpose::Migration)), "Migration"),
                 (Select(Action::Naval(VoyagePurpose::Raid)), "Raid"),
+                (Select(Action::Naval(VoyagePurpose::Supply)), "Supply"),
                 (Select(Action::Diplomacy(Decree::Truce)), "Truce"),
                 (Select(Action::Diplomacy(Decree::Alliance)), "Alliance"),
                 (Select(Action::Diplomacy(Decree::Dissolve)), "Dissolve pact"),
@@ -524,6 +653,11 @@ fn entries(category: Category, paused: bool) -> Vec<Entry> {
                     .into_iter()
                     .map(|c| (Select(Action::SendSettlers(c)), settler_label(c))),
             )
+            .chain([
+                (Select(Action::Fortify), "Fortify"),
+                (Select(Action::PlantCrop), "Plant crop"),
+                (Select(Action::HarvestCrop), "Harvest crop"),
+            ])
             .collect(),
         Category::Ages => Age::ALL
             .into_iter()
@@ -543,7 +677,28 @@ fn entries(category: Category, paused: bool) -> Vec<Entry> {
                 Target::Command(HudCommand::TogglePause),
                 if paused { "Play" } else { "Pause" },
             ),
-        ],
+            (Target::TraitValue, "Trait value"),
+        ]
+        .into_iter()
+        .chain(
+            TraitSlot::ALL
+                .into_iter()
+                .map(|slot| (Select(Action::EditTrait(slot)), trait_label(slot))),
+        )
+        .collect(),
+    }
+}
+
+fn trait_label(slot: TraitSlot) -> &'static str {
+    match slot {
+        TraitSlot::Stature => "Stature",
+        TraitSlot::LanternGlow => "Lantern glow",
+        TraitSlot::PrismSheen => "Prism sheen",
+        TraitSlot::StrideReach => "Stride reach",
+        TraitSlot::Caution => "Caution",
+        TraitSlot::SocialAffinity => "Social",
+        TraitSlot::ThermalComfort => "Warmth",
+        TraitSlot::Curiosity => "Curiosity",
     }
 }
 
@@ -578,6 +733,29 @@ fn page_capacity([w, h]: [u16; 2]) -> usize {
 }
 
 impl Hud {
+    pub fn set_scene_page_ready(&mut self, ready: bool) {
+        if self.scene_page_ready == ready {
+            return;
+        }
+        self.scene_page_ready = ready;
+        if !ready {
+            if self.category == Category::Life {
+                self.page = 0;
+            }
+            if matches!(self.selected, Action::DeployField(_)) {
+                self.selected = Action::Inspect;
+            }
+        }
+    }
+
+    pub fn trait_value_permille(self) -> u16 {
+        self.trait_value_permille
+    }
+
+    pub fn scene_page_ready(self) -> bool {
+        self.scene_page_ready
+    }
+
     pub fn category(self) -> Category {
         self.category
     }
@@ -730,6 +908,7 @@ impl Hud {
             Gale(Spin::CounterClockwise) => "Counterclockwise gale",
             Spawn(k) => k.label(),
             SpawnExotic(r) => r.label(),
+            DeployField(choice) => choice.label(),
             Rune(Rule::Life, _) => "Rune life",
             Rune(Rule::Parity, _) => "Rune parity",
             ClearRune => "Clear rune",
@@ -739,8 +918,12 @@ impl Hud {
             TideCall => "Tide call",
             Found(c) => c.name(),
             SendSettlers(c) => settler_label(c),
+            Fortify => "Fortify",
+            PlantCrop => "Plant crop",
+            HarvestCrop => "Harvest crop",
             Naval(VoyagePurpose::Migration) => "Migration",
             Naval(VoyagePurpose::Raid) => "Raid",
+            Naval(VoyagePurpose::Supply) => "Supply voyage",
             Diplomacy(Decree::Truce) => "Truce",
             Diplomacy(Decree::Alliance) => "Alliance",
             Diplomacy(Decree::Dissolve) => "Dissolve pact",
@@ -751,18 +934,28 @@ impl Hud {
             Afflict(AfflictionEffect::PrismBind) => "Prism bind",
             Afflict(AfflictionEffect::LanternSurge) => "Lantern surge",
             Afflict(AfflictionEffect::Clear) => "Clear effect",
+            Afflict(AfflictionEffect::Wardlight) => "Wardlight",
+            Afflict(AfflictionEffect::Dreamhold) => "Dreamhold",
+            EditTrait(slot) => trait_label(slot),
             Inspect => "Survey",
         };
+        if matches!(self.selected, EditTrait(_)) {
+            return format!("{name} {}%: Tap live beast", self.trait_value_permille / 10);
+        }
         let hint = match self.selected {
             Naval(_) if self.naval_origin.is_some() => "Tap destination town",
             Naval(_) => "Tap origin town",
             Diplomacy(_) if self.diplomacy_origin.is_some() => "Tap second town",
             Diplomacy(_) => "Tap first town",
             Afflict(_) => "Tap a live creature",
+            DeployField(choice) => choice.hint(),
             Ward | ReleaseControl => "Tap boss part",
             Drive => "Tap Flintskitter to steer",
             TideCall => "Aim then tap existing water",
             SendSettlers(_) => "Travels before founding",
+            Fortify => "Tap an owned town",
+            PlantCrop => "Tap owned soil",
+            HarvestCrop => "Tap a mature plot",
             _ => "Tap world",
         };
         format!("{name} / {hint}")
@@ -781,7 +974,7 @@ impl Hud {
         let tab_h = 26;
         let line = 29;
         let columns = columns(width);
-        let all = entries(self.category, self.paused);
+        let all = entries(self.category, self.paused, self.scene_page_ready);
         let count = page_capacity(pane);
         let pages = (all.len().saturating_sub(1) / count) + 1;
         let page = self.page.min(pages - 1);
@@ -874,6 +1067,7 @@ impl Hud {
                         Some(Intensity::Grand) => "Force grand",
                     }
                     .into(),
+                    Target::TraitValue => format!("Trait {}%", self.trait_value_permille / 10),
                     _ => label.into(),
                 };
                 buttons.push(Button {
@@ -1003,16 +1197,29 @@ impl Hud {
                 };
                 self.brush = Some(brush);
             }
+            Target::TraitValue => {
+                self.trait_value_permille = match self.trait_value_permille {
+                    0 => 500,
+                    500 => 1000,
+                    _ => 0,
+                };
+            }
             Target::Next => {
                 let count = page_capacity(self.transform(pane).expect("visible layout").logical);
-                let pages =
-                    (entries(self.category, self.paused).len().saturating_sub(1) / count) + 1;
+                let pages = (entries(self.category, self.paused, self.scene_page_ready)
+                    .len()
+                    .saturating_sub(1)
+                    / count)
+                    + 1;
                 self.page = (self.page.min(pages - 1) + 1) % pages;
             }
             Target::Prev => {
                 let count = page_capacity(self.transform(pane).expect("visible layout").logical);
-                let pages =
-                    (entries(self.category, self.paused).len().saturating_sub(1) / count) + 1;
+                let pages = (entries(self.category, self.paused, self.scene_page_ready)
+                    .len()
+                    .saturating_sub(1)
+                    / count)
+                    + 1;
                 self.page = (self.page.min(pages - 1) + pages - 1) % pages;
             }
             Target::Status => (),
@@ -1063,6 +1270,19 @@ impl Hud {
             Action::SpawnExotic(recipe) => {
                 ActionResult::ExoticCreature(world.spawn_exotic(recipe, x, y)?)
             }
+            Action::DeployField(choice) => {
+                if !self.scene_page_ready {
+                    return Ok(ActionResult::Rejected);
+                }
+                let design = choice.design(world.seed(), world.tick(), x, y);
+                ActionResult::FieldDeployed(world.deploy_specimen(
+                    choice.entry(),
+                    choice.stage(),
+                    design,
+                    x,
+                    y,
+                )?)
+            }
             Action::Rune(rule, stamp) => {
                 let (origin, size) =
                     rune_window(world.side(), x, y).ok_or(WorldError::OutOfBounds)?;
@@ -1079,6 +1299,25 @@ impl Hud {
             Action::SendSettlers(culture) => {
                 ActionResult::Settlers(world.send_settlers(culture, x, y)?)
             }
+            Action::Fortify => {
+                let Some(town) = town_target(world, x, y) else {
+                    return Ok(ActionResult::Rejected);
+                };
+                world.build_fort(town)?;
+                ActionResult::Fortified(town)
+            }
+            Action::PlantCrop => {
+                let Some(town) = crop_town_target(world, x, y) else {
+                    return Ok(ActionResult::Rejected);
+                };
+                ActionResult::CropPlanted(world.plant_crop(town, x, y)?)
+            }
+            Action::HarvestCrop => {
+                let Some(plot) = crop_target(world, x, y) else {
+                    return Ok(ActionResult::Rejected);
+                };
+                ActionResult::CropHarvested(world.harvest_crop(plot)?)
+            }
             Action::Naval(_) => match self.naval_tap(world, x, y) {
                 NavalTap::Origin(id) => ActionResult::NavalOrigin(id),
                 NavalTap::Destination {
@@ -1089,6 +1328,7 @@ impl Hud {
                     match purpose {
                         VoyagePurpose::Migration => world.launch_voyage(origin, destination)?,
                         VoyagePurpose::Raid => world.launch_raid(origin, destination)?,
+                        VoyagePurpose::Supply => world.launch_supply(origin, destination)?,
                     }
                     self.finish_naval();
                     ActionResult::NavalLaunched(purpose)
@@ -1125,6 +1365,18 @@ impl Hud {
                 .map_or(ActionResult::Rejected, |id| {
                     ActionResult::Control(ControlRequest::Release { id })
                 }),
+            Action::EditTrait(slot) => {
+                let Some(id) = creature_target(world, x, y) else {
+                    return Ok(ActionResult::Rejected);
+                };
+                let value_permille = self.trait_value_permille();
+                world.edit_trait(id, slot as u8, value_permille)?;
+                ActionResult::TraitEdited {
+                    id,
+                    slot,
+                    value_permille,
+                }
+            }
             Action::Afflict(effect) => {
                 let Some(id) = creature_target(world, x, y) else {
                     return Ok(ActionResult::Rejected);
@@ -1395,7 +1647,7 @@ mod tests {
                     );
                 }
                 let mut labels = Vec::new();
-                let desired = entries(cat, hud.paused).len();
+                let desired = entries(cat, hud.paused, hud.scene_page_ready).len();
                 for _ in 0..=desired {
                     let l = hud.layout(pane).unwrap();
                     for b in &l.buttons {
@@ -1407,6 +1659,7 @@ mod tests {
                                 | Target::Shape
                                 | Target::Radius
                                 | Target::Intensity
+                                | Target::TraitValue
                         ) && !labels.contains(&b.text)
                         {
                             labels.push(b.text.clone());
@@ -2590,5 +2843,249 @@ mod tests {
             .find(|p| p.id() == id)
             .unwrap();
         assert!(party.path().len() > 1);
+    }
+    #[test]
+    fn trait_tools_display_exact_value_and_modify_only_the_touched_live_bestiary_actor() {
+        let mut hud = Hud {
+            category: Category::Inspect,
+            ..Hud::default()
+        };
+        let pane = [420, 390];
+        let slot = TraitSlot::PrismSheen;
+        for target in [Target::TraitValue, Target::Select(Action::EditTrait(slot))] {
+            for _ in 0..8 {
+                let layout = hud.layout(pane).unwrap();
+                if let Some(button) = layout.buttons.iter().find(|b| match (target, b.target) {
+                    (Target::TraitValue, Target::TraitValue) => true,
+                    (Target::Select(a), Target::Select(b)) => a == b,
+                    _ => false,
+                }) {
+                    assert_eq!(
+                        hud.tap(pane, button.rect.x.into(), button.rect.y.into()),
+                        HudHit::Consumed
+                    );
+                    break;
+                }
+                hit(
+                    TargetMatching(|t| matches!(t, Target::Next)),
+                    &mut hud,
+                    pane,
+                );
+            }
+        }
+        assert_eq!(hud.trait_value_permille(), 1000);
+        assert_eq!(hud.selected(), Action::EditTrait(slot));
+        assert!(hud.active_heading().contains("100%"));
+        let mut w = World::new(313, Preset::BoxWorld, 32).unwrap();
+        let grove = EntropyCell {
+            material: EntropyMaterial::Soil,
+            vegetation_mu: 360,
+            temp_d10: 200,
+            ..EntropyCell::default()
+        };
+        for x in [15, 16, 17] {
+            w.surface.set_cell(x, 16, grove).unwrap();
+        }
+        let first = w.spawn(Kind::VerdantStag, 15, 16).unwrap();
+        let second = w.spawn(Kind::VerdantStag, 16, 16).unwrap();
+        let plant = FieldChoice::RootedBotanical;
+        w.deploy_specimen(plant.entry(), plant.stage(), 3, 17, 16)
+            .unwrap();
+        let untouched = w.bestiary().get(second).unwrap().organism().iridescence;
+        let bytes = w.bestiary().encode();
+        assert_eq!(
+            hud.dispatch(&mut w, 17, 16).unwrap(),
+            ActionResult::Rejected
+        );
+        assert_eq!(w.bestiary().encode(), bytes);
+        assert_eq!(
+            hud.dispatch(&mut w, 15, 16).unwrap(),
+            ActionResult::TraitEdited {
+                id: first,
+                slot,
+                value_permille: 1000,
+            }
+        );
+        assert_eq!(w.bestiary().get(first).unwrap().organism().iridescence, 1.0);
+        assert_eq!(
+            w.bestiary().get(second).unwrap().organism().iridescence,
+            untouched
+        );
+    }
+    #[test]
+    fn live_field_controls_require_assets_and_defer_to_native_cap() {
+        use crate::field_specimens::{FieldMotion, MAX_FIELD_SPECIMENS};
+        let action = Action::DeployField(FieldChoice::RootedBotanical);
+        let mut hud = Hud {
+            category: Category::Life,
+            ..Hud::default()
+        };
+        let filter =
+            |(target, _): &&Entry| matches!(target, Target::Select(Action::DeployField(_)));
+        assert_eq!(
+            entries(Category::Life, true, false)
+                .iter()
+                .filter(filter)
+                .count(),
+            0
+        );
+        let mut world = World::new(313, Preset::BoxWorld, 32).unwrap();
+        hud.selected = action;
+        assert_eq!(
+            hud.dispatch(&mut world, 1, 1).unwrap(),
+            ActionResult::Rejected
+        );
+        assert!(world.field().is_none());
+        hud.set_scene_page_ready(true);
+        hud.selected = Action::Inspect;
+        assert_eq!(
+            entries(Category::Life, true, true)
+                .iter()
+                .filter(filter)
+                .count(),
+            4
+        );
+        let pane = [420, 390];
+        for _ in 0..8 {
+            let layout = hud.layout(pane).unwrap();
+            if let Some(button) = layout
+                .buttons
+                .iter()
+                .find(|b| matches!(b.target, Target::Select(a) if a == action))
+            {
+                assert_eq!(
+                    hud.tap(pane, button.rect.x.into(), button.rect.y.into()),
+                    HudHit::Consumed
+                );
+                break;
+            }
+            hit(
+                TargetMatching(|t| matches!(t, Target::Next)),
+                &mut hud,
+                pane,
+            );
+        }
+        assert_eq!(hud.selected(), action);
+        assert!(hud.page > 0);
+        let grove = EntropyCell {
+            material: EntropyMaterial::Soil,
+            vegetation_mu: 360,
+            temp_d10: 200,
+            ..EntropyCell::default()
+        };
+        for x in 0..=MAX_FIELD_SPECIMENS as u16 {
+            world.surface.set_cell(x.into(), 1, grove).unwrap();
+            let result = hud.dispatch(&mut world, x, 1);
+            if x == MAX_FIELD_SPECIMENS as u16 {
+                assert!(matches!(result, Err(WorldError::FieldRejected(_))));
+            } else {
+                assert!(matches!(result, Ok(ActionResult::FieldDeployed(_))));
+            }
+        }
+        let field = world.field().unwrap();
+        assert_eq!(field.individuals().len(), MAX_FIELD_SPECIMENS);
+        assert!(field
+            .individuals()
+            .all(|actor| actor.motion() == FieldMotion::Rooted));
+        hud.set_scene_page_ready(false);
+        assert_eq!(hud.selected(), Action::Inspect);
+        assert_eq!(hud.page, 0);
+    }
+    #[test]
+    fn town_farm_controls_pick_real_ownership_and_exact_plot() {
+        use crate::crop_plots::{CropError, CropEvent};
+        fn paged(hud: &mut Hud, pane: [u16; 2], action: Action) {
+            for _ in 0..5 {
+                let layout = hud.layout(pane).unwrap();
+                if let Some(b) = layout
+                    .buttons
+                    .iter()
+                    .find(|b| matches!(b.target,Target::Select(a) if a==action))
+                {
+                    assert_eq!(
+                        hud.tap(pane, b.rect.x.into(), b.rect.y.into()),
+                        HudHit::Consumed
+                    );
+                    return;
+                }
+                hit(TargetMatching(|t| matches!(t, Target::Next)), hud, pane);
+            }
+            panic!("town command missing");
+        }
+        let pane = [420, 390];
+        let mut hud = Hud::default();
+        let mut w = World::new(21, Preset::BoxWorld, 32).unwrap();
+        let soil = EntropyCell {
+            material: EntropyMaterial::Soil,
+            vegetation_mu: 500,
+            soil_moisture_mu: 550,
+            ..EntropyCell::default()
+        };
+        for y in 12..=22 {
+            for x in 12..=22 {
+                w.surface.set_cell(x, y, soil).unwrap();
+            }
+        }
+        let town = w.found(Culture::Dawnfolk, 16, 16).unwrap();
+        hit(
+            TargetMatching(|t| matches!(t, Target::Category(Category::Towns))),
+            &mut hud,
+            pane,
+        );
+        paged(&mut hud, pane, Action::Fortify);
+        assert_eq!(town_target(&w, 16, 16), Some(town));
+        assert_eq!(crop_town_target(&w, 17, 16), Some(town));
+        let old = w.canonical_bytes().unwrap();
+        assert_eq!(
+            hud.dispatch(&mut w, 31, 31).unwrap(),
+            ActionResult::Rejected
+        );
+        assert!(matches!(
+            hud.dispatch(&mut w, 16, 16),
+            Err(WorldError::FortRejected(
+                crate::civilizations::FortError::InsufficientSupplies
+            ))
+        ));
+        assert_eq!(w.canonical_bytes().unwrap(), old);
+
+        paged(&mut hud, pane, Action::PlantCrop);
+        assert_eq!(
+            hud.dispatch(&mut w, 31, 31).unwrap(),
+            ActionResult::Rejected
+        );
+        let ActionResult::CropPlanted(id) = hud.dispatch(&mut w, 17, 16).unwrap() else {
+            panic!("missing planted plot");
+        };
+        assert_eq!(crop_target(&w, 17, 16), Some(id));
+        assert_eq!(crop_target(&w, 18, 16), None);
+        paged(&mut hud, pane, Action::HarvestCrop);
+        assert_eq!(
+            hud.dispatch(&mut w, 18, 16).unwrap(),
+            ActionResult::Rejected
+        );
+        assert!(matches!(
+            hud.dispatch(&mut w, 17, 16),
+            Err(WorldError::CropRejected(CropError::NotReady))
+        ));
+        for _ in 0..16 {
+            if w.crops()
+                .unwrap()
+                .plots()
+                .iter()
+                .any(|p| p.id() == id && p.is_mature())
+            {
+                break;
+            }
+            w.advance().unwrap();
+        }
+        let ActionResult::CropHarvested(receipt) = hud.dispatch(&mut w, 17, 16).unwrap() else {
+            panic!("missing actual harvest");
+        };
+        assert_eq!(
+            (receipt.id, receipt.town, receipt.event),
+            (id, town, CropEvent::Harvested)
+        );
+        assert!(receipt.food > 0);
+        assert_eq!(crop_target(&w, 17, 16), None);
     }
 }

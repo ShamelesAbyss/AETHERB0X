@@ -117,7 +117,7 @@ loosen the separate exact-one-creature requirement for a portrait/card selection
 
 The inspector does not advance, observe by training, save, request audio, or
 change the world. A stale Surface hit is not delivered. The build script checks
-19 app JNI exports including the bounded UTF-8 inspector bridge.
+21 app JNI exports, including the bounded UTF-8 inspector and ambience bridges.
 
 ### Optional Specimen Studio
 More → Specimen Studio prepares the actual 51 representative Ethelia archetypes
@@ -140,3 +140,12 @@ specimens. A missing proof, surface detachment, or fallback renderer leaves this
 optional world art disabled; reopening the Studio can qualify it again. No
 additional bake happens in the normal world frame path. The read-only tile
 inspector reports authoritative field specimens already present in the slot.
+
+### Living ambience preview
+With Sound enabled, More → Preview living ambience requests one approximately
+0.68-second audition based on the current world's observed inhabitants and
+diplomacy. The world thread observes once; the focus-aware AetherAudio thread
+synthesizes original stereo PCM from that value only. No world pointer crosses
+into audio, no effect events are consumed, and redraws never schedule music.
+Mute, app pause, view recreation, Studio entry, and world-storage transitions
+discard pending audition playback. This is not a continuous soundtrack.
