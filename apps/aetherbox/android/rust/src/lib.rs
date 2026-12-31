@@ -907,6 +907,20 @@ pub unsafe extern "C" fn ab_android_action(
             }
             return if action==8 {paint_gesture::DISCARDED} else {0};
         }
+        // Presentation-only, with the same owner/surface route as camera inputs.
+        if action == 10 {
+            use aetherbox::political::PoliticalLayer;
+            let layer = match value {
+                0.0 => PoliticalLayer::Off,
+                1.0 => PoliticalLayer::Claims,
+                2.0 => PoliticalLayer::Diplomacy,
+                3.0 => PoliticalLayer::Combined,
+                _ => return 0,
+            };
+            host.paint_gesture = None;
+            host.ui.set_layer(layer);
+            return 1;
+        }
         // Normal simulation may advance during a stroke. Other inputs change
         // its camera, tool or presentation context and discard the candidate.
         if action != 0 { host.paint_gesture=None; }
@@ -955,6 +969,68 @@ pub unsafe extern "C" fn ab_android_action(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn politics_lens_shows_real_claims_and_relations_without_journal_changes() {
+        let prepared = ab_android_create_sized(3, 6, false, 32);
+        assert!(!prepared.is_null());
+        let empty = ab_android_create(3, 3, false);
+        assert!(!empty.is_null());
+        unsafe {
+            let (journal, state, tick) = {
+                let host = own(prepared).unwrap();
+                assert_eq!(host.world.civilizations().towns().len(), 2);
+                assert_eq!(
+                    host.world.civilizations().accord(1, 2),
+                    Some(aetherbox::civilizations::Accord::Alliance)
+                );
+                (host.journal.encode(), host.world.canonical_bytes().unwrap(), host.world.tick())
+            };
+            let frame = |p, pane| {
+                let host = own(p).unwrap();
+                let camera = *host.camera(pane);
+                host.ui.frame(&host.world, &host.atlas, camera, pane)
+            };
+            for pane in [[640, 640], [1010, 2048], [2048, 1975]] {
+                for host in [prepared, empty] {
+                    assert_eq!(ab_android_action(host, u32::from(pane[0]), u32::from(pane[1]), 4, 0., 0., 1.), 1);
+                }
+                let select = |host, mode| {
+                    ab_android_action(host, u32::from(pane[0]), u32::from(pane[1]), 10, 0., 0., mode)
+                };
+                assert_eq!(select(prepared, 0.), 1);
+                let off = frame(prepared, pane);
+                assert!(!off.is_empty());
+                assert_eq!(select(prepared, 1.), 1);
+                let claims = frame(prepared, pane);
+                assert!(claims.len() > off.len());
+                assert_eq!(select(prepared, 2.), 1);
+                let relations = frame(prepared, pane);
+                assert!(relations.len() > off.len());
+                assert_ne!(claims, relations);
+                assert_eq!(select(prepared, 3.), 1);
+                let combined = frame(prepared, pane);
+                assert_eq!(combined.len(), claims.len() + relations.len() - off.len());
+                assert!(combined.len() <= MAX_QUADS);
+                for invalid in [1.5, -1.0, 4.0, f32::NAN] {
+                    assert_eq!(select(prepared, invalid), 0);
+                    assert_eq!(frame(prepared, pane), combined);
+                }
+                assert_eq!(select(prepared, 0.), 1);
+                assert_eq!(frame(prepared, pane), off);
+                assert_eq!(select(empty, 0.), 1);
+                let no_towns = frame(empty, pane);
+                assert_eq!(select(empty, 3.), 1);
+                assert_eq!(frame(empty, pane), no_towns);
+            }
+            let host = own(prepared).unwrap();
+            assert_eq!(host.world.tick(), tick);
+            assert_eq!(host.world.canonical_bytes().unwrap(), state);
+            assert_eq!(host.journal.encode(), journal);
+            ab_android_destroy(prepared);
+            ab_android_destroy(empty);
+        }
+    }
 
     #[test]
     fn harbor_pact_selector_builds_an_ordinary_paused_world_without_replacing_another() {

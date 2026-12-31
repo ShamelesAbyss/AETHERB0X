@@ -367,16 +367,27 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 :"Simulation step refused · no new tick recorded");
     }
 
+    private static final int POLITICS_LENS=10;
+    private static final String[] POLITICS_MODES={"Off","Territorial claims","Diplomatic relations","Claims and relations"};
+
     private void postInput(int op,float x,float y,float value) {
         if(storagePending||studioOpen) return;
         final int generation=requestedGeneration;
         final boolean brushOperation=op>=BRUSH_BEGIN&&op<=BRUSH_CANCEL;
-        final long brushEpoch=brushOperation?storageEpoch.get():0L;
-        final long brushRevision=brushOperation?worldRevision:0L;
+        final boolean contextBound=brushOperation||op==POLITICS_LENS;
+        final long inputEpoch=contextBound?storageEpoch.get():0L;
+        final long inputRevision=contextBound?worldRevision:0L;
         work.post(()->{
             if(!active()||studioOpen||generation!=requestedGeneration)return;
-            if(brushOperation&&(brushEpoch!=storageEpoch.get()||brushRevision!=worldRevision||storagePending))return;
+            if(contextBound&&(inputEpoch!=storageEpoch.get()||inputRevision!=worldRevision||storagePending))return;
             int response=action(nativeHost,op,x,y,value);
+            if(op==POLITICS_LENS){
+                if(response==1){
+                    announce("Politics lens · "+POLITICS_MODES[(int)value]);
+                    changed();
+                }
+                return;
+            }
             if(brushOperation){
                 if(op!=BRUSH_END)return;
                 if(response==4||response==6){
@@ -491,7 +502,8 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 "Export ORACLE diagnostics JSON","Export inspected creature portrait PNG",
                 "Export inspected creature ETH1","Import ETH1 at inspected tile","Specimen Studio","Preview living ambience","World Chronicle","Export history CSV",
                 audio.scoreActive()?"Stop live world score":"Start live world score",
-                brushDragEnabled?"Brush drag: On (turn off)":"Brush drag: Off (turn on)"},(dialog,index)->{
+                brushDragEnabled?"Brush drag: On (turn off)":"Brush drag: Off (turn on)",
+                "Politics lens"},(dialog,index)->{
                 if(index==0)showDiagnostics();
                 else if(index==1)new AlertDialog.Builder(this).setTitle("Run separate rehearsal?")
                         .setMessage("Runs a six-tick scripted test in a temporary world. Your current world pauses. No checkpoint or live world is modified.")
@@ -508,7 +520,21 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 else if(index==10)worldChronicle(true);
                 else if(index==11)toggleScore();
                 else if(index==12)toggleBrushDrag();
+                else if(index==13)choosePoliticsLens();
             }).setNegativeButton("Close",null).show();
+    }
+
+    private void choosePoliticsLens() {
+        if(storagePending||studioOpen||destroyed||!foreground)return;
+        new AlertDialog.Builder(this)
+            .setTitle("Politics lens")
+            .setItems(POLITICS_MODES,(dialog,mode)->postInput(POLITICS_LENS,0,0,mode))
+            .setNegativeButton("Cancel",null)
+            .setNeutralButton("Map key",(dialog,ignored)->new AlertDialog.Builder(this)
+                .setTitle("Politics map key")
+                .setMessage("Claims shade land each settlement owns. Dotted lines show diplomacy, not travel or trade routes. The lens does not change your world.")
+                .setPositiveButton("Close",null).show())
+            .show();
     }
 
     private void previewAmbience() {
