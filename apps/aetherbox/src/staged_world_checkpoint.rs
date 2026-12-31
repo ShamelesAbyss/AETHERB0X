@@ -428,6 +428,60 @@ mod tests {
     }
 
     #[test]
+    fn authoritative_world_stages_active_outdoor_owners() {
+        use crate::{
+            powers::Direction,
+            runic_patterns::{Rule, Stamp},
+            skyfronts::{FrontKind, FrontSpec},
+            staged_land_owners::decode_land_owners,
+        };
+        use eidolith::entropy::EntropyMaterial;
+        let mut world = World::new(7, Preset::BoxWorld, 32).unwrap();
+        for y in 8..13 {
+            for x in 8..13 {
+                world
+                    .apply(Input {
+                        tick: 0,
+                        x,
+                        y,
+                        tool: Tool::Paint(EntropyMaterial::Soil),
+                    })
+                    .unwrap();
+            }
+        }
+        world.cast_mire(10, 10).unwrap();
+        world
+            .seed_runes([8, 8], [5, 5], Rule::Life, Stamp::Block)
+            .unwrap();
+        world
+            .cast_skyfront(FrontSpec {
+                x: 10,
+                y: 10,
+                direction: Direction::East,
+                kind: FrontKind::Rain,
+                half_width: 1,
+                steps: 6,
+            })
+            .unwrap();
+        world.advance().unwrap();
+        let bytes = capture_staged_world(&world).unwrap();
+        let binding = Binding {
+            side: 32,
+            seed: 7,
+            tick: 1,
+        };
+        let core = decode_core(&bytes, binding, None).unwrap();
+        let cold = decode_land_owners(&core).unwrap();
+        assert_eq!(
+            cold.skyfronts.unwrap().encode(),
+            world.skyfronts().unwrap().encode()
+        );
+        assert_eq!(cold.runes.unwrap().encode(), world.runes().encode());
+        assert_eq!(cold.mire.unwrap().encode(), world.mire().encode());
+        assert!(cold.crops.is_none() && cold.settlers.is_none());
+    }
+
+    #[test]
     fn already_paid_real_workshop_requires_a_read_only_receipt_match() {
         use eidolith::entropy::EntropyMaterial;
         let mut world = World::new(2, Preset::BoxWorld, 32).unwrap();

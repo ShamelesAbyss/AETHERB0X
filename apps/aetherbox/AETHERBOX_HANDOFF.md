@@ -162,3 +162,20 @@ The continuous procedural score core renders original 48 kHz stereo in
 bounded blocks. Its tests confirm deterministic output across different
 block splits, a smooth actual Frostveil transition and muting. It uses
 ETHELIA-generated timbres; Android playback is a separate gate.
+
+Frozen app `2e75bfc` passed all 15 attempted host gates with **221 tests**,
+strict Clippy, 25 paired cases, and both headless present modes. The visible
+desktop and physical device gates remained skipped. The subsequent Android
+score host at `0d39bd9` passed 13 ABI tests and SDK35/NDK27 ARM64 static
+verification with 23 JNI exports and 16 KiB alignment. Its playback
+worker now accepts continuous procedural score blocks; focus, mute, and
+host transitions cancel playback. Actual device audio remains unmeasured.
+
+New staged readers recognize native weather, mire, runes, settlers, crops,
+and the separate life registries, with typed cross-binding validation.
+Live terrain captures reopen an active rain front, mire and rune; adjacent
+native owner tests verify exact next rain and mire edits. The private AXC1
+cursor reopens NEXUS at the correct owner tick, including when same-tick
+terrain changes occurred after its last consumed digest. It rejects
+unbounded catch-up and mismatched inputs. These readers are not public
+save slots; a complete lossless World install is still a separate gate.

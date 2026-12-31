@@ -22,6 +22,7 @@ pub mod industry;
 pub mod journal;
 pub mod living_ambience;
 pub mod motion;
+pub mod nexus_cursor;
 pub mod observatory;
 pub mod political;
 pub mod population;
@@ -37,6 +38,8 @@ pub mod snapshots;
 pub mod soundscape;
 pub mod specimen_gallery;
 pub mod specimen_studio;
+pub mod staged_land_owners;
+pub mod staged_life_owners;
 pub mod staged_world_checkpoint;
 pub mod studio;
 pub mod studio_species_page;
@@ -59,7 +62,7 @@ use eidolith::{
     entropy::{
         EdgePolicy, EntropyCell, EntropyError, EntropyGeometry, EntropyMaterial, EntropyWorld,
     },
-    nexus::{CapabilityFlags, NexusEngine, NexusError, NexusSettingsV1, CAP_ENTROPY},
+    nexus::{NexusEngine, NexusError},
 };
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -168,6 +171,7 @@ pub struct World {
     preset: Preset,
     side: u16,
     nexus: NexusEngine,
+    last_nexus_digest: Option<u64>,
     clock: ChronosWorld,
     surface: EntropyWorld,
     atlas: AtlasStreamer,
@@ -213,12 +217,7 @@ impl World {
             return Err(WorldError::InvalidSide);
         }
         let dim = i32::from(side);
-        let mut settings = NexusSettingsV1::minimal_headless(seed);
-        settings.world_width = dim;
-        settings.world_height = dim;
-        settings.requested_capabilities = settings
-            .requested_capabilities
-            .union(CapabilityFlags(CAP_ENTROPY));
+        let settings = nexus_cursor::profile(seed, side);
         let mut nexus = NexusEngine::initialize(settings)?;
         nexus.start()?;
         let mut surface = EntropyWorld::new(
@@ -253,6 +252,7 @@ impl World {
             preset,
             side,
             nexus,
+            last_nexus_digest: None,
             clock,
             surface,
             atlas,
@@ -1471,13 +1471,26 @@ impl World {
         for (x, cue) in cues.into_iter().rev() {
             self.note_sound(x, cue);
         }
-        self.nexus.advance_tick(
-            self.surface.state_hash()
-                ^ self.clock.state_hash()
-                ^ self.civilizations.state_hash()
-                ^ self.calamities.state_hash(),
-        )?;
+        let digest = self.surface.state_hash()
+            ^ self.clock.state_hash()
+            ^ self.civilizations.state_hash()
+            ^ self.calamities.state_hash();
+        self.nexus.advance_tick(digest)?;
+        self.last_nexus_digest = Some(digest);
         Ok(())
+    }
+
+    /// Experimental cursor. This does not contain the independent gameplay owners.
+    pub fn staged_nexus_cursor(
+        &self,
+    ) -> Result<nexus_cursor::NexusCursor, nexus_cursor::CursorError> {
+        nexus_cursor::NexusCursor::capture(
+            &self.nexus,
+            self.seed,
+            self.side,
+            self.tick(),
+            self.last_nexus_digest,
+        )
     }
 
     /// Canonical replay snapshot. This is not yet a public save/import format.
