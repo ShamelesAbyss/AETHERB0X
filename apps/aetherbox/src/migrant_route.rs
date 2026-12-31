@@ -262,6 +262,46 @@ fn search(
     None
 }
 
+// Detached fixture only: validate a path structurally, not against changing
+// terrain. A genuine held traveller's saved next edge may now be flooded.
+#[cfg(test)]
+pub(crate) fn restore_fixture_route(
+    side: u16,
+    charter: Charter,
+    path: Vec<Tile>,
+    cursor: usize,
+    phase: Phase,
+    waiting: u8,
+    revision: u64,
+) -> Result<MigrantRoute, RouteError> {
+    use std::collections::BTreeSet;
+    if !(2..=MAX_EDGES + 1).contains(&path.len())
+        || charter.source == 0
+        || charter.worker == 0
+        || cursor >= path.len()
+        || path.first() != Some(&charter.origin)
+        || path.last() != Some(&charter.destination)
+        || path.iter().any(|&(x, y)| x >= side || y >= side)
+        || path.iter().collect::<BTreeSet<_>>().len() != path.len()
+        || path
+            .windows(2)
+            .any(|p| u32::from(p[0].0.abs_diff(p[1].0)) + u32::from(p[0].1.abs_diff(p[1].1)) != 1)
+        || waiting > OUTBOUND_WAIT
+        || (phase == Phase::Returning && waiting != 0)
+        || revision < (cursor as u64) + u64::from(waiting) + u64::from(phase == Phase::Returning)
+    {
+        return Err(RouteError::Binding);
+    }
+    Ok(MigrantRoute {
+        charter,
+        path,
+        cursor,
+        phase,
+        waiting,
+        revision,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

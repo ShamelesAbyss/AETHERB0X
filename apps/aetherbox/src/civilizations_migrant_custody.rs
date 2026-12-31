@@ -801,3 +801,7 @@ mod tests {
 #[cfg(test)]
 #[path = "staged_migrant_terminal.rs"]
 mod staged_migrant_terminal;
+
+#[cfg(test)]
+#[path = "staged_migrant_active.rs"]
+mod staged_migrant_active;
