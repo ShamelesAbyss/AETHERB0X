@@ -428,13 +428,14 @@ mod closed_file_fixture {
     };
 
     const HEADER: usize = 43;
-    const ROW: usize = RECORD + 1;
+    const PAINT_ROW: usize = RECORD + 1;
+    const ACTOR_ROW: usize = RECORD + 9;
     const CRC: usize = 4;
-    const MAX_FILE: usize = HEADER + MAX_ENVELOPE_BYTES + MAX_SEGMENT_COMMANDS * ROW + CRC;
+    const MAX_FILE: usize = HEADER + MAX_ENVELOPE_BYTES + MAX_SEGMENT_COMMANDS * ACTOR_ROW + CRC;
 
     // Anchor-payment witness is deliberately NOT recovered from this frame.
     // Current closed-file fixture is expressly limited to no paid workshops
-    // and terrain paint receipts. A broad receipt codec is not qualified.
+    // and terrain paint/standard wildlife spawn receipts only.
     #[derive(Clone, Copy)]
     struct Expected {
         seed: u64,
@@ -455,9 +456,15 @@ mod closed_file_fixture {
             .iter()
             .position(|p| *p == local.anchor.preset)
             .ok_or(SegmentError::Binding)? as u8;
-        let mut f =
-            Vec::with_capacity(HEADER + local.anchor.bytes.len() + ROW * local.entries.len() + CRC);
-        f.extend_from_slice(b"ALS0");
+        let spawn = local
+            .entries
+            .iter()
+            .any(|r| matches!(r.entry.command, Command::Spawn { .. }));
+        let row_size = if spawn { ACTOR_ROW } else { PAINT_ROW };
+        let mut f = Vec::with_capacity(
+            HEADER + local.anchor.bytes.len() + row_size * local.entries.len() + CRC,
+        );
+        f.extend_from_slice(if spawn { b"ALS1" } else { b"ALS0" });
         f.extend_from_slice(&local.anchor.binding.side.to_le_bytes());
         f.extend_from_slice(&local.anchor.binding.seed.to_le_bytes());
         f.push(preset);
@@ -468,18 +475,22 @@ mod closed_file_fixture {
         f.extend_from_slice(&(local.entries.len() as u32).to_le_bytes());
         f.extend_from_slice(&local.anchor.bytes);
         for row in &local.entries {
-            if !matches!(
-                row.entry.command,
-                Command::Terrain {
-                    tool: crate::Tool::Paint(_),
-                    ..
-                }
-            ) || row.receipt != Receipt::Terrain
-            {
-                return Err(SegmentError::Binding);
-            }
+            let (tag, id) = match (row.entry.command, row.receipt) {
+                (
+                    Command::Terrain {
+                        tool: crate::Tool::Paint(_),
+                        ..
+                    },
+                    Receipt::Terrain,
+                ) => (1, 0),
+                (Command::Spawn { .. }, Receipt::Spawn(id)) if id != 0 => (2, id),
+                _ => return Err(SegmentError::Binding),
+            };
             f.extend_from_slice(&encode_entry(row.entry));
-            f.push(1); // Exact typed Terrain receipt, not derived from command.
+            f.push(tag);
+            if spawn {
+                f.extend_from_slice(&id.to_le_bytes());
+            }
         }
         f.extend_from_slice(&crc32_ieee(&f).to_le_bytes());
         Ok(f)
@@ -487,9 +498,14 @@ mod closed_file_fixture {
 
     fn recover_frame(bytes: &[u8], expected: Expected) -> Result<LocalSegment, SegmentError> {
         let bad = || SegmentError::Binding;
-        if !(HEADER + CRC..=MAX_FILE).contains(&bytes.len()) || &bytes[..4] != b"ALS0" {
+        if !(HEADER + CRC..=MAX_FILE).contains(&bytes.len()) {
             return Err(bad());
         }
+        let row_size = match &bytes[..4] {
+            b"ALS0" => PAINT_ROW,
+            b"ALS1" => ACTOR_ROW,
+            _ => return Err(bad()),
+        };
         let end = bytes.len() - CRC;
         let u32_at = |i| {
             let v: [u8; 4] = bytes[i..i + 4].try_into().expect("bounded header");
@@ -522,22 +538,32 @@ mod closed_file_fixture {
             || terminal_tick - tick > MAX_SEGMENT_TICKS
             || anchor_len > MAX_ENVELOPE_BYTES
             || count > MAX_SEGMENT_COMMANDS
-            || HEADER + anchor_len + count * ROW != end
+            || HEADER + anchor_len + count * row_size != end
         {
             return Err(SegmentError::Limit);
         }
         let mut entries = Vec::with_capacity(count);
         let mut prior = tick;
-        for row in bytes[HEADER + anchor_len..end].chunks_exact(ROW) {
+        for row in bytes[HEADER + anchor_len..end].chunks_exact(row_size) {
             let entry = decode_entry(&row[..RECORD]).map_err(SegmentError::Command)?;
-            if !matches!(
-                entry.command,
-                Command::Terrain {
-                    tool: crate::Tool::Paint(_),
-                    ..
-                }
-            ) || row[RECORD] != 1
-                || entry.tick < prior
+            let id = if row_size == ACTOR_ROW {
+                u64::from_le_bytes(row[RECORD + 1..].try_into().expect("fixed fixture row"))
+            } else {
+                0
+            };
+            let receipt = match (entry.command, row[RECORD], id) {
+                (
+                    Command::Terrain {
+                        tool: crate::Tool::Paint(_),
+                        ..
+                    },
+                    1,
+                    0,
+                ) => Receipt::Terrain,
+                (Command::Spawn { .. }, 2, id) if id != 0 => Receipt::Spawn(id),
+                _ => return Err(bad()),
+            };
+            if entry.tick < prior
                 || entry.tick > terminal_tick
                 || row[..RECORD] != encode_entry(entry)
             {
@@ -545,10 +571,7 @@ mod closed_file_fixture {
             }
             check_command(entry.command, side).map_err(SegmentError::Command)?;
             prior = entry.tick;
-            entries.push(Logged {
-                entry,
-                receipt: Receipt::Terrain,
-            });
+            entries.push(Logged { entry, receipt });
         }
         let anchor = Anchor {
             binding: Binding { seed, side, tick },
@@ -710,5 +733,100 @@ mod closed_file_fixture {
                 assert_eq!(source.stats().rollovers, 2);
             }
         }
+    }
+    #[test]
+    fn wildlife_spawn_receipt_and_real_movement_survive_two_file_generations() {
+        use crate::bestiary::Kind;
+        let scratch = Scratch::new();
+        let zero = scratch.0.join("zero");
+        let one = scratch.0.join("one");
+        let seed = 31;
+        let mut hot =
+            LocalSegment::capture(&World::new_native_realm(seed, Preset::BoxWorld, 256).unwrap())
+                .unwrap();
+        let open = Expected {
+            seed,
+            preset: Preset::BoxWorld,
+            generation: 0,
+        };
+        // Choose a genuinely walkable patch, not a synthetic wildlife state.
+        let kind = Kind::AetherDrift;
+        let (x, y) = (2u16..254)
+            .flat_map(|y| (2u16..254).map(move |x| (x, y)))
+            .find(|&(x, y)| {
+                (y - 2..=y + 2).all(|yy| {
+                    (x - 2..=x + 2).all(|xx| {
+                        hot.world()
+                            .cell(xx, yy)
+                            .is_some_and(|c| c.water_mu <= 32 && kind.suitable(c))
+                    })
+                })
+            })
+            .unwrap();
+        let command = Command::Spawn { x, y, kind };
+        let Receipt::Spawn(id) = hot.commit(command).unwrap() else {
+            panic!("native wildlife did not spawn");
+        };
+        let old = fixture_frame(&hot).unwrap();
+        assert_eq!(&old[..4], b"ALS1");
+        let mut forged = old.clone();
+        let receipt_id = forged.len() - CRC - 8;
+        forged[receipt_id..receipt_id + 8]
+            .copy_from_slice(&id.checked_add(1).unwrap().to_le_bytes());
+        let crc_pos = forged.len() - CRC;
+        let crc = crc32_ieee(&forged[..crc_pos]);
+        forged[crc_pos..].copy_from_slice(&crc.to_le_bytes());
+        assert!(matches!(
+            recover_frame(&forged, open),
+            Err(SegmentError::ReplayDiverged)
+        ));
+        closed_file(&zero, &old);
+        let mut cold = read_closed(&zero, open).unwrap();
+        assert_eq!(
+            cold.world().canonical_bytes().unwrap(),
+            hot.world().canonical_bytes().unwrap()
+        );
+        assert_eq!(fixture_frame(&cold).unwrap(), old);
+        let mut moved = false;
+        for _ in 0..8 {
+            cold.advance().unwrap();
+            hot.advance().unwrap();
+            let a = cold.world().bestiary().get(id).unwrap();
+            let b = hot.world().bestiary().get(id).unwrap();
+            assert_eq!((a.id, a.x, a.y, a.age_ticks), (b.id, b.x, b.y, b.age_ticks));
+            assert_eq!(
+                cold.world().canonical_bytes().unwrap(),
+                hot.world().canonical_bytes().unwrap()
+            );
+            moved |= (a.x, a.y) != (x, y);
+        }
+        assert!(
+            moved,
+            "observed authoritative wildlife should leave its spawn cell"
+        );
+        cold.rollover().unwrap();
+        let bytes = fixture_frame(&cold).unwrap();
+        assert_eq!(&bytes[..4], b"ALS0"); // actor now belongs to native anchor, not another spawn
+        closed_file(&one, &bytes);
+        let mut again = read_closed(
+            &one,
+            Expected {
+                generation: 1,
+                ..open
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            again.world().canonical_bytes().unwrap(),
+            hot.world().canonical_bytes().unwrap()
+        );
+        assert_eq!(fixture_frame(&again).unwrap(), bytes);
+        again.advance().unwrap();
+        hot.advance().unwrap();
+        assert_eq!(
+            again.world().canonical_bytes().unwrap(),
+            hot.world().canonical_bytes().unwrap()
+        );
+        assert!(again.world().bestiary().get(id).is_some());
     }
 }
