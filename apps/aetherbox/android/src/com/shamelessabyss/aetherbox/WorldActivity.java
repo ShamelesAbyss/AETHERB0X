@@ -871,7 +871,9 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         scroll.addView(form);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("New world")
                 .setMessage("This replaces the current session. Existing saved checkpoints are untouched.")
-                .setView(scroll).setNegativeButton("Cancel",null).setPositiveButton("Create",null).create();
+                .setView(scroll).setNegativeButton("Cancel",null)
+                .setNeutralButton("Harbor Pact…",(d,which)->showHarborPact())
+                .setPositiveButton("Create",null).create();
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             final long value;
@@ -892,6 +894,20 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                         (mass?" · Ecology "+admitted+" admitted":"")+" · not saved");
             },"New world failed · previous world kept");
         });
+    }
+
+    private void showHarborPact() {
+        if(storagePending||destroyed||!foreground||studioOpen)return;
+        new AlertDialog.Builder(this).setTitle("Harbor Pact")
+                .setMessage("Start a paused 32 × 32 harbor scenario. This replaces only the current unsaved session. Existing saved checkpoints are untouched. It opens paused, with a stocked harbor. The first supply voyage waits for your order.")
+                .setPositiveButton("Start paused",(d,which)->queueStorage(()->{
+                    final int admitted=newWorld(nativeHost,3L,6,false,32);
+                    if(admitted<0)throw new IOException("Harbor Pact rejected");
+                    activeSlot=null;
+                    ++worldRevision;
+                    announce("Harbor Pact · paused · not saved · Towns → Supply voyage → Verdant → Emberborn, then Play");
+                },"Harbor Pact failed · previous world kept"))
+                .setNegativeButton("Cancel",null).show();
     }
 
     private void showWorldShelf() {

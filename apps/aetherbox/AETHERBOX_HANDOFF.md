@@ -386,3 +386,11 @@ The span closes with flooding, ice, fire, or unsafe banks. Existing sea
 and routine worker routes still see the unmodified terrain. The portable
 journal preserves construction and the selected crossing; bridge histories
 use journal replay rather than the optional private fast cache.
+
+Optional Android starter: New → Harbor Pact. It opens paused, before any
+voyage, with two allied towns, a real sea lane, and a healthy resident at
+the Verdant dock. All setup uses accepted public journal actions, including
+simulated gathering; the app does not gift stores or launch a boat. To try
+it: Towns → Supply voyage, select Verdant then Emberborn, then Play. The
+portable save is ordinary seed-3 Box World; the menu shortcut is not a new
+save format. Choosing the scenario never overwrites a previously saved slot.

@@ -159,6 +159,20 @@ pub extern "C" fn ab_android_create_sized(
     seed: u64, preset: u32, ecology: bool, side: u32,
 ) -> *mut Host {
     boundary(ptr::null_mut(), || {
+        // App-private picker shortcut; never a Preset or a portable ABJ code.
+        if preset == 6 {
+            use aetherbox::harbor_pact::{prepare,SEED,SIDE};
+            if seed != SEED || side != u32::from(SIDE) || ecology { return ptr::null_mut(); }
+            let Ok((journal,mut world))=prepare() else { return ptr::null_mut(); };
+            let Ok(atlas)=StudioAtlas::bake(world.seed()) else { return ptr::null_mut(); };
+            let _=world.take_sound_events();
+            let mut ui=WorldUi::default();
+            ui.set_paused(true);
+            return Box::into_raw(Box::new(Host {
+                owner:thread::current().id(), world, atlas, ui, journal, camera:None, inspected:None,
+                selected_creature:None,prepared_export:Vec::new(),prepared_checkpoint:Vec::new(),
+            }));
+        }
         let Some(preset) = [Preset::Continents, Preset::Archipelago, Preset::Ring, Preset::BoxWorld, Preset::Wasteland, Preset::Custom]
             .get(preset as usize).copied() else { return ptr::null_mut() };
         let side = match side { 64 | 96 | 128 => side as u16, _ => return ptr::null_mut() };
@@ -802,6 +816,33 @@ pub unsafe extern "C" fn ab_android_action(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn harbor_pact_selector_builds_an_ordinary_paused_world_without_replacing_another() {
+        use aetherbox::civilizations::VoyagePurpose;
+        let other=ab_android_create(7,3,false);
+        assert!(!other.is_null());
+        unsafe {
+            let before=own(other).unwrap().journal.encode();
+            assert!(ab_android_create_sized(3,6,false,64).is_null());
+            assert!(ab_android_create_sized(7,6,false,32).is_null());
+            assert!(ab_android_create_sized(3,6,true,32).is_null());
+            let scenario=ab_android_create_sized(3,6,false,32);
+            assert!(!scenario.is_null());
+            let native=own(scenario).unwrap();
+            let save=native.journal.encode();
+            assert_eq!(native.world.seed(),3);
+            assert_eq!(native.world.side(),32);
+            assert_eq!(save[14],Preset::BoxWorld as u8);
+            assert_eq!(native.world.voyage_preview(1,2,VoyagePurpose::Supply).blocker,None);
+            assert!(native.world.civilizations().voyages().is_empty());
+            let (_, cold)=Journal::reopen(&save).unwrap();
+            assert_eq!(cold.canonical_bytes().unwrap(),native.world.canonical_bytes().unwrap());
+            assert_eq!(own(other).unwrap().journal.encode(),before);
+            ab_android_destroy(scenario);
+            ab_android_destroy(other);
+        }
+    }
 
     #[test]
     fn android_selected_sizes_keep_exact_world_and_journal_identity() {

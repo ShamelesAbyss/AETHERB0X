@@ -22,6 +22,7 @@ pub mod footbridges;
 pub mod gales;
 pub mod godcraft;
 pub mod ground_checkpoint;
+pub mod harbor_pact;
 pub mod hud;
 pub mod industry;
 pub mod journal;
