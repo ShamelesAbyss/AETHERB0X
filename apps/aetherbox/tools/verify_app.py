@@ -110,6 +110,8 @@ def main(binary):
         assert g.asset("MAP_PNG 96", b"ABPN").startswith(b"\x89PNG\r\n\x1a\n")
         assert g.asset("PORTRAIT_PNG 1 64", b"ABPN").startswith(b"\x89PNG\r\n\x1a\n")
         assert len(g.asset("ORACLE_CSV", b"ABCV").splitlines()) > 2
+        history = g.asset("HISTORY_CSV", b"ABCV")
+        assert all(ev in history for ev in (b"age_changed", b"leader_appointed", b"alliance_decreed"))
         sealed = g.save()
         last = g.frame("FRAME 512 512")  # authoritative terrain; AEGIS presentation may adapt
         damaged = sealed[:-1] + bytes([sealed[-1] ^ 1])

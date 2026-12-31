@@ -28,6 +28,7 @@ fn world_frame(
         visible_overlays(state, camera, pane, progress),
     );
     let weather = state.age().weather();
+    append_mire(state, camera, pane, &mut frame);
     append_runes(state, camera, pane, &mut frame);
     if pressure < 4 {
         state.fx().append(
@@ -64,6 +65,9 @@ fn world_frame(
         if pressure >= 2 {
             frame.truncate(start + 112);
         }
+    }
+    if pressure < 3 {
+        append_banners(state, camera, pane, progress, &mut frame);
     }
     let light = f32::from(weather.daylight_permille) / 1000.0;
     let lit = 0.52 + 0.48 * light;
@@ -102,6 +106,139 @@ fn world_frame(
         });
     }
     frame
+}
+
+fn append_mire(state: &World, camera: Camera, pane: [u16; 2], out: &mut Vec<LumenQuadInstance>) {
+    if pane.contains(&0) || camera.pitch() < 4.0 {
+        return;
+    }
+    let pitch = camera.pitch();
+    let origin = camera.origin(pane);
+    for ((x, y), charge) in state.mire().cells() {
+        if out.len() >= crate::view::MAX_FRAME_QUADS {
+            break;
+        }
+        let alpha = 0.30 + f32::from(charge) / f32::from(crate::aethermire::MAX_CHARGE) * 0.41;
+        let (px, py) = (
+            origin[0] + f32::from(x) * pitch,
+            origin[1] + f32::from(y) * pitch,
+        );
+        let x0 = (px + pitch * 0.06).max(0.0);
+        let y0 = (py + pitch * 0.16).max(0.0);
+        let x1 = (px + pitch * 0.94).min(f32::from(pane[0]));
+        let y1 = (py + pitch * 0.91).min(f32::from(pane[1]));
+        if x0 < x1 && y0 < y1 {
+            out.push(LumenQuadInstance {
+                x0,
+                y0,
+                x1,
+                y1,
+                u0: 0.0,
+                v0: 0.0,
+                u1: 0.0,
+                v1: 0.0,
+                tr: 0.61,
+                tg: 0.22,
+                tb: 0.88,
+                ta: alpha,
+                br: 0.27,
+                bg: 0.11,
+                bb: 0.48,
+                ba: 0.8 * alpha,
+                flags: 0,
+            });
+        }
+    }
+}
+
+/// World-space pennants distinguish active civic centers, not every old
+/// structure. Their pulse is presentation-only and never changes a save.
+fn append_banners(
+    state: &World,
+    camera: Camera,
+    pane: [u16; 2],
+    progress: f32,
+    out: &mut Vec<LumenQuadInstance>,
+) {
+    let pitch = camera.pitch();
+    if pitch < 12.0 || pane.contains(&0) {
+        return;
+    }
+    let origin = camera.origin(pane);
+    let max = out
+        .len()
+        .saturating_add(72)
+        .min(crate::view::MAX_FRAME_QUADS);
+    let civ = state.civilizations();
+    let mut rect = |[l, t, r, b]: [f32; 4], color: [f32; 4]| {
+        if out.len() >= max {
+            return;
+        }
+        let x0 = l.max(0.0);
+        let y0 = t.max(0.0);
+        let x1 = r.min(f32::from(pane[0]));
+        let y1 = b.min(f32::from(pane[1]));
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let [r, g, b, a] = color;
+        out.push(LumenQuadInstance {
+            x0,
+            y0,
+            x1,
+            y1,
+            u0: 0.0,
+            v0: 0.0,
+            u1: 0.0,
+            v1: 0.0,
+            tr: r,
+            tg: g,
+            tb: b,
+            ta: a,
+            br: r,
+            bg: g,
+            bb: b,
+            ba: a,
+            flags: 0,
+        });
+    };
+    use crate::civilizations::Culture;
+    for town in civ.towns().iter().filter(|t| t.residents > 0) {
+        if civ.leader(town.id).is_none() {
+            continue;
+        }
+        let [r, g, b] = match town.culture {
+            Culture::Dawnfolk => [0.94, 0.66, 0.29],
+            Culture::Stonekin => [0.36, 0.70, 0.87],
+            Culture::Verdant => [0.30, 0.78, 0.42],
+            Culture::Emberborn => [0.84, 0.32, 0.25],
+            Culture::Mycelial => [0.71, 0.48, 0.89],
+        };
+        let period = ((state.tick() + u64::from(town.id) * 13) % 16) as f32 + progress;
+        let swing = 1.0 - (period * 0.125 - 1.0).abs();
+        let x = origin[0] + (f32::from(town.x) + 0.86) * pitch;
+        let y = origin[1] + (f32::from(town.y) - 0.31) * pitch;
+        let p = (pitch * 0.060).max(1.0);
+        rect([x, y - p, x + p, y + 9.5 * p], [0.31, 0.22, 0.15, 0.97]);
+        rect(
+            [x - p * 0.3, y - p * 1.2, x + p * 1.35, y + p * 0.3],
+            [0.89, 0.72, 0.44, 0.96],
+        );
+        for row in 0..4 {
+            let v = row as f32;
+            let flag_end = 6.2 - v * 0.78 + swing * (0.55 + v * 0.18);
+            let shade = 0.96 - v * 0.085;
+            rect(
+                [
+                    x + p,
+                    y + (0.4 + v) * p,
+                    x + p * flag_end,
+                    y + (1.4 + v) * p,
+                ],
+                [r * shade, g * shade, b * shade, 0.93],
+            );
+        }
+    }
 }
 
 fn append_runes(state: &World, camera: Camera, pane: [u16; 2], out: &mut Vec<LumenQuadInstance>) {
@@ -539,15 +676,14 @@ impl WorldUi {
         let mut quads = world_frame(state, studio, camera, pane, pressure, progress);
         // Reserve a bounded tail for menu labels even when overview detail is saturated.
         quads.truncate(crate::view::MAX_FRAME_QUADS.saturating_sub(2500));
+        let pending_town = self.hud.naval_origin().or(self.hud.diplomacy_origin());
         crate::political::append_politics(
-            if self.hud.naval_origin().is_some()
-                && self.layer == crate::political::PoliticalLayer::Off
-            {
+            if pending_town.is_some() && self.layer == crate::political::PoliticalLayer::Off {
                 crate::political::PoliticalLayer::Combined
             } else {
                 self.layer
             },
-            self.hud.naval_origin().or(self.selected_town),
+            pending_town.or(self.selected_town),
             state.civilizations(),
             state.side(),
             camera,
@@ -636,8 +772,22 @@ impl WorldUi {
                 radius: self.hud.gale_radius(),
                 spin,
             },
+            Action::Aethermire => Command::Aethermire { x, y },
             Action::ShepherdPull => Command::ShepherdPull { x, y },
             Action::RuneOfChance => Command::RuneOfChance { x, y },
+            Action::Diplomacy(_) => {
+                use crate::hud::DiplomacyTap;
+                return match self.hud.diplomacy_tap(state, x, y) {
+                    DiplomacyTap::Inactive | DiplomacyTap::MissingTown => Ok(Tap::Outside),
+                    DiplomacyTap::Origin(_) => Ok(Tap::Consumed),
+                    DiplomacyTap::Destination { decree, a, b } => {
+                        let receipt =
+                            journal.commit(state, Command::Decree { a, b, kind: decree })?;
+                        self.hud.finish_diplomacy();
+                        Ok(Tap::Action(receipt))
+                    }
+                };
+            }
             Action::Naval(_) => {
                 use crate::{civilizations::VoyagePurpose, hud::NavalTap};
                 return match self.hud.naval_tap(state, x, y) {

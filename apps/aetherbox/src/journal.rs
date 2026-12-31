@@ -31,6 +31,10 @@ pub struct Brush {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(clippy::large_enum_variant)] // Import owns fixed bytes; no borrowed data or extra allocation.
 pub enum Command {
+    Aethermire {
+        x: u16,
+        y: u16,
+    },
     ShepherdPull {
         x: u16,
         y: u16,
@@ -159,6 +163,7 @@ pub enum Command {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Receipt {
+    Aethermire(u16),
     ShepherdPull(crate::godcraft::PullReceipt),
     RuneOfChance(crate::godcraft::ChanceReceipt),
     Biome(bool),
@@ -434,7 +439,8 @@ fn check_budget(side: u16, tick: u64) -> Result<(), JournalError> {
 
 fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
     let (x, y) = match c {
-        Command::Biome { x, y, .. }
+        Command::Aethermire { x, y }
+        | Command::Biome { x, y, .. }
         | Command::ShepherdPull { x, y }
         | Command::RuneOfChance { x, y } => (x, y),
         Command::Gale { x, y, radius, .. } => {
@@ -589,6 +595,7 @@ fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
 fn apply(w: &mut World, e: Entry) -> Result<Receipt, JournalError> {
     let tick = e.tick;
     Ok(match e.command {
+        Command::Aethermire { x, y } => Receipt::Aethermire(w.cast_mire(x, y)?),
         Command::Biome { x, y, profile } => Receipt::Biome(w.paint_biome(profile, x, y)?),
         Command::ShepherdPull { x, y } => {
             Receipt::ShepherdPull(crate::godcraft::shepherd_pull(w, x, y)?)
@@ -797,6 +804,7 @@ fn encode_entry(e: Entry) -> [u8; RECORD] {
     let mut out = [0u8; RECORD];
     out[..8].copy_from_slice(&e.tick.to_le_bytes());
     let (kind, x, y) = match e.command {
+        Command::Aethermire { x, y } => (27, x, y),
         Command::ShepherdPull { x, y } => (25, x, y),
         Command::RuneOfChance { x, y } => (26, x, y),
         Command::Biome { x, y, profile } => {
@@ -1124,6 +1132,7 @@ fn decode_entry(bytes: &[u8]) -> Result<Entry, JournalError> {
                 _ => return Err(JournalError::InvalidRecord),
             },
         },
+        27 => Command::Aethermire { x, y },
         25 => Command::ShepherdPull { x, y },
         26 => Command::RuneOfChance { x, y },
         23 => Command::Biome {

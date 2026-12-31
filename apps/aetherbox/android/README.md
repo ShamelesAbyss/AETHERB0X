@@ -102,3 +102,19 @@ document/destination and temporary URI access. There is no automatic path access
 upload, background sharing, or persisted provider permission. Activity/process
 recreation invalidates the in-memory chooser ticket rather than replaying it.
 Provider UI and file I/O on a physical Android device are not yet verified.
+
+### Live world inspector
+Choose the shared HUD's **Inspect** tool, then tap a world tile. Android opens a
+selectable, scrollable read-only snapshot of that exact tile and logical tick.
+It can show a standard creature or exotic's identity, life stage, health, energy
+and expressed gait family, mass-colony actor stats, and co-located town and worker
+details. Town reserves and workshop tier come from the simulation. The worker
+section separates its actual job from the CORTEX-proposed intent, and labels the
+latest typed environmental memory by incident, tile and tick. Terrain fields
+remain available even when there are no inhabitants. When multiple same-class
+inhabitants share a tile, inspection shows the lowest stable ID; this does not
+loosen the separate exact-one-creature requirement for a portrait/card selection.
+
+The inspector does not advance, observe by training, save, request audio, or
+change the world. A stale Surface hit is not delivered. The build script checks
+18 app JNI exports including the bounded UTF-8 inspector bridge.

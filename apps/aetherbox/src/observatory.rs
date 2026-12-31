@@ -3,9 +3,12 @@
 use crate::{
     bestiary::Kind,
     calamities::{Receipt, ReceiptKind},
-    civilizations::{EventKind, MaritimeEvent, MaritimeKind, VoyagePurpose},
+    civilizations::{
+        AccordEvent, AccordEventKind, EventKind, LeadershipEvent, MaritimeEvent, MaritimeKind,
+        VoyagePurpose,
+    },
     powers::Age,
-    World,
+    AgeChange, World,
 };
 use eidolith::boss_engine::BossActionState;
 use eidolith::oracle::{MetricValue, OracleFlightRecorder, OracleTickRecord};
@@ -181,6 +184,9 @@ enum TimelineEvent {
     Maritime(MaritimeEvent),
     Calamity(Receipt),
     Extinction(u64, Kind),
+    Age(AgeChange),
+    Leadership(LeadershipEvent),
+    Accord(AccordEvent),
 }
 impl TimelineEvent {
     fn tick(self) -> u64 {
@@ -189,6 +195,9 @@ impl TimelineEvent {
             Self::Maritime(e) => e.tick,
             Self::Calamity(e) => e.tick,
             Self::Extinction(t, _) => t,
+            Self::Age(e) => e.tick,
+            Self::Leadership(e) => e.tick,
+            Self::Accord(e) => e.tick,
         }
     }
     fn source(self) -> &'static str {
@@ -197,10 +206,24 @@ impl TimelineEvent {
             Self::Maritime(_) => "maritime",
             Self::Calamity(_) => "calamity",
             Self::Extinction(..) => "ethelia_bestiary",
+            Self::Age(_) => "ages",
+            Self::Leadership(_) => "leadership",
+            Self::Accord(_) => "diplomacy",
         }
     }
     fn label(self) -> &'static str {
         match self {
+            Self::Age(_) => "age_changed",
+            Self::Leadership(e) if e.next.is_none() => "leader_vacant",
+            Self::Leadership(e) if e.previous.is_none() => "leader_appointed",
+            Self::Leadership(_) => "leader_succeeded",
+            Self::Accord(e) => match e.kind {
+                AccordEventKind::TruceDecreed => "truce_decreed",
+                AccordEventKind::AllianceDecreed => "alliance_decreed",
+                AccordEventKind::AllianceDissolved => "alliance_dissolved",
+                AccordEventKind::TruceExpired => "truce_expired",
+                AccordEventKind::AlliedAid => "allied_aid",
+            },
             Self::Civic(e) => label(e.kind),
             Self::Maritime(e) => match (e.purpose, e.kind) {
                 (VoyagePurpose::Migration, MaritimeKind::Launched) => "voyage_launched",
@@ -237,6 +260,30 @@ impl TimelineEvent {
             self.label()
         );
         match self {
+            Self::Age(e) => {
+                let _ = write!(
+                    out,
+                    ",\"from_age\":\"{}\",\"to_age\":\"{}\"",
+                    e.previous.name(),
+                    e.next.name()
+                );
+            }
+            Self::Leadership(e) => {
+                let _ = write!(
+                    out,
+                    ",\"town\":{},\"previous_worker\":{},\"next_worker\":{}",
+                    e.town,
+                    e.previous.map_or_else(|| "null".into(), |n| n.to_string()),
+                    e.next.map_or_else(|| "null".into(), |n| n.to_string())
+                );
+            }
+            Self::Accord(e) => {
+                let _ = write!(
+                    out,
+                    ",\"town_a\":{},\"town_b\":{},\"value\":{}",
+                    e.a, e.b, e.value
+                );
+            }
             Self::Civic(e) => {
                 let _ = write!(
                     out,
@@ -314,6 +361,19 @@ impl TimelineEvent {
             self.label()
         );
         match self {
+            Self::Age(e) => {
+                let _ = write!(out, " | {} to {}", e.previous.name(), e.next.name());
+            }
+            Self::Leadership(e) => {
+                let _ = write!(
+                    out,
+                    " | town {} | previous {:?} | next {:?}",
+                    e.town, e.previous, e.next
+                );
+            }
+            Self::Accord(e) => {
+                let _ = write!(out, " | towns {} and {} | value {}", e.a, e.b, e.value);
+            }
             Self::Civic(e) => {
                 let _ = write!(
                     out,
@@ -346,7 +406,7 @@ impl TimelineEvent {
 // Fixed source order breaks same-tick ties without claiming an unobserved
 // cross-system sequence. Within each source newest inserted receipt wins.
 fn history(world: &World) -> impl Iterator<Item = TimelineEvent> {
-    let mut rows = Vec::with_capacity(HISTORY * 4);
+    let mut rows = Vec::with_capacity(HISTORY * 7);
     let mut append = |rank, iter: &mut dyn Iterator<Item = TimelineEvent>| {
         rows.extend(
             iter.take(HISTORY)
@@ -388,6 +448,28 @@ fn history(world: &World) -> impl Iterator<Item = TimelineEvent> {
             .rev()
             .map(|&(t, k)| TimelineEvent::Extinction(t, k)),
     );
+    append(
+        4,
+        &mut world.age_changes().rev().copied().map(TimelineEvent::Age),
+    );
+    append(
+        5,
+        &mut world
+            .civilizations()
+            .leadership_events()
+            .rev()
+            .copied()
+            .map(TimelineEvent::Leadership),
+    );
+    append(
+        6,
+        &mut world
+            .civilizations()
+            .accord_events()
+            .rev()
+            .copied()
+            .map(TimelineEvent::Accord),
+    );
     rows.sort_unstable_by_key(|(tick, source, index, _)| {
         (std::cmp::Reverse(*tick), *source, *index)
     });
@@ -401,6 +483,25 @@ pub fn chronicle(world: &World) -> String {
         event.text(&mut out);
     }
     out
+}
+
+/// Chronicle CSV is separate from the sampling/telemetry CSV. Detail is
+/// escaped as one field; only bounded, genuinely observed receipts are used.
+pub fn chronicle_csv(world: &World, max_bytes: usize) -> Result<String, ExportError> {
+    let mut out = String::from("tick,source,kind,receipt\n");
+    for event in history(world) {
+        let mut detail = String::new();
+        event.json(&mut detail);
+        let _ = writeln!(
+            out,
+            "{},{},{},\"{}\"",
+            event.tick(),
+            event.source(),
+            event.label(),
+            detail.replace('"', "\"\"")
+        );
+    }
+    fit(out, max_bytes)
 }
 
 pub struct Observatory {
@@ -488,7 +589,7 @@ impl Observatory {
                 e.value
             );
         }
-        out.push_str("],\"timeline_order\":\"newest_tick_then_source_civilization_maritime_calamity_ethelia_bestiary\",\"timeline\":[");
+        out.push_str("],\"timeline_order\":\"newest_tick_then_source_civilization_maritime_calamity_ethelia_bestiary_ages_leadership_diplomacy\",\"timeline\":[");
         for (i, event) in history(world).enumerate() {
             if i != 0 {
                 out.push(',');

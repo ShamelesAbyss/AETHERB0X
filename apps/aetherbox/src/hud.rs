@@ -4,7 +4,7 @@ use crate::{
     bestiary::{AfflictionEffect, Kind},
     biome_brush::Profile,
     calamities::CalamityKind,
-    civilizations::{Culture, VoyagePurpose},
+    civilizations::{Culture, Decree, VoyagePurpose},
     exotics::Recipe,
     gales::Spin,
     godcraft::{self, ChanceReceipt, PullReceipt},
@@ -49,6 +49,36 @@ impl Category {
             Self::Inspect => "Inspect",
         }
     }
+    /// Parchment-gold, rain glass, leaf jade, harbor brass, dusk violet,
+    /// and pale survey teal. All retain the same dark slate foundation.
+    fn theme(self) -> ([f32; 3], [u8; 5]) {
+        match self {
+            Self::Land => (
+                [0.91, 0.72, 0.42],
+                [0b00100, 0b01110, 0b10101, 0b11111, 0b11111],
+            ),
+            Self::Weather => (
+                [0.51, 0.79, 0.97],
+                [0b00110, 0b01100, 0b11110, 0b00110, 0b01100],
+            ),
+            Self::Life => (
+                [0.59, 0.89, 0.62],
+                [0b00111, 0b01101, 0b11111, 0b01110, 0b10000],
+            ),
+            Self::Towns => (
+                [0.97, 0.69, 0.56],
+                [0b10101, 0b11111, 0b01110, 0b01010, 0b11111],
+            ),
+            Self::Ages => (
+                [0.81, 0.72, 0.99],
+                [0b00100, 0b01110, 0b11011, 0b01110, 0b00100],
+            ),
+            Self::Inspect => (
+                [0.62, 0.90, 0.87],
+                [0b01100, 0b10010, 0b10010, 0b01101, 0b00011],
+            ),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,8 +93,10 @@ pub enum Action {
     ClearRune,
     ShepherdPull,
     RuneOfChance,
+    Aethermire,
     Found(Culture),
     Naval(VoyagePurpose),
+    Diplomacy(Decree),
     Summon(CalamityKind),
     Ward,
     Drive,
@@ -105,6 +137,47 @@ pub enum NavalTap {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiplomacyTap {
+    Inactive,
+    MissingTown,
+    Origin(u32),
+    Destination { decree: Decree, a: u32, b: u32 },
+}
+
+#[derive(Clone, Copy)]
+enum TownPairTap {
+    MissingTown,
+    Origin(u32),
+    Pair(u32, u32),
+}
+
+/// Actual settlement center first, then native authoritative owner. Clear
+/// vanished origins, and never turn a repeated first tap into a command.
+fn pick_town_pair(staged: &mut Option<u32>, world: &World, x: u16, y: u16) -> TownPairTap {
+    let civ = world.civilizations();
+    let live = |id: u32| civ.towns().iter().any(|t| t.id == id && t.residents > 0);
+    if staged.is_some_and(|id| !live(id)) {
+        *staged = None;
+    }
+    let Some(id) = world.cell(x, y).and_then(|_| {
+        civ.towns()
+            .iter()
+            .find(|t| (t.x, t.y) == (x, y) && t.residents > 0)
+            .map(|t| t.id)
+            .or_else(|| civ.owner_at(x, y).filter(|&id| live(id)))
+    }) else {
+        return TownPairTap::MissingTown;
+    };
+    match *staged {
+        Some(a) if a != id => TownPairTap::Pair(a, id),
+        _ => {
+            *staged = Some(id);
+            TownPairTap::Origin(id)
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActionResult {
     Changed(powers::PowerReceipt),
     Creature(u64),
@@ -115,9 +188,12 @@ pub enum ActionResult {
     RunesCleared(bool),
     Pulled(PullReceipt),
     Chance(ChanceReceipt),
+    Aethermire(u16),
     Settlement(u32),
     NavalOrigin(u32),
     NavalLaunched(VoyagePurpose),
+    DiplomacyOrigin(u32),
+    Decreed(Decree),
     Summoned(u32),
     Warded(u16),
     Afflicted(u64),
@@ -210,6 +286,7 @@ pub struct Hud {
     direction: Direction,
     brush: Option<Brush>,
     naval_origin: Option<u32>,
+    diplomacy_origin: Option<u32>,
     paused: bool,
     accessibility_scale_tenths: Option<u8>,
 }
@@ -223,6 +300,7 @@ impl Default for Hud {
             direction: Direction::East,
             brush: None,
             naval_origin: None,
+            diplomacy_origin: None,
             paused: true,
             accessibility_scale_tenths: None,
         }
@@ -263,6 +341,7 @@ struct Button {
 }
 struct Layout {
     backing: Rect,
+    heading: Option<Rect>,
     buttons: Vec<Button>,
 }
 const MIN_LOGICAL: [u16; 2] = [144, 116];
@@ -383,6 +462,7 @@ fn entries(category: Category, paused: bool) -> Vec<Entry> {
             power(Power::RimeVeil, "Rime"),
             power(Power::Dryspell, "Dryspell"),
             power(Power::Thawtouch, "Thaw"),
+            (Select(Action::Aethermire), "Aethermire"),
             (Select(Action::Gale(Spin::Clockwise)), "Gale CW"),
             (Select(Action::Gale(Spin::CounterClockwise)), "Gale CCW"),
         ],
@@ -429,6 +509,9 @@ fn entries(category: Category, paused: bool) -> Vec<Entry> {
             .chain([
                 (Select(Action::Naval(VoyagePurpose::Migration)), "Migration"),
                 (Select(Action::Naval(VoyagePurpose::Raid)), "Raid"),
+                (Select(Action::Diplomacy(Decree::Truce)), "Truce"),
+                (Select(Action::Diplomacy(Decree::Alliance)), "Alliance"),
+                (Select(Action::Diplomacy(Decree::Dissolve)), "Dissolve pact"),
             ])
             .collect(),
         Category::Ages => Age::ALL
@@ -514,31 +597,35 @@ impl Hud {
         let Action::Naval(purpose) = self.selected else {
             return NavalTap::Inactive;
         };
-        let civ = world.civilizations();
-        let live = |id: u32| civ.towns().iter().any(|t| t.id == id && t.residents > 0);
-        if self.naval_origin.is_some_and(|id| !live(id)) {
-            self.finish_naval();
+        match pick_town_pair(&mut self.naval_origin, world, x, y) {
+            TownPairTap::MissingTown => NavalTap::MissingTown,
+            TownPairTap::Origin(id) => NavalTap::Origin(id),
+            TownPairTap::Pair(origin, destination) => NavalTap::Destination {
+                purpose,
+                origin,
+                destination,
+            },
         }
-        let Some(id) = world.cell(x, y).and_then(|_| {
-            civ.towns()
-                .iter()
-                .find(|t| (t.x, t.y) == (x, y) && t.residents > 0)
-                .map(|t| t.id)
-                .or_else(|| civ.owner_at(x, y).filter(|&id| live(id)))
-        }) else {
-            return NavalTap::MissingTown;
+    }
+
+    pub fn diplomacy_origin(self) -> Option<u32> {
+        self.diplomacy_origin
+    }
+
+    pub fn finish_diplomacy(&mut self) {
+        self.diplomacy_origin = None;
+    }
+
+    /// Stage a live faction without touching the world. The caller records
+    /// a native decree only once a second distinct live faction is chosen.
+    pub fn diplomacy_tap(&mut self, world: &World, x: u16, y: u16) -> DiplomacyTap {
+        let Action::Diplomacy(decree) = self.selected else {
+            return DiplomacyTap::Inactive;
         };
-        let Some(origin) = self.naval_origin else {
-            self.naval_origin = Some(id);
-            return NavalTap::Origin(id);
-        };
-        if origin == id {
-            return NavalTap::Origin(id);
-        }
-        NavalTap::Destination {
-            purpose,
-            origin,
-            destination: id,
+        match pick_town_pair(&mut self.diplomacy_origin, world, x, y) {
+            TownPairTap::MissingTown => DiplomacyTap::MissingTown,
+            TownPairTap::Origin(id) => DiplomacyTap::Origin(id),
+            TownPairTap::Pair(a, b) => DiplomacyTap::Destination { decree, a, b },
         }
     }
 
@@ -575,10 +662,64 @@ impl Hud {
         let transform = self.transform(pane)?;
         let mut layout = self.logical_layout(transform.logical)?;
         layout.backing = transform.rect(layout.backing);
+        layout.heading = layout.heading.map(|heading| transform.rect(heading));
         for b in &mut layout.buttons {
             b.rect = transform.rect(b.rect);
         }
         Some(layout)
+    }
+
+    fn active_heading(self) -> String {
+        use Action::*;
+        let name = match self.selected {
+            Power(p) => powers::CATALOG
+                .iter()
+                .find(|item| item.power == p)
+                .map_or("Power", |item| item.name),
+            Paint(m) => match m {
+                EntropyMaterial::Soil => "Paint soil",
+                EntropyMaterial::Sand => "Paint sand",
+                EntropyMaterial::Stone => "Paint stone",
+                EntropyMaterial::Timber => "Paint timber",
+                _ => "Paint material",
+            },
+            Biome(p) => p.label(),
+            Gale(Spin::Clockwise) => "Clockwise gale",
+            Gale(Spin::CounterClockwise) => "Counterclockwise gale",
+            Spawn(k) => k.label(),
+            SpawnExotic(r) => r.label(),
+            Rune(Rule::Life, _) => "Rune life",
+            Rune(Rule::Parity, _) => "Rune parity",
+            ClearRune => "Clear rune",
+            ShepherdPull => "Shepherd pull",
+            RuneOfChance => "Rune of chance",
+            Aethermire => "Aethermire",
+            Found(c) => c.name(),
+            Naval(VoyagePurpose::Migration) => "Migration",
+            Naval(VoyagePurpose::Raid) => "Raid",
+            Diplomacy(Decree::Truce) => "Truce",
+            Diplomacy(Decree::Alliance) => "Alliance",
+            Diplomacy(Decree::Dissolve) => "Dissolve pact",
+            Summon(k) => k.label(),
+            Ward => "Ward",
+            Drive => "Drive",
+            ReleaseControl => "Release",
+            Afflict(AfflictionEffect::PrismBind) => "Prism bind",
+            Afflict(AfflictionEffect::LanternSurge) => "Lantern surge",
+            Afflict(AfflictionEffect::Clear) => "Clear effect",
+            Inspect => "Survey",
+        };
+        let hint = match self.selected {
+            Naval(_) if self.naval_origin.is_some() => "Tap destination town",
+            Naval(_) => "Tap origin town",
+            Diplomacy(_) if self.diplomacy_origin.is_some() => "Tap second town",
+            Diplomacy(_) => "Tap first town",
+            Afflict(_) => "Tap a live creature",
+            Ward | ReleaseControl => "Tap boss part",
+            Drive => "Tap Flintskitter to steer",
+            _ => "Tap world",
+        };
+        format!("{name} / {hint}")
     }
 
     fn logical_layout(self, pane: [u16; 2]) -> Option<Layout> {
@@ -601,7 +742,13 @@ impl Hud {
         let visible = &all[page * count..((page + 1) * count).min(all.len())];
         let rows = ((visible.len() + usize::from(columns) - 1) / usize::from(columns)) as u16;
         let pager = self.open && pages > 1;
+        let heading_h = if self.open && w >= 330 && h >= 240 {
+            22
+        } else {
+            0
+        };
         let panel_h = (8
+            + heading_h
             + tab_rows * tab_h
             + if self.open {
                 rows * line + if pager { 24 } else { 0 }
@@ -615,6 +762,12 @@ impl Hud {
             w: width,
             h: panel_h,
         };
+        let heading = (heading_h != 0).then_some(Rect {
+            x: x + 6,
+            y: backing.y + 4,
+            w: menu_w - 3,
+            h: heading_h.saturating_sub(3),
+        });
         let mut buttons = Vec::with_capacity(16);
 
         let item = |index: u16, nc: u16, top: u16, rh: u16| {
@@ -639,6 +792,15 @@ impl Hud {
                             "Pick arrival".into()
                         } else {
                             "Pick origin".into()
+                        }
+                    }
+                    Target::Select(Action::Diplomacy(decree))
+                        if self.selected == Action::Diplomacy(decree) =>
+                    {
+                        if self.diplomacy_origin.is_some() {
+                            "Pick second".into()
+                        } else {
+                            "Pick first".into()
                         }
                     }
                     Target::Direction => match self.direction {
@@ -669,13 +831,13 @@ impl Hud {
                     _ => label.into(),
                 };
                 buttons.push(Button {
-                    rect: item(i as u16, columns, backing.y + 4, line),
+                    rect: item(i as u16, columns, backing.y + 4 + heading_h, line),
                     text,
                     target,
                 });
             }
             if pager {
-                let top = backing.y + 4 + rows * line;
+                let top = backing.y + 4 + heading_h + rows * line;
                 buttons.push(Button {
                     rect: item(0, 3, top, 23),
                     text: "Prev".into(),
@@ -707,7 +869,11 @@ impl Hud {
             b.rect.y + b.rect.h <= pane[1] - 3
                 && (matches!(b.target, Target::Category(_)) || b.rect.y + b.rect.h <= tab_top)
         });
-        Some(Layout { backing, buttons })
+        Some(Layout {
+            backing,
+            heading,
+            buttons,
+        })
     }
 
     pub fn tap(&mut self, pane: [u16; 2], x: f32, y: f32) -> HudHit {
@@ -731,8 +897,11 @@ impl Hud {
                 self.page = 0;
             }
             Target::Select(action) => {
-                if self.selected != action || matches!(action, Action::Naval(_)) {
+                if self.selected != action
+                    || matches!(action, Action::Naval(_) | Action::Diplomacy(_))
+                {
                     self.finish_naval();
+                    self.finish_diplomacy();
                 }
                 self.selected = action;
             }
@@ -856,6 +1025,7 @@ impl Hud {
             Action::ClearRune => ActionResult::RunesCleared(world.clear_runes()),
             Action::ShepherdPull => ActionResult::Pulled(godcraft::shepherd_pull(world, x, y)?),
             Action::RuneOfChance => ActionResult::Chance(godcraft::rune_of_chance(world, x, y)?),
+            Action::Aethermire => ActionResult::Aethermire(world.cast_mire(x, y)?),
             Action::Found(culture) => world
                 .found(culture, x, y)
                 .map_or(ActionResult::Rejected, ActionResult::Settlement),
@@ -874,6 +1044,15 @@ impl Hud {
                     ActionResult::NavalLaunched(purpose)
                 }
                 NavalTap::Inactive | NavalTap::MissingTown => ActionResult::Rejected,
+            },
+            Action::Diplomacy(_) => match self.diplomacy_tap(world, x, y) {
+                DiplomacyTap::Origin(id) => ActionResult::DiplomacyOrigin(id),
+                DiplomacyTap::Destination { decree, a, b } => {
+                    world.decree(a, b, decree)?;
+                    self.finish_diplomacy();
+                    ActionResult::Decreed(decree)
+                }
+                DiplomacyTap::Inactive | DiplomacyTap::MissingTown => ActionResult::Rejected,
             },
             Action::Summon(kind) => ActionResult::Summoned(world.summon(kind, x, y)?),
             Action::Ward => {
@@ -925,15 +1104,37 @@ impl Hud {
             return 0;
         };
         let start = quads.len();
-        paint(quads, layout.backing, [0.018, 0.031, 0.044, 0.95]);
+        let (accent, symbol) = self.category.theme();
+        paint(quads, layout.backing, [0.022, 0.031, 0.051, 0.96]);
         paint(
             quads,
             Rect {
                 h: 2,
                 ..layout.backing
             },
-            [0.255, 0.535, 0.496, 0.92],
+            with_alpha(accent, 0.88),
         );
+        if let Some(rect) = layout.heading {
+            paint(quads, rect, shade(accent, 0.16, 0.96));
+            paint(quads, Rect { w: 2, ..rect }, with_alpha(accent, 0.95));
+            glyph(
+                quads,
+                rect.x + 6,
+                rect.y + 5,
+                symbol,
+                with_alpha(accent, 0.98),
+            );
+            text(
+                quads,
+                Rect {
+                    x: rect.x + 20,
+                    w: rect.w - 26,
+                    ..rect
+                },
+                &self.active_heading(),
+                [0.92, 0.90, 0.81, 1.0],
+            );
+        }
         for b in layout.buttons {
             let active = match b.target {
                 Target::Category(cat) => cat == self.category && self.open,
@@ -942,33 +1143,54 @@ impl Hud {
                 Target::Shape | Target::Radius | Target::Intensity => self.brush.is_some(),
                 _ => false,
             };
+            let (tab_ink, tab_symbol) = match b.target {
+                Target::Category(c) => {
+                    let (ink, s) = c.theme();
+                    (ink, Some(s))
+                }
+                _ => (accent, None),
+            };
             paint(
                 quads,
                 b.rect,
                 if active {
-                    [0.112, 0.300, 0.275, 0.97]
+                    shade(tab_ink, 0.25, 0.99)
+                } else if tab_symbol.is_some() {
+                    shade(tab_ink, 0.105, 0.97)
                 } else {
-                    [0.063, 0.105, 0.140, 0.94]
+                    [0.064, 0.096, 0.141, 0.95]
                 },
             );
-            if active {
+            if tab_symbol.is_some() || active {
                 paint(
                     quads,
                     Rect {
-                        x: b.rect.x + 1,
-                        y: b.rect.y + 2,
-                        w: 2,
-                        h: b.rect.h - 4,
+                        x: b.rect.x + 3,
+                        y: b.rect.y + b.rect.h - 2,
+                        w: b.rect.w - 6,
+                        h: 1,
                     },
-                    [0.54, 0.88, 0.67, 1.0],
+                    with_alpha(tab_ink, if active { 0.96 } else { 0.56 }),
                 );
+            }
+            let mut label_rect = b.rect;
+            if let Some(mark) = tab_symbol.filter(|_| b.rect.w >= 72) {
+                glyph(
+                    quads,
+                    b.rect.x + 6,
+                    b.rect.y + 7,
+                    mark,
+                    with_alpha(tab_ink, 0.95),
+                );
+                label_rect.x += 15;
+                label_rect.w -= 15;
             }
             text(
                 quads,
-                b.rect,
+                label_rect,
                 &b.text,
                 if active {
-                    [0.84, 1.0, 0.87, 1.0]
+                    [0.84, 0.96, 0.89, 1.0]
                 } else {
                     [0.78, 0.87, 0.93, 1.0]
                 },
@@ -978,6 +1200,45 @@ impl Hud {
             transform.quad(quad);
         }
         quads.len() - start
+    }
+}
+
+fn with_alpha([r, g, b]: [f32; 3], a: f32) -> [f32; 4] {
+    [r, g, b, a]
+}
+fn shade([r, g, b]: [f32; 3], amount: f32, alpha: f32) -> [f32; 4] {
+    [
+        0.025 + r * amount,
+        0.035 + g * amount,
+        0.056 + b * amount,
+        alpha,
+    ]
+}
+
+/// Five compact hand-authored abstract rune rows, compressed into spans.
+fn glyph(quads: &mut Vec<LumenQuadInstance>, x: u16, y: u16, rows: [u8; 5], color: [f32; 4]) {
+    for (row, bits) in rows.into_iter().enumerate() {
+        let mut col = 0;
+        while col < 5 {
+            if bits & (16 >> col) == 0 {
+                col += 1;
+                continue;
+            }
+            let start = col;
+            while col < 5 && bits & (16 >> col) != 0 {
+                col += 1;
+            }
+            paint(
+                quads,
+                Rect {
+                    x: x + start,
+                    y: y + row as u16,
+                    w: col - start,
+                    h: 1,
+                },
+                color,
+            );
+        }
     }
 }
 
@@ -1913,5 +2174,202 @@ mod tests {
         let actor = world.bestiary().get(id).unwrap();
         assert_eq!((actor.x, actor.y), (18, 17));
         assert_eq!(world.tick(), 0);
+    }
+    #[test]
+    fn staged_divine_accords_never_mutate_until_a_valid_native_pair() {
+        use crate::civilizations::{Accord, DecreeError};
+        let pane = [420, 390];
+        let mut hud = Hud::default();
+        let mut world = World::new(21, Preset::BoxWorld, 32).unwrap();
+        let dry = EntropyCell {
+            material: EntropyMaterial::Soil,
+            vegetation_mu: 400,
+            ..EntropyCell::default()
+        };
+        for x in [6, 14, 22] {
+            world.surface.set_cell(x, 10, dry).unwrap();
+        }
+        let a = world.found(Culture::Dawnfolk, 6, 10).unwrap();
+        let b = world.found(Culture::Stonekin, 14, 10).unwrap();
+        let c = world.found(Culture::Verdant, 22, 10).unwrap();
+        let before = world.canonical_bytes().unwrap();
+        assert_eq!(hud.diplomacy_tap(&world, 6, 10), DiplomacyTap::Inactive);
+        hit(
+            TargetMatching(|t| matches!(t, Target::Category(Category::Towns))),
+            &mut hud,
+            pane,
+        );
+        hit(
+            TargetMatching(|t| matches!(t, Target::Next)),
+            &mut hud,
+            pane,
+        );
+        hit(
+            TargetMatching(|t| matches!(t, Target::Select(Action::Diplomacy(Decree::Truce)))),
+            &mut hud,
+            pane,
+        );
+        assert_eq!(hud.diplomacy_tap(&world, 31, 31), DiplomacyTap::MissingTown);
+        assert_eq!(
+            hud.dispatch(&mut world, 6, 10).unwrap(),
+            ActionResult::DiplomacyOrigin(a)
+        );
+        assert_eq!(hud.diplomacy_tap(&world, 6, 10), DiplomacyTap::Origin(a));
+        assert_eq!(hud.diplomacy_origin(), Some(a));
+        assert_eq!(
+            hud.diplomacy_tap(&world, 14, 10),
+            DiplomacyTap::Destination {
+                decree: Decree::Truce,
+                a,
+                b
+            }
+        );
+        assert_eq!(world.canonical_bytes().unwrap(), before);
+        assert_eq!(
+            hud.dispatch(&mut world, 14, 10).unwrap(),
+            ActionResult::Decreed(Decree::Truce)
+        );
+        assert!(matches!(
+            world.civilizations().accord(a, b),
+            Some(Accord::Truce { .. })
+        ));
+        assert_eq!(hud.diplomacy_origin(), None);
+        hit(
+            TargetMatching(|t| matches!(t, Target::Select(Action::Diplomacy(Decree::Alliance)))),
+            &mut hud,
+            pane,
+        );
+        assert_eq!(
+            hud.dispatch(&mut world, 6, 10).unwrap(),
+            ActionResult::DiplomacyOrigin(a)
+        );
+        assert_eq!(
+            hud.dispatch(&mut world, 22, 10).unwrap(),
+            ActionResult::Decreed(Decree::Alliance)
+        );
+        assert_eq!(world.civilizations().accord(a, c), Some(Accord::Alliance));
+        hit(
+            TargetMatching(|t| matches!(t, Target::Select(Action::Diplomacy(Decree::Dissolve)))),
+            &mut hud,
+            pane,
+        );
+        assert_eq!(
+            hud.dispatch(&mut world, 14, 10).unwrap(),
+            ActionResult::DiplomacyOrigin(b)
+        );
+        let pre_reject = world.canonical_bytes().unwrap();
+        assert!(matches!(
+            hud.dispatch(&mut world, 22, 10),
+            Err(WorldError::DecreeRejected(DecreeError::NoChange))
+        ));
+        assert_eq!(world.canonical_bytes().unwrap(), pre_reject);
+        assert_eq!(hud.diplomacy_origin(), Some(b));
+        hud.finish_diplomacy();
+        assert_eq!(hud.diplomacy_origin(), None);
+    }
+    #[test]
+    fn category_runes_real_hints_and_touch_minima_survive_both_fold_surfaces() {
+        let compact = [144, 116];
+        let cover = [1080, 2320];
+        let inner = [2152, 2076];
+        let mut hud = Hud::default();
+        assert!(hud.layout(compact).unwrap().heading.is_none());
+        assert!(hud.layout(cover).unwrap().heading.is_some());
+        assert!(hud.layout(inner).unwrap().heading.is_some());
+
+        for pane in [compact, cover, inner] {
+            for category in Category::ALL {
+                hud.category = category;
+                let layout = hud.layout(pane).unwrap();
+                for b in &layout.buttons {
+                    let target_height = match b.target {
+                        Target::Category(_) => 23,
+                        Target::Prev | Target::Next | Target::Status => 20,
+                        _ => 26,
+                    };
+                    assert!(b.rect.h >= target_height, "{pane:?} {category:?}");
+                    assert!(b.rect.w >= 38, "{pane:?} {category:?}");
+                }
+                let mut draw = Vec::new();
+                assert!(hud.build(pane, Age::Stillglass, &mut draw) < 1500);
+                if pane != compact {
+                    for c in Category::ALL {
+                        let color = c.theme().0;
+                        assert!(draw
+                            .iter()
+                            .any(|q| (q.tr, q.tg, q.tb, q.ta)
+                                == (color[0], color[1], color[2], 0.95)));
+                    }
+                }
+            }
+        }
+
+        hud.selected = Action::Naval(VoyagePurpose::Migration);
+        assert_eq!(hud.active_heading(), "Migration / Tap origin town");
+        hud.naval_origin = Some(2);
+        assert_eq!(hud.active_heading(), "Migration / Tap destination town");
+        hud.selected = Action::Diplomacy(Decree::Truce);
+        assert_eq!(hud.active_heading(), "Truce / Tap first town");
+        hud.diplomacy_origin = Some(1);
+        assert_eq!(hud.active_heading(), "Truce / Tap second town");
+    }
+    #[test]
+    fn aethermire_weather_tool_places_only_real_overlay_charge() {
+        let pane = [420, 390];
+        let mut hud = Hud::default();
+        let mut world = World::new(21, Preset::BoxWorld, 32).unwrap();
+        hit(
+            TargetMatching(|t| matches!(t, Target::Category(Category::Weather))),
+            &mut hud,
+            pane,
+        );
+        for _ in 0..4 {
+            if hud
+                .layout(pane)
+                .unwrap()
+                .buttons
+                .iter()
+                .any(|b| matches!(b.target, Target::Select(Action::Aethermire)))
+            {
+                break;
+            }
+            hit(
+                TargetMatching(|t| matches!(t, Target::Next)),
+                &mut hud,
+                pane,
+            );
+        }
+        hit(
+            TargetMatching(|t| matches!(t, Target::Select(Action::Aethermire))),
+            &mut hud,
+            pane,
+        );
+        let before = EntropyCell {
+            material: EntropyMaterial::Soil,
+            ..EntropyCell::default()
+        };
+        world.surface.set_cell(16, 16, before).unwrap();
+        assert_eq!(
+            hud.dispatch(&mut world, 16, 16).unwrap(),
+            ActionResult::Aethermire(72)
+        );
+        assert_eq!(world.cell(16, 16), Some(before));
+        assert_eq!(
+            world.mire().cells().collect::<Vec<_>>(),
+            vec![((16, 16), 72)]
+        );
+        let wet = EntropyCell {
+            water_mu: 400,
+            ..before
+        };
+        world.surface.set_cell(17, 16, wet).unwrap();
+        let state = world.canonical_bytes().unwrap();
+        assert!(matches!(
+            hud.dispatch(&mut world, 17, 16),
+            Err(WorldError::MireRejected(
+                crate::aethermire::MireError::UnsafeSite
+            ))
+        ));
+        assert_eq!(world.canonical_bytes().unwrap(), state);
     }
 }

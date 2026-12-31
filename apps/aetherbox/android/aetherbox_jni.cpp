@@ -15,9 +15,12 @@ AppWorld* ab_android_create(uint64_t seed,uint32_t preset,bool ecology);
 size_t ab_android_cue(AppWorld*,float*,size_t);
 uint32_t ab_android_population_count(AppWorld*);
 uint64_t ab_android_tick(AppWorld*);
+size_t ab_android_gallery_atlas(uint8_t*,size_t);
+size_t ab_android_gallery_frame(uint32_t,uint32_t,uint32_t,float*,int32_t*,size_t);
 size_t ab_android_prepare_export(AppWorld*,uint32_t);
 size_t ab_android_take_export(AppWorld*,uint8_t*,size_t);
 uint32_t ab_android_inspection(AppWorld*);
+size_t ab_android_inspector(AppWorld*,uint32_t,uint8_t*,size_t);
 bool ab_android_import_eth1(AppWorld*,uint32_t,const uint8_t*,size_t);
 bool ab_android_rehearse(uint32_t*,size_t);
 void ab_android_destroy(AppWorld*);
@@ -38,8 +41,8 @@ struct Host {
     std::vector<float> floats=std::vector<float>(kMaxQuads*16);
     std::vector<float> cue_buffer;
     std::vector<int32_t> flags=std::vector<int32_t>(kMaxQuads);
-    int w{}, h{};
-    bool surface{}, playing{};
+    int w{}, h{}, gallery_pose{-1};
+    bool surface{}, playing{}, scene_queued{};
     ~Host() { if (world) ab_android_destroy(world); }
 };
 Host* host(jlong ptr) { return reinterpret_cast<Host*>(static_cast<intptr_t>(ptr)); }
@@ -107,7 +110,9 @@ extern "C" JNIEXPORT jboolean JNICALL APP(frame)(JNIEnv*,jclass,jlong key) {
     auto* h=host(key);
     if (!h || !h->playing || !h->surface) return JNI_FALSE;
     const auto [w,ht]=pane(h->w,h->h);
-    const auto n=ab_android_frame(h->world,w,ht,h->floats.data(),h->flags.data(),kMaxQuads);
+    const auto n=h->gallery_pose>=0
+        ?ab_android_gallery_frame(w,ht,static_cast<uint32_t>(h->gallery_pose),h->floats.data(),h->flags.data(),kMaxQuads)
+        :ab_android_frame(h->world,w,ht,h->floats.data(),h->flags.data(),kMaxQuads);
     if (!n || n>kMaxQuads) return JNI_FALSE;
     const int16_t missing=-1;
     const uint8_t darkness=0;
@@ -123,7 +128,7 @@ extern "C" JNIEXPORT jboolean JNICALL APP(frame)(JNIEnv*,jclass,jlong key) {
 
 extern "C" JNIEXPORT jint JNICALL APP(action)(JNIEnv*,jclass,jlong key,jint operation,jfloat x,jfloat y,jfloat value) {
     auto* h=host(key);
-    if (!h || !h->playing || !h->surface || operation<0) return 0;
+    if (!h || !h->playing || !h->surface || h->gallery_pose>=0 || operation<0) return 0;
     const auto [w,ht]=pane(h->w,h->h);
     return ab_android_action(h->world,w,ht,static_cast<uint32_t>(operation),
         x*w/static_cast<float>(h->w),y*ht/static_cast<float>(h->h),value);
@@ -147,7 +152,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL APP(snapshot)(JNIEnv* env,jclass,jlong k
 
 extern "C" JNIEXPORT jint JNICALL APP(newWorld)(JNIEnv*,jclass,jlong key,jlong seed,jint preset,jboolean ecology) {
     auto* h=host(key);
-    if (!h || preset<0 || preset>5) return -1;
+    if (!h || h->gallery_pose>=0 || preset<0 || preset>5) return -1;
     try {
         std::unique_ptr<AppWorld,decltype(&ab_android_destroy)> candidate(
             ab_android_create(static_cast<uint64_t>(seed),static_cast<uint32_t>(preset),ecology==JNI_TRUE),ab_android_destroy);
@@ -161,7 +166,7 @@ extern "C" JNIEXPORT jint JNICALL APP(newWorld)(JNIEnv*,jclass,jlong key,jlong s
 
 extern "C" JNIEXPORT jboolean JNICALL APP(restore)(JNIEnv* env,jclass,jlong key,jbyteArray source) {
     auto* h=host(key);
-    if (!h || !source) return JNI_FALSE;
+    if (!h || h->gallery_pose>=0 || !source) return JNI_FALSE;
     try {
         const jsize size=env->GetArrayLength(source);
         if (size<32 || static_cast<size_t>(size)>kMaxJournal) return JNI_FALSE;
@@ -250,4 +255,39 @@ extern "C" JNIEXPORT jboolean JNICALL APP(importEth1)(JNIEnv* env,jclass,jlong k
     env->GetByteArrayRegion(source,0,228,reinterpret_cast<jbyte*>(card));
     if(env->ExceptionCheck())return JNI_FALSE;
     return ab_android_import_eth1(h->world,static_cast<uint32_t>(tile),card,sizeof(card));
+}
+
+
+extern "C" JNIEXPORT jbyteArray JNICALL APP(inspectorReport)(JNIEnv* env,jclass,jlong key,jint token) {
+    auto* h=host(key);
+    if(!h||token<=0)return nullptr;
+    uint8_t data[4096]{};
+    const size_t size=ab_android_inspector(h->world,static_cast<uint32_t>(token),data,sizeof(data));
+    if(!size||size>sizeof(data))return nullptr;
+    auto result=env->NewByteArray(static_cast<jsize>(size));
+    if(!result)return nullptr;
+    env->SetByteArrayRegion(result,0,static_cast<jsize>(size),reinterpret_cast<const jbyte*>(data));
+    return env->ExceptionCheck()?nullptr:result;
+}
+
+
+extern "C" JNIEXPORT jboolean JNICALL APP(specimenStudio)(JNIEnv*,jclass,jlong key,jint pose) {
+    auto* h=host(key);
+    if(!h||pose< -1||pose>3||(!h->surface&&pose>=0)||!h->playing)return JNI_FALSE;
+    try {
+        if(pose>=0&&!h->scene_queued) {
+            constexpr size_t bytes=512u*512u*4u;
+            std::vector<uint8_t> rgba(bytes);
+            if(ab_android_gallery_atlas(rgba.data(),bytes)!=bytes||
+                !h->renderer.uploadSceneAtlas(rgba.data(),static_cast<int32_t>(bytes)))return JNI_FALSE;
+            h->scene_queued=true;
+        }
+        h->gallery_pose=pose;
+        // Revoke previous frame proof before changing interpretation of the same
+        // Surface. The stock worker checks all pending atlas uploads before it
+        // will submit any frame in the new epoch.
+        h->renderer.setPaused(true);
+        h->renderer.setPaused(false);
+        return JNI_TRUE;
+    }catch(...){return JNI_FALSE;}
 }

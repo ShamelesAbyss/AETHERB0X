@@ -2,7 +2,7 @@
 
 A standalone, original god-sandbox prototype on EIDOLITH v0.8.0 ETHELIA. This checkout adds only the opt-in app. No existing engine workspaces, native targets, save codecs or release tags are changed.
 
-## Run the first checkpoint
+## Run the internal qualification checkpoint
 
 From this directory, using a toolchain with Cargo, Rustfmt and Clippy:
 
@@ -29,7 +29,7 @@ To drive your own world, make a plain text file with one `tick x y tool` per lin
 cargo run --locked --offline -- script box 32 4507 60 powers.txt custom.abr1 custom.png custom.abq1
 ```
 
-Presets: `continents`, `archipelago`, `ring`, `box`, `wasteland`, `custom`. Current brushes: `raise`, `lower`, `rain`, `quench`, `ignite`, `lava`, `soil`, `sand`, `forest`, `stone`, `bloom`, `blight`. Terrain and powers use simulation units, not metric volume. Bloom and blight are opposing influences on suitable land; the real ENTROPY solver diffuses both and reduces growth under blight. Not every click is applicable to every terrain. World side is bounded to 16–128 tiles for the first checkpoint. Native gameplay UI and input gestures are not shipped yet.
+Presets: `continents`, `archipelago`, `ring`, `box`, `wasteland`, `custom`. Current brushes: `raise`, `lower`, `rain`, `quench`, `ignite`, `lava`, `soil`, `sand`, `forest`, `stone`, `bloom`, `blight`. Terrain and powers use simulation units, not metric volume. Bloom and blight are opposing influences on suitable land; the real ENTROPY solver diffuses both and reduces growth under blight. Not every click is applicable to every terrain. World side is bounded to 16–128 tiles. Desktop and Android host source includes game UI and camera gestures; this document is not a distributed build.
 
 [Architecture and exact engine bindings](ARCHITECTURE.md).
 
@@ -37,8 +37,37 @@ Presets: `continents`, `archipelago`, `ring`, `box`, `wasteland`, `custom`. Curr
 
 The desktop host consumes the same journal and procedural RGBA atlas through a bounded protocol. Rust owns every accepted state change; SDL owns window/input; EIDOLITH's checked-in SPIR-V renders the actual 68-byte packet stream. See [the native host guide](native/README.md) for the live path and a genuine offscreen texture-ablation proof. A successful headless proof is not proof of swapchain/panel behavior.
 
-The separate [Android host](android/README.md) owns the SurfaceView, activity lifecycle and app-private save file. It links stock EIDOLITH Android LUMEN without changing the upstream SDK build. The app's dedicated Rust host deliberately links opt-in gameplay crates; the existing stock Android archive stays free of those dependencies.
+The separate [Android host](android/README.md) owns the SurfaceView, activity lifecycle and app-private world shelf with separate slots for worlds with the same seed. It links stock EIDOLITH Android LUMEN without changing the upstream SDK build. The app's dedicated Rust host deliberately links opt-in gameplay crates; the existing stock Android archive stays free of those dependencies.
 
-Current source coverage includes distinct world presets; real terrain, water and seasonal-age effects; a procedural atlas and six-tab HUD; actual ETHELIA creatures, genetics, trait cards and timed magic; four civilizations, territorial ownership, land trade and war/truce logic; voyages carry the same individual in and out of ports; articulated calamities and native projectile contacts; profile-aware synthesized audio and bounded ORACLE reports. Availability differs between CLI, Linux host and Android UI. A reference ecosystem stress test is not a 10,000-playable-actor or Android frame-pacing pass. Scope still under development; do not treat this source snapshot or any unsigned package as a release.
+Current source coverage includes distinct world presets; real terrain, water and seasonal-age effects; a procedural atlas and six-tab HUD; actual ETHELIA creatures, genetics, trait cards and timed magic; four civilizations, territorial ownership, land trade and war/truce logic; voyages carry the same individual in and out of ports; articulated calamities and native projectile contacts; profile-aware synthesized audio and bounded ORACLE reports. Availability differs between CLI, Linux host and Android UI. A separate gameplay test admitted 10,000 real colony actors, advanced them under bounded scheduler budgets and matched exact cold-replay state. Neither this nor the independent aggregate ecosystem run proves Android frame pacing. Scope still under development; do not treat this source snapshot or any unsigned package as a release.
 
 Before delivery, execute a clean integrated build, verify the intended platform and player path, and record all runner limitations without replacing failures with a success label.
+
+## Interactive host checkpoints
+
+The Towns menu uses two-tap orders for navigation and diplomacy. Tap a
+populated origin, then a different live settlement. Cancel by changing tools.
+A rejected order preserves the selection for retry and never debits the origin.
+Migration needs housing at the destination; a raid additionally needs war,
+fresh supplies, a resident at the harbor, and a traversable liquid connection.
+A truce or an unusable landing may send the same resident home.
+
+Standard and exotic organisms can coexist in their own habitats. The collection
+has 12 live creature templates. Specimen Studio is separate: its 51 preferred
+kingdom/body-plan pairings use native Ethelia expression and can export exact
+ETH1 v2 cards and procedural still portraits, but this authoring path does
+not spawn arbitrary live units.
+
+The developer-only host protocol supports:
+
+| Request | Result |
+|---|---|
+| BESTIARY_CATALOG | All preferred pairings and their card-only status |
+| AUTHOR_ETH1 kingdom plan stage design | Exact 228-byte portable blueprint |
+| AUTHOR_PNG kingdom plan stage design size | Transparent portrait of that exact blueprint |
+| HISTORY_CSV | Bounded chronology of actual world receipts |
+| ORACLE_CSV | A separate bounded sample series; no invented GPU or panel metrics |
+
+See [the qualification ledger](AETHERBOX_HANDOFF.md) for revision-specific
+verification and outstanding goals. A passed software Vulkan proof is not
+a physical-device performance measurement.

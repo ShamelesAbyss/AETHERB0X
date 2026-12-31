@@ -13,7 +13,6 @@ use eidolith_ethelia::{
     locomotion::{evaluate_creature_pose, CreatureClip},
 };
 use eidolith_prometheus::{
-    chroma::{eval_material_uv, MaterialId},
     flora::{generate_tree, FloraEnv, TreeSpecies},
     iconograph::{bake_ortho, pack_atlas, AtlasFrame, BakeConfig, PaletteKind},
     math::Vec3,
@@ -454,46 +453,150 @@ impl StudioAtlas {
     }
 }
 
+/// Seeded tile pigments. Integer sampling makes the material bytes stable
+/// across compiler/FP paths; all coordinates wrap in the 32-texel cell.
+/// The colors encode art direction, not additional biome or physics state.
 fn ground(key: StudioFrame, seed: u64) -> ImageRgba {
-    let (mat, lo, hi): (_, [f32; 3], [f32; 3]) = match key {
-        StudioFrame::DeepWater => (MaterialId::Water, [13., 45., 71.], [47., 107., 133.]),
-        StudioFrame::Shallows => (MaterialId::Water, [25., 93., 105.], [101., 176., 159.]),
-        StudioFrame::Sand => (
-            MaterialId::AncientStone,
-            [95., 78., 49.],
-            [193., 168., 110.],
-        ),
-        StudioFrame::Meadow => (MaterialId::Moss, [47., 72., 37.], [133., 154., 76.]),
-        StudioFrame::Woodland => (MaterialId::Moss, [25., 55., 40.], [83., 112., 58.]),
-        StudioFrame::Stone => (
-            MaterialId::AncientStone,
-            [60., 64., 73.],
-            [136., 142., 144.],
-        ),
-        StudioFrame::Snow => (
-            MaterialId::AncientStone,
-            [103., 125., 148.],
-            [219., 230., 224.],
-        ),
-        StudioFrame::Lava => (MaterialId::Volcanic, [57., 24., 33.], [246., 134., 42.]),
-        _ => (MaterialId::Volcanic, [32., 31., 39.], [106., 93., 88.]),
+    let h = |ix: i32, iy: i32, salt: u64| -> i32 {
+        use eidolith::worldforge::cosmogenesis::descriptor::hash_domain;
+        (hash_domain(seed, 0x5449_4c45, salt, ix, iy, key as u32) >> 56) as i32
+    };
+    let noise = |x: i32, y: i32, spacing: i32, salt: u64| -> i32 {
+        let n = INNER as i32 / spacing;
+        let (i, j) = (x.div_euclid(spacing), y.div_euclid(spacing));
+        let smooth = |a: i32| {
+            let f = a.rem_euclid(spacing) * 256 / spacing;
+            (f * f * (768 - 2 * f)) >> 16
+        };
+        let (fx, fy) = (smooth(x), smooth(y));
+        let at = |i: i32, j: i32| h(i.rem_euclid(n), j.rem_euclid(n), salt);
+        let mix = |a, b, f| (a * (256 - f) + b * f + 128) >> 8;
+        mix(
+            mix(at(i, j), at(i + 1, j), fx),
+            mix(at(i, j + 1), at(i + 1, j + 1), fx),
+            fy,
+        ) - 128
     };
     let mut img = ImageRgba::new(INNER, INNER, [0; 4]);
-    for y in 0..INNER {
-        for x in 0..INNER {
-            let (u, v) = (
-                (x as f32 + 0.5) / INNER as f32,
-                (y as f32 + 0.5) / INNER as f32,
-            );
-            let s = eval_material_uv(mat, u, v, seed, None, None);
-            let l = (s.albedo[0] * 0.3 + s.albedo[1] * 0.59 + s.albedo[2] * 0.11).clamp(0., 1.);
-            let g = ((x ^ (y * 5)) % 5) as f32 * 0.023;
-            let pigment =
-                (0.23 + l * 0.74 + s.height * 0.27 + g + s.emission[0] * 0.10).clamp(0., 1.);
-            let p = std::array::from_fn::<_, 3, _>(|i| {
-                (lo[i] + (hi[i] - lo[i]) * pigment).round() as u8
+    let end = INNER as i32 - 1;
+    for y in 0..=end {
+        for x in 0..=end {
+            let clump = noise(x, y, 8, 1);
+            let leaf = noise(x, y, 4, 2);
+            let micro = h(x, y, 3) - 128;
+            let short = noise(x, y, 2, 4);
+            let bevel = (noise(x - 1, y - 1, 4, 2) - noise(x + 1, y + 1, 4, 2)) / 9;
+            let (base, tone, accent): ([i32; 3], i32, [i32; 3]) = match key {
+                StudioFrame::DeepWater | StudioFrame::Shallows => {
+                    // Gentle broad variation plus uncommon broken, horizontal glints;
+                    // no white cellular outlines and no false animated currents.
+                    let depth = key == StudioFrame::DeepWater;
+                    let drift = noise(x.div_euclid(2), y * 2, 8, 7);
+                    let sparkle =
+                        if drift + leaf > 57 && (x + 4 * y + h(0, 0, 8)).rem_euclid(31) < 2 {
+                            if depth {
+                                6
+                            } else {
+                                12
+                            }
+                        } else {
+                            0
+                        };
+                    (
+                        if depth { [20, 65, 91] } else { [52, 107, 109] },
+                        clump / 22 + drift / 19 + micro / 49,
+                        [sparkle / 2, sparkle, sparkle],
+                    )
+                }
+                StudioFrame::Sand => {
+                    let drift = noise(x + 2 * y, y * 2, 8, 9);
+                    let grit = if micro > 117 {
+                        13
+                    } else if micro < -119 {
+                        -14
+                    } else {
+                        0
+                    };
+                    (
+                        [153, 128, 81],
+                        drift / 12 + short / 24 + micro / 32 + grit,
+                        [2, 0, -2],
+                    )
+                }
+                StudioFrame::Meadow => {
+                    // Fine paired blade marks, and diffuse bands of clover.
+                    let blades = if micro > 111 && (x + 2 * y).rem_euclid(5) < 2 {
+                        11
+                    } else if micro < -116 {
+                        -12
+                    } else {
+                        0
+                    };
+                    (
+                        [82, 111, 56],
+                        clump / 12 + leaf / 16 + micro / 26 + blades,
+                        [clump / 26, leaf / 24, -clump / 19],
+                    )
+                }
+                StudioFrame::Woodland => {
+                    // Dark moss and small warm patches of fallen needles below
+                    // the live counted tree layer. These are not tree sprites.
+                    let litter = (leaf + clump / 2 - 40).clamp(0, 72) / 4;
+                    let shade = if short < -100 { -9 } else { 0 };
+                    (
+                        [42, 73, 47],
+                        clump / 13 + leaf / 15 + bevel / 2 + micro / 24 + shade,
+                        [litter + clump / 25, litter / 3, -litter / 3],
+                    )
+                }
+                StudioFrame::Stone => {
+                    // A fine directional slate grain without a tiled boulder outline.
+                    let stria = noise(2 * x + y, y, 4, 11);
+                    let facet = if stria > 63 && short > 31 {
+                        9
+                    } else if stria < -80 && micro > 62 {
+                        -8
+                    } else {
+                        0
+                    };
+                    (
+                        [108, 112, 117],
+                        clump / 14 + leaf / 19 + stria / 17 + bevel + micro / 29 + facet,
+                        [-clump / 32, 0, clump / 32],
+                    )
+                }
+                StudioFrame::Snow => (
+                    [194, 212, 221],
+                    clump / 16 + leaf / 26 + micro / 36,
+                    [0, 0, -clump / 30],
+                ),
+                StudioFrame::Lava => {
+                    let ember = (leaf + clump / 2 + short / 4).max(0) / 3;
+                    (
+                        [143, 53, 29],
+                        clump / 16 + leaf / 17 + micro / 34,
+                        [ember, ember * 2, ember / 3],
+                    )
+                }
+                _ => (
+                    [65, 59, 61],
+                    clump / 14 + leaf / 17 + micro / 23,
+                    [clump / 23, 0, -clump / 27],
+                ),
+            };
+            // The stock view independently mirrors U and V on adjacent tiles.
+            // Opposing borders must match, and each edge must match its own
+            // reflected order. Use low-contrast shared grit at the guard and
+            // blend over just two pixels so the border isn't an obvious frame.
+            let fx = x.min(end - x);
+            let fy = y.min(end - y);
+            let feather = [0, 144, 224, 256][fx.min(fy).min(3) as usize];
+            let edge = (h(fx, fy, 12) - 128) / 36;
+            let rgb = std::array::from_fn::<_, 3, _>(|i| {
+                (base[i] + (edge * (256 - feather) + (tone + accent[i]) * feather) / 256)
+                    .clamp(0, 255) as u8
             });
-            img.set(x, y, [p[0], p[1], p[2], 255]);
+            img.set(x as usize, y as usize, [rgb[0], rgb[1], rgb[2], 255]);
         }
     }
     img
@@ -1200,6 +1303,48 @@ mod tests {
             }
             rests.push(idle_mask);
         }
+    }
+
+    #[test]
+    fn material_palettes_are_opaque_stable_distinct_and_flip_seam_compatible() {
+        let ground_keys = &StudioFrame::ALL[..9];
+        for seed in [0, 52, 4507, u64::MAX] {
+            let frames = ground_keys
+                .iter()
+                .map(|&k| ground(k, seed))
+                .collect::<Vec<_>>();
+            for (i, img) in frames.iter().enumerate() {
+                assert_eq!(*img, ground(ground_keys[i], seed));
+                assert_eq!(img.data.len(), INNER * INNER * 4);
+                assert!(img.data.chunks_exact(4).all(|p| p[3] == 255));
+                let distinct = img
+                    .data
+                    .chunks_exact(4)
+                    .collect::<std::collections::BTreeSet<_>>();
+                assert!(distinct.len() > 12, "material lost all visible relief");
+                for p in 0..INNER {
+                    let v = INNER - 1;
+                    assert_eq!(img.get(0, p), img.get(v, p));
+                    assert_eq!(img.get(p, 0), img.get(p, v));
+                    assert_eq!(img.get(0, p), img.get(0, v - p));
+                    assert_eq!(img.get(p, 0), img.get(v - p, 0));
+                }
+                for b in &frames[i + 1..] {
+                    assert!(
+                        img.data
+                            .chunks_exact(4)
+                            .zip(b.data.chunks_exact(4))
+                            .filter(|(p, q)| p[..3] != q[..3])
+                            .count()
+                            > 800
+                    );
+                }
+            }
+        }
+        assert_ne!(
+            ground(StudioFrame::Woodland, 1),
+            ground(StudioFrame::Woodland, 2)
+        );
     }
 
     #[test]

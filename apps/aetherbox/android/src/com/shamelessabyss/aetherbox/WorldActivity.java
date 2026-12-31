@@ -138,6 +138,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private static native int[] rehearse();
     private static native byte[] prepareExport(long host,int kind);
     private static native int inspectedTile(long host);
+    private static native byte[] inspectorReport(long host,int token);
     private static native boolean importEth1(long host,int tile,byte[] bytes);
 
     private boolean active() { return foreground && resumed && hasSurface && surfaceGeneration==requestedGeneration && nativeHost!=0 && !busy && !storagePending && !destroyed; }
@@ -290,7 +291,16 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 if(op==0||response==4){++gameplayReceipts;maybeCue();}
                 if(response==5){
                     int token=inspectedTile(nativeHost);
-                    if(token>0)announce("Inspected tile "+((token-1)>>>16)+", "+((token-1)&65535)+" · files in More");
+                    if(token>0) {
+                        announce("Inspected tile "+((token-1)>>>16)+", "+((token-1)&65535)+" · files in More");
+                        final byte[] snapshot=inspectorReport(nativeHost,token);
+                        if(snapshot!=null&&snapshot.length<=4096) {
+                            final String details=new String(snapshot,StandardCharsets.UTF_8);
+                            ui.post(()->{
+                                if(generation==requestedGeneration)showReport("World inspector",details);
+                            });
+                        }
+                    }
                 }
                 changed();
             }

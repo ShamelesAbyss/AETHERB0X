@@ -3,13 +3,15 @@
 use aetherbox::{
     journal::{Command, Journal, Receipt},
     presentation::{Tap, WorldUi},
-    snapshots, soundscape,
+    snapshots, soundscape, specimen_gallery,
+    studio_species_page::{SpeciesPose, PAGE_SIDE, TEX_SELECTOR},
     trait_cards::{TraitCard, CARD_BYTES},
     studio::StudioAtlas,
     view::Camera,
     Preset, World,
 };
 use std::{
+    fmt::Write as _,
     panic::{catch_unwind, AssertUnwindSafe},
     ptr, slice,
     thread::{self, ThreadId},
@@ -243,6 +245,94 @@ fn set_inspection(host: &mut Host, x: u16, y: u16) {
     };
 }
 
+const INSPECTION_CAPACITY: usize = 4096;
+
+fn proposed_job(action: usize) -> Option<aetherbox::civilizations::Job> {
+    use aetherbox::civilizations::Job;
+    [Job::Forage, Job::Fell, Job::Quarry, Job::Patrol, Job::Rest].get(action).copied()
+}
+
+fn append_worker(
+    out: &mut String,
+    civ: &aetherbox::civilizations::Civilizations,
+    worker: &aetherbox::civilizations::Worker,
+) {
+    let brain = civ.neural_snapshot(worker.id);
+    let intent = brain.as_ref().and_then(|b| b.proposed_action).and_then(proposed_job);
+    let _ = write!(out,
+        "\nWorker #{} · Town #{}\nHealth: {}  ·  Actual job: {:?}\n",
+        worker.id, worker.town, worker.hp, worker.job);
+    if let Some(intent) = intent {
+        let _ = writeln!(out, "CORTEX proposed intent: {intent:?}");
+    } else {
+        let _ = writeln!(out, "CORTEX proposed intent: unavailable");
+    }
+    if let Some(brain) = brain {
+        let _ = writeln!(out, "Memory records: {}", brain.memory_total_records);
+    }
+    // Only typed native episode records are considered. A generic fallback
+    // or a nearby current hazard is not evidence that this worker remembers it.
+    if let Some(event) = civ.environment_memories(worker.id).max_by_key(|e| e.tick) {
+        let _ = writeln!(out,"Latest remembered incident: {} at {}, {} (tick {})",
+            event.kind.label(),event.x,event.y,event.tick);
+    } else {
+        let _ = writeln!(out,"Latest remembered incident: none");
+    }
+}
+
+fn inspection(world:&World, x:u16, y:u16) -> Option<String> {
+    let cell=world.cell(x,y)?;
+    let mut out=String::with_capacity(1024);
+    let _=writeln!(out,"Tile {x}, {y} · Snapshot tick {}",world.tick());
+
+    if let Some(exotic) = world.exotics().and_then(|e| e.individuals()
+        .filter(|a| a.x==x&&a.y==y&&a.health>0).min_by_key(|a|a.id)) {
+        let organism=exotic.organism();
+        let _=write!(out,"\nExotic · {} #{}\nAge: {} ticks  ·  Health: {}  ·  Energy: {}\nLife stage: {:?}  ·  Gait family: {:?}\n",
+            exotic.recipe.label(),exotic.id,exotic.age_ticks,exotic.health,exotic.energy,
+            organism.blueprint.stage,organism.locomotion);
+    }
+    if let Some(actor) = world.population().and_then(|p|p.region_actors((x/16) as u8,(y/16) as u8))
+        .and_then(|rows|rows.filter(|a|a.x==x&&a.y==y&&a.health>0).min_by_key(|a|a.id)) {
+        let _=write!(out,"\nColony · {} #{}\nAge: {} ticks  ·  Health: {}  ·  Energy: {}\n",
+            actor.kind.label(),actor.id,actor.age_ticks,actor.health,actor.energy);
+    }
+    if let Some(creature)=world.bestiary().individuals().filter(|a|a.x==x&&a.y==y&&a.health>0)
+        .min_by_key(|a|a.id) {
+        let organism=creature.organism();
+        let _=write!(out,"\nBestiary · {} #{}\nAge: {} ticks  ·  Health: {}  ·  Energy: {}\nLife stage: {:?}  ·  Gait family: {:?}\nDiet: {:?}  ·  Legs: {}\n",
+            creature.kind.label(),creature.id,creature.age_ticks,creature.health,creature.energy,
+            organism.blueprint.stage,organism.locomotion,organism.diet,organism.leg_count);
+    }
+    let civ=world.civilizations();
+    if let Some(town)=civ.towns().iter().filter(|t|t.x==x&&t.y==y).min_by_key(|t|t.id) {
+        let tier=world.industry().tier(town.id).title(town.culture);
+        let _=write!(out,"\nTown {:?} #{}\nResidents: {}  ·  Houses: {}\nReserves: food {}, wood {}, stone {}\nWorkshop: {}  ·  Hunger: {} ticks\n",
+            town.culture,town.id,town.residents,town.houses,town.food,town.wood,town.stone,tier,town.hungry_ticks);
+    }
+    if let Some(worker)=civ.workers().iter().filter(|w|w.x==x&&w.y==y&&w.hp>0).min_by_key(|w|w.id) {
+        append_worker(&mut out,civ,worker);
+    }
+    let _=write!(out,"\nTerrain · {:?}\nElevation: {} cm\nWater: {}  ·  Lava: {}  ·  Ice: {}\nTemperature (simulation tenths): {}\nSoil moisture: {}  ·  Vegetation: {}",
+        cell.material,cell.elevation_cm,cell.water_mu,cell.lava_mu,cell.ice_mu,cell.temp_d10,
+        cell.soil_moisture_mu,cell.vegetation_mu);
+    (out.len()<=INSPECTION_CAPACITY).then_some(out)
+}
+
+/// Copies a read-only UTF-8 snapshot, bound to the most recent hit token.
+#[no_mangle]
+pub unsafe extern "C" fn ab_android_inspector(p:*mut Host, token:u32, out:*mut u8, cap:usize) -> usize {
+    boundary(0, || {
+        let Some(host)=(unsafe {own(p)}) else{return 0};
+        let Some([x,y])=host.inspected else{return 0};
+        if out.is_null()||token!=inspected_token([x,y]){return 0}
+        let Some(report)=inspection(&host.world,x,y) else{return 0};
+        if report.len()>cap{return 0}
+        unsafe{ptr::copy_nonoverlapping(report.as_ptr(),out,report.len());}
+        report.len()
+    })
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn ab_android_inspection(p: *mut Host) -> u32 {
     boundary(0, || unsafe { own(p) }.and_then(|h| h.inspected).map_or(0,inspected_token))
@@ -263,6 +353,43 @@ pub unsafe extern "C" fn ab_android_import_eth1(p:*mut Host, token:u32, bytes:*c
             Ok(Receipt::Imported(id))=>{host.selected_creature=Some(id);true},
             _=>false,
         }
+    })
+}
+
+const GALLERY_PAGE_BYTES: usize = PAGE_SIDE * PAGE_SIDE * 4;
+const GALLERY_QUADS: usize = 128;
+
+#[no_mangle]
+pub unsafe extern "C" fn ab_android_gallery_atlas(out: *mut u8, cap: usize) -> usize {
+    boundary(0, || {
+        if out.is_null() || cap != GALLERY_PAGE_BYTES { return 0; }
+        let Ok(page)=specimen_gallery::page() else { return 0 };
+        if page.image.width!=PAGE_SIDE||page.image.height!=PAGE_SIDE||
+            page.image.data.len()!=GALLERY_PAGE_BYTES { return 0; }
+        unsafe{ptr::copy_nonoverlapping(page.image.data.as_ptr(),out,GALLERY_PAGE_BYTES);}
+        GALLERY_PAGE_BYTES
+    })
+}
+
+// Deliberately not passed a World or Host: this preview cannot step simulation or
+// publish a species into the live game. Its page is immutable after the opt-in bake.
+#[no_mangle]
+pub unsafe extern "C" fn ab_android_gallery_frame(w:u32,h:u32,phase:u32,floats:*mut f32,flags:*mut i32,cap:usize)->usize {
+    boundary(0, || {
+        let Some(pane)=pane(w,h) else{return 0};
+        let Some(pose)=SpeciesPose::ALL.get(phase as usize).copied() else{return 0};
+        if floats.is_null()||flags.is_null()||!(1..=MAX_QUADS).contains(&cap){return 0;}
+        let Ok(page)=specimen_gallery::page() else{return 0};
+        let packets=specimen_gallery::frame(page,pane,pose);
+        if packets.is_empty()||packets.len()>cap||packets.len()>GALLERY_QUADS||
+            packets.iter().any(|q|q.flags!=0&&q.flags!=u32::from(TEX_SELECTOR)){return 0;}
+        let floats=unsafe{slice::from_raw_parts_mut(floats,cap*16)};
+        let flags=unsafe{slice::from_raw_parts_mut(flags,cap)};
+        for ((q,slots),flag) in packets.iter().zip(floats.chunks_exact_mut(16)).zip(flags) {
+            slots.copy_from_slice(&[q.x0,q.y0,q.x1,q.y1,q.u0,q.v0,q.u1,q.v1,q.tr,q.tg,q.tb,q.ta,q.br,q.bg,q.bb,q.ba]);
+            *flag=q.flags as i32;
+        }
+        packets.len()
     })
 }
 
@@ -427,6 +554,90 @@ pub unsafe extern "C" fn ab_android_action(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_inspector_reads_rosters_and_never_changes_canonical_state() {
+        use aetherbox::{bestiary::Kind, civilizations::Culture, exotics::Recipe};
+
+        let owner=ab_android_create(4507,0,false);
+        let colony=ab_android_create(4507,0,true);
+        assert!(!owner.is_null()&&!colony.is_null());
+        unsafe {
+            let mut output=[0; INSPECTION_CAPACITY];
+            assert_eq!(ab_android_inspector(owner,1,output.as_mut_ptr(),output.len()),0);
+            let host=own(owner).unwrap();
+            let barren=inspection(&host.world,0,0).unwrap();
+            assert!(barren.contains("Terrain"));
+            assert!(barren.contains("Snapshot tick 0") && barren.contains("Elevation:"));
+            let side=host.world.side();
+            let cells=|| (0..side).flat_map(move|y|(0..side).map(move|x|(x,y)));
+            let (town_x,town_y)=cells().find(|&(x,y)|host.world.found(Culture::Dawnfolk,x,y).is_some()).unwrap();
+            let town=inspection(&host.world,town_x,town_y).unwrap();
+            assert!(town.contains("Town Dawnfolk #1")&&town.contains("Residents: 3"));
+            assert!(town.contains("Reserves: food 18, wood 4, stone 4")&&town.contains("Workshop:"));
+            assert!(town.contains("Worker #")&&town.contains("Actual job:")&&town.contains("CORTEX proposed intent:"));
+
+            let (standard,x,y)=cells().find_map(|(x,y)|{
+                let cell=host.world.cell(x,y)?;
+                Kind::ALL.into_iter().find(|k|k.suitable(cell)).map(|k|(k,x,y))
+            }).unwrap();
+            let id=host.world.spawn(standard,x,y).unwrap();
+            set_inspection(host,x,y);
+            assert_eq!(host.selected_creature,Some(id));
+            let before=host.world.canonical_bytes().unwrap();
+            let token=ab_android_inspection(owner);
+            assert!(token>0);
+            let n=ab_android_inspector(owner,token,output.as_mut_ptr(),output.len());
+            let report=std::str::from_utf8(&output[..n]).unwrap();
+            assert!(report.contains(&format!("Bestiary · {} #{id}",standard.label())));
+            assert!(report.contains("Age:")&&report.contains("Health:")&&report.contains("Energy:"));
+            assert!(report.contains("Gait family:"));
+            assert_eq!(ab_android_inspector(owner,token+1,output.as_mut_ptr(),output.len()),0);
+            assert_eq!(ab_android_inspector(owner,token,output.as_mut_ptr(),4),0);
+            assert_eq!(before,own(owner).unwrap().world.canonical_bytes().unwrap());
+            let host=own(owner).unwrap();
+            let (recipe,ex,ey)=cells().filter(|p|*p!=(x,y)).find_map(|(x,y)|{
+                let cell=host.world.cell(x,y)?;
+                Recipe::ALL.into_iter().find(|r|r.admits(cell)).map(|r|(r,x,y))
+            }).unwrap();
+            let eid=host.world.spawn_exotic(recipe,ex,ey).unwrap();
+            let exotic=inspection(&host.world,ex,ey).unwrap();
+            assert!(exotic.contains(&format!("Exotic · {} #{eid}",recipe.label())));
+            assert!(exotic.contains("Gait family:"));
+
+            let mass=own(colony).unwrap();
+            let p=mass.world.population().unwrap();
+            let actor=(0..6u8).flat_map(|ry|(0..6u8).map(move|rx|(rx,ry)))
+                .find_map(|(rx,ry)|p.region_actors(rx,ry).and_then(|mut rows|rows.next())).unwrap();
+            let column=inspection(&mass.world,actor.x,actor.y).unwrap();
+            assert!(column.contains("Colony ·")&&column.contains("Health:")&&column.contains("Energy:"));
+            ab_android_destroy(owner);
+            ab_android_destroy(colony);
+        }
+    }
+
+    #[test]
+    fn worker_inspector_reports_real_cortex_intent_and_typed_hazard_memory() {
+        use aetherbox::civilizations::{Civilizations, Culture};
+        let mut world=World::new(4507,Preset::Continents,32).unwrap();
+        let (tx,ty)=(1..31u16).flat_map(|y|(1..31u16).map(move|x|(x,y)))
+            .find(|&(x,y)|world.found(Culture::Dawnfolk,x,y).is_some()).unwrap();
+        let meadow=world.cell(tx,ty).unwrap();
+        let mut civ=Civilizations::new(241,32);
+        civ.found(Culture::Dawnfolk,20,20,|_,_|Some(meadow)).unwrap();
+        civ.step(1,|x,y| {
+            let mut cell=meadow;
+            if (x,y)==(21,20){cell.water_mu=600;}
+            Some(cell)
+        });
+        let worker=civ.workers().first().unwrap();
+        let brain=civ.neural_snapshot(worker.id).unwrap();
+        let intent=brain.proposed_action.and_then(proposed_job).unwrap();
+        let mut report=String::new();
+        append_worker(&mut report,&civ,worker);
+        assert!(report.contains(&format!("CORTEX proposed intent: {intent:?}")));
+        assert!(report.contains("Latest remembered incident: flood at 21, 20 (tick 1)"));
+    }
 
     #[test]
     fn exports_and_imports_are_bounded_typed_and_replayable() {

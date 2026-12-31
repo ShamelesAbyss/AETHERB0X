@@ -356,12 +356,30 @@ fn sea_route(
     None
 }
 
+const MAX_LEADERSHIP_EVENTS: usize = 64;
+const AID_TENURE_TICKS: u64 = 32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CivicLeader {
+    pub worker_id: u32,
+    pub since_tick: u64,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LeadershipEvent {
+    pub tick: u64,
+    pub town: u32,
+    pub previous: Option<u32>,
+    pub next: Option<u32>,
+}
+
 pub struct Civilizations {
     seed: u64,
     side: u16,
     tick: u64,
     next_id: u32,
     towns: Vec<Town>,
+    leaders: [Option<CivicLeader>; MAX_TOWNS],
+    leadership_events: VecDeque<LeadershipEvent>,
     workers: Vec<Worker>,
     events: VecDeque<Event>,
     relations: [[Relation; MAX_TOWNS]; MAX_TOWNS],
@@ -531,6 +549,8 @@ impl Civilizations {
             tick: 0,
             next_id: 1,
             towns: Vec::new(),
+            leaders: [None; MAX_TOWNS],
+            leadership_events: VecDeque::new(),
             workers: Vec::new(),
             events: VecDeque::new(),
             relations: [[Relation::Neutral; MAX_TOWNS]; MAX_TOWNS],
@@ -646,7 +666,65 @@ impl Civilizations {
             hungry_ticks: 0,
         });
         self.remember(id, 0, EventKind::Founded, 3);
+        self.update_leader(self.towns.len() - 1);
         Some(id)
+    }
+
+    pub fn leader(&self, town: u32) -> Option<CivicLeader> {
+        self.leaders[self.index(town)?]
+    }
+
+    pub fn leadership_events(&self) -> impl DoubleEndedIterator<Item = &LeadershipEvent> {
+        self.leadership_events.iter()
+    }
+
+    fn update_leader(&mut self, index: usize) {
+        let town = self.towns[index].id;
+        let previous = self.leaders[index].map(|l| l.worker_id);
+        if previous.is_some_and(|id| {
+            self.workers
+                .iter()
+                .any(|w| w.id == id && w.town == town && w.hp > 0)
+        }) {
+            return;
+        }
+        let candidate = self
+            .workers
+            .iter()
+            .filter(|w| {
+                w.town == town && w.hp > 0 && !self.voyages.iter().any(|v| v.passenger == w.id)
+            })
+            .min_by_key(|w| (std::cmp::Reverse(w.hp), w.id))
+            .map(|w| w.id);
+        if candidate == previous {
+            return;
+        }
+        self.leaders[index] = candidate.map(|worker_id| CivicLeader {
+            worker_id,
+            since_tick: self.tick,
+        });
+        if self.leadership_events.len() == MAX_LEADERSHIP_EVENTS {
+            self.leadership_events.pop_front();
+        }
+        self.leadership_events.push_back(LeadershipEvent {
+            tick: self.tick,
+            town,
+            previous,
+            next: candidate,
+        });
+    }
+
+    fn established_leader_at_home(&self, town: Town) -> bool {
+        self.leader(town.id).is_some_and(|l| {
+            self.tick.saturating_sub(l.since_tick) >= AID_TENURE_TICKS
+                && self.workers.iter().any(|w| {
+                    w.id == l.worker_id
+                        && w.town == town.id
+                        && w.hp >= 70
+                        && (w.x, w.y) == (town.x, town.y)
+                })
+                && !self.voyages.iter().any(|v| v.passenger == l.worker_id)
+        })
     }
 
     pub fn owner_at(&self, x: u16, y: u16) -> Option<u32> {
@@ -838,13 +916,22 @@ impl Civilizations {
         };
         if let Some((source, target)) = donor {
             if surveyed_route(l, r, terrain) {
-                self.towns[source].food -= 2;
-                self.towns[target].food += 2;
+                let donor = self.towns[source];
+                let receiver = self.towns[target];
+                // An established local leader can authorize one additional
+                // real ration for an ally in an ongoing famine. The reserve
+                // check and the existing legal route still govern delivery.
+                let extra = receiver.hungry_ticks >= 16
+                    && donor.food >= u16::from(donor.residents) * 4 + 3
+                    && self.established_leader_at_home(donor);
+                let aid = 2 + u16::from(extra);
+                self.towns[source].food -= aid;
+                self.towns[target].food += aid;
                 self.accord_receipt(
-                    self.towns[source].id,
-                    self.towns[target].id,
+                    donor.id,
+                    receiver.id,
                     AccordEventKind::AlliedAid,
-                    2,
+                    u64::from(aid),
                 );
             }
         }
@@ -1336,6 +1423,9 @@ impl Civilizations {
             self.fight(&terrain);
         }
         self.remove_lost();
+        for index in 0..self.towns.len() {
+            self.update_leader(index);
+        }
         self.flight.record(FlightRecord {
             tick,
             state_hash: self.state_hash(),
@@ -1573,6 +1663,20 @@ impl Civilizations {
                 mix(value.into());
             }
         }
+        for (i, leader) in self.leaders.iter().enumerate() {
+            if let Some(leader) = leader {
+                mix(0x4c454144);
+                mix(i as u64);
+                mix(leader.worker_id.into());
+                mix(leader.since_tick);
+            }
+        }
+        for e in &self.leadership_events {
+            mix(e.tick);
+            mix(e.town.into());
+            mix(e.previous.unwrap_or(0).into());
+            mix(e.next.unwrap_or(0).into());
+        }
         for w in &self.workers {
             for value in [
                 w.id,
@@ -1667,6 +1771,183 @@ impl Civilizations {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn real_worker_loss_appoints_a_stable_successor_and_then_records_vacancy_once() {
+        let run = || {
+            let mut c = Civilizations::new(96, 64);
+            let town = c.found(Culture::Dawnfolk, 20, 20, meadow).unwrap();
+            assert_eq!(
+                c.leader(town),
+                Some(CivicLeader {
+                    worker_id: 1,
+                    since_tick: 0
+                })
+            );
+            assert_eq!(c.leader(99), None);
+            c.workers[0].hp = 8;
+            c.workers[1].hp = 71;
+            c.workers[1].x = 21;
+            c.workers[2].x = 22;
+            assert_eq!(
+                c.leader(town).unwrap().worker_id,
+                1,
+                "low health alone doesn't displace incumbent"
+            );
+            c.step(1, |x, y| {
+                meadow(x, y).map(|mut tile| {
+                    if (x, y) == (20, 20) {
+                        tile.burning = true;
+                    }
+                    tile
+                })
+            });
+            assert!(c
+                .events()
+                .any(|e| e.kind == EventKind::Lost && e.value == 1));
+            assert_eq!(
+                c.leader(town),
+                Some(CivicLeader {
+                    worker_id: 3,
+                    since_tick: 1
+                })
+            );
+            assert_eq!(
+                c.leadership_events().next_back().copied(),
+                Some(LeadershipEvent {
+                    tick: 1,
+                    town,
+                    previous: Some(1),
+                    next: Some(3),
+                })
+            );
+            for w in &mut c.workers {
+                w.hp = 8;
+            }
+            let fire = |x, y| {
+                meadow(x, y).map(|mut t| {
+                    t.burning = true;
+                    t
+                })
+            };
+            c.step(2, fire);
+            assert_eq!(c.towns()[0].residents, 0);
+            assert_eq!(c.leader(town), None);
+            assert_eq!(
+                c.leadership_events().next_back().copied(),
+                Some(LeadershipEvent {
+                    tick: 2,
+                    town,
+                    previous: Some(3),
+                    next: None,
+                })
+            );
+            c.step(3, fire);
+            assert_eq!(c.leadership_events().count(), 3);
+            c.state_hash()
+        };
+        assert_eq!(run(), run());
+    }
+
+    #[test]
+    fn public_journal_replays_founder_appointment_and_real_lava_vacancy() {
+        use crate::{
+            journal::{Command, Journal, Receipt},
+            Preset, Tool, World,
+        };
+        let mut w = World::new(3, Preset::BoxWorld, 32).unwrap();
+        let mut j = Journal::new(3, Preset::BoxWorld, 32).unwrap();
+        assert_eq!(
+            j.commit(
+                &mut w,
+                Command::Found {
+                    x: 10,
+                    y: 16,
+                    culture: Culture::Dawnfolk
+                }
+            )
+            .unwrap(),
+            Receipt::Found(1)
+        );
+        let starter = j.encode();
+        let (_, before) = Journal::reopen(&starter).unwrap();
+        assert_eq!(
+            w.canonical_bytes().unwrap(),
+            before.canonical_bytes().unwrap()
+        );
+        assert_eq!(before.civilizations().leader(1).unwrap().worker_id, 1);
+        for y in 13..=19 {
+            for x in 7..=13 {
+                j.commit(
+                    &mut w,
+                    Command::Terrain {
+                        x,
+                        y,
+                        tool: Tool::Lava,
+                    },
+                )
+                .unwrap();
+            }
+        }
+        for _ in 0..20 {
+            j.advance(&mut w).unwrap();
+        }
+        let c = w.civilizations();
+        assert_eq!(c.towns()[0].residents, 0);
+        assert_eq!(c.leader(1), None);
+        assert_eq!(c.leadership_events().count(), 2);
+        assert!(c
+            .leadership_events()
+            .next_back()
+            .is_some_and(|e| e.previous == Some(1) && e.next.is_none()));
+        let final_bytes = j.encode();
+        let (cold_j, cold) = Journal::reopen(&final_bytes).unwrap();
+        assert_eq!(cold_j.encode(), final_bytes);
+        assert_eq!(
+            w.canonical_bytes().unwrap(),
+            cold.canonical_bytes().unwrap()
+        );
+        assert_eq!(
+            c.leadership_events().copied().collect::<Vec<_>>(),
+            cold.civilizations()
+                .leadership_events()
+                .copied()
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn established_dry_dockside_leader_authorizes_only_paid_famine_aid() {
+        let mut c = Civilizations::new(97, 64);
+        c.found(Culture::Stonekin, 20, 20, meadow).unwrap();
+        c.found(Culture::Verdant, 26, 20, meadow).unwrap();
+        c.decree(1, 2, Decree::Alliance).unwrap();
+        c.towns[0].food = 40;
+        c.towns[1].food = 0;
+        c.towns[1].hungry_ticks = 16;
+        c.tick = AID_TENURE_TICKS - 1;
+        c.diplomacy(&meadow);
+        assert_eq!((c.towns[0].food, c.towns[1].food), (38, 2));
+        c.tick += 1;
+        c.workers[0].x = 21;
+        c.diplomacy(&meadow);
+        assert_eq!((c.towns[0].food, c.towns[1].food), (36, 4));
+        c.towns[1].food = 0;
+        c.workers[0].x = 20;
+        c.diplomacy(&|x, y| {
+            meadow(x, y).map(|mut t| {
+                if x == 23 {
+                    t.water_mu = 400;
+                }
+                t
+            })
+        });
+        assert_eq!((c.towns[0].food, c.towns[1].food), (36, 0));
+        c.diplomacy(&meadow);
+        assert_eq!((c.towns[0].food, c.towns[1].food), (33, 3));
+        let event = c.accord_events().next_back().unwrap();
+        assert_eq!((event.kind, event.value), (AccordEventKind::AlliedAid, 3));
+    }
+
     #[test]
     fn native_caution_remembers_actual_flood_and_retires_to_safe_work_path() {
         let trial = |wet: bool| {

@@ -554,6 +554,16 @@ fn command(
             )
             .into_bytes());
         }
+        ["MIRE", x, y] => {
+            let receipt = journal.commit(
+                state,
+                Command::Aethermire {
+                    x: x.parse()?,
+                    y: y.parse()?,
+                },
+            )?;
+            return Ok(format!("OK {receipt:?}\n").into_bytes());
+        }
         [kind @ ("SHEPHERD" | "CHANCE"), x, y] => {
             let x = x.parse()?;
             let y = y.parse()?;
@@ -838,6 +848,27 @@ fn command(
             head.extend_from_slice(&bytes);
             return Ok(head);
         }
+        ["SPECIES_PAGE"] => {
+            let image = &aetherbox::specimen_gallery::page()?.image;
+            let mut packet = b"ABA1".to_vec();
+            for value in [image.width, image.height, image.data.len()] {
+                packet.extend_from_slice(&(value as u32).to_le_bytes());
+            }
+            packet.extend_from_slice(&image.data);
+            return Ok(packet);
+        }
+        ["SPECIES_PROOF", w, h, phase] => {
+            let pane = pane(w, h)?;
+            let pose = *aetherbox::studio_species_page::SpeciesPose::ALL
+                .get(phase.parse::<usize>()?)
+                .ok_or("invalid species pose")?;
+            let frame = aetherbox::specimen_gallery::frame(
+                aetherbox::specimen_gallery::page()?,
+                pane,
+                pose,
+            );
+            return Ok(packet_for(frame, pane));
+        }
         ["BESTIARY_CATALOG"] => {
             use std::fmt::Write;
             let mut index = String::from("kingdom_id,plan_id,kingdom,plan,status\n");
@@ -900,6 +931,12 @@ fn command(
         ["PORTRAIT_PNG", id, size] => {
             let image = aetherbox::snapshots::creature_png(state, id.parse()?, size.parse()?)?;
             return Ok(file_packet(b"ABPN", &image));
+        }
+        ["HISTORY_CSV"] => {
+            return Ok(file_packet(
+                b"ABCV",
+                aetherbox::observatory::chronicle_csv(state, 262_144)?.as_bytes(),
+            ))
         }
         ["ORACLE_CSV"] => return Ok(file_packet(b"ABCV", watch.csv(262_144)?.as_bytes())),
         ["ORACLE"] => return Ok(format!("OK {}\n", watch.json(state, 262_144)?).into_bytes()),
@@ -973,7 +1010,7 @@ fn inspect_tile(state: &World, x: u16, y: u16) -> Result<Vec<u8>, Box<dyn Error>
     let civ = state.civilizations();
     if let Some(town) = civ.towns().iter().find(|t| t.x == x && t.y == y) {
         return Ok(format!(
-            "OK {:?} #{} residents={} houses={} food={} wood={} stone={} scarcity={} workshop={}\n",
+            "OK {:?} #{} residents={} houses={} food={} wood={} stone={} scarcity={} workshop={} leader={}\n",
             town.culture,
             town.id,
             town.residents,
@@ -983,6 +1020,7 @@ fn inspect_tile(state: &World, x: u16, y: u16) -> Result<Vec<u8>, Box<dyn Error>
             town.stone,
             town.hungry_ticks,
             state.industry().tier(town.id).title(town.culture),
+            civ.leader(town.id).map_or_else(|| "none".to_owned(), |leader| format!("#{} since {}",leader.worker_id,leader.since_tick)),
         )
         .into_bytes());
     }
@@ -1011,9 +1049,14 @@ fn inspect_tile(state: &World, x: u16, y: u16) -> Result<Vec<u8>, Box<dyn Error>
         )
         .into_bytes());
     }
+    let mire = state
+        .mire()
+        .cells()
+        .find(|(tile, _)| *tile == (x, y))
+        .map_or(0, |(_, charge)| charge);
     Ok(format!(
-        "OK ({x},{y}) {:?} elev={} water={} lava={} ice={} temp={} veg={}\n",
-        c.material, c.elevation_cm, c.water_mu, c.lava_mu, c.ice_mu, c.temp_d10, c.vegetation_mu
+        "OK ({x},{y}) {:?} elev={} water={} lava={} ice={} temp={} veg={} durability={} mire={mire}\n",
+        c.material, c.elevation_cm, c.water_mu, c.lava_mu, c.ice_mu, c.temp_d10, c.vegetation_mu, c.durability
     )
     .into_bytes())
 }

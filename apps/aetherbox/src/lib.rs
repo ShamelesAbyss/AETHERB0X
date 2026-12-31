@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod aethermire;
 pub mod bestiary;
 pub mod biome_brush;
 pub mod biome_creep;
@@ -21,8 +22,10 @@ pub mod runic_patterns;
 pub mod shorecraft;
 pub mod snapshots;
 pub mod soundscape;
+pub mod specimen_gallery;
 pub mod specimen_studio;
 pub mod studio;
+pub mod studio_species_page;
 pub mod studio_view;
 pub mod terrain;
 pub mod trait_book;
@@ -66,6 +69,7 @@ pub enum WorldError {
     AuthorityMismatch,
     GaleRejected(gales::GaleError),
     BiomeRejected(biome_brush::BiomeReject),
+    MireRejected(aethermire::MireError),
     Atlas(AtlasError),
     Entropy(EntropyError),
     Chronos(ChronosError),
@@ -130,6 +134,13 @@ pub struct Input {
     pub tool: Tool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AgeChange {
+    pub tick: u64,
+    pub previous: powers::Age,
+    pub next: powers::Age,
+}
+
 pub struct World {
     seed: u64,
     preset: Preset,
@@ -142,6 +153,7 @@ pub struct World {
     governor: AegisGovernor,
     bestiary: bestiary::Bestiary,
     age: powers::PowerState,
+    age_changes: VecDeque<AgeChange>,
     sounds: VecDeque<soundscape::SoundEvent>,
     next_sound_id: u64,
     civilizations: civilizations::Civilizations,
@@ -158,6 +170,7 @@ pub struct World {
     geology: std::cell::OnceCell<Option<worldforge_bridge::WorldforgeBridge>>,
     exotics: Option<exotics::ExtraFauna>,
     runes: runic_patterns::RunicPatterns,
+    mire: aethermire::Aethermire,
     fx: world_fx::WorldFx,
     fx_serial: u64,
 }
@@ -215,6 +228,7 @@ impl World {
             governor,
             bestiary: bestiary::Bestiary::new(seed, side),
             age: powers::PowerState::default(),
+            age_changes: VecDeque::with_capacity(32),
             sounds: VecDeque::new(),
             next_sound_id: 1,
             civilizations: civilizations::Civilizations::new(seed, side),
@@ -231,6 +245,7 @@ impl World {
             geology: std::cell::OnceCell::new(),
             exotics: None,
             runes: runic_patterns::RunicPatterns::default(),
+            mire: aethermire::Aethermire::new(side).map_err(WorldError::MireRejected)?,
             fx: world_fx::WorldFx::default(),
             fx_serial: 1,
         })
@@ -279,8 +294,36 @@ impl World {
     pub fn set_age(&mut self, tick: u64, age: powers::Age) -> Result<bool, WorldError> {
         let mut changed = self.age;
         let applied = changed.set_age(self, tick, age)?;
+        if applied {
+            if self.age_changes.len() == 32 {
+                self.age_changes.pop_front();
+            }
+            self.age_changes.push_back(AgeChange {
+                tick,
+                previous: self.age.age(),
+                next: age,
+            });
+        }
         self.age = changed;
         Ok(applied)
+    }
+
+    pub fn mire(&self) -> &aethermire::Aethermire {
+        &self.mire
+    }
+
+    pub fn cast_mire(&mut self, x: u16, y: u16) -> Result<u16, WorldError> {
+        let cell = self.cell(x, y).ok_or(WorldError::OutOfBounds)?;
+        let amount = self
+            .mire
+            .deposit(x, y, 72, cell)
+            .map_err(WorldError::MireRejected)?;
+        self.record_fx([x, y], world_fx::FxKind::Rune, amount, None);
+        Ok(amount)
+    }
+
+    pub fn age_changes(&self) -> impl DoubleEndedIterator<Item = &AgeChange> {
+        self.age_changes.iter()
     }
 
     pub fn bestiary(&self) -> &bestiary::Bestiary {
@@ -873,6 +916,15 @@ impl World {
         self.runes
             .tick(&mut self.surface, true)
             .map_err(WorldError::RuneRejected)?;
+        let next_tick = self.tick().checked_add(1).ok_or(WorldError::InvalidTick)?;
+        let plan = self
+            .mire
+            .plan_step(next_tick, |x, y| self.cell(x, y))
+            .map_err(WorldError::MireRejected)?;
+        for ((x, y), cell) in plan.edits {
+            self.surface.set_cell(i32::from(x), i32::from(y), cell)?;
+        }
+        self.mire = plan.next;
         self.surface.step_tick(None)?;
         self.clock.step_tick(None)?;
         let tick = self.tick();
@@ -1047,6 +1099,20 @@ impl World {
             out.extend_from_slice(&x.to_le_bytes());
             out.extend_from_slice(&y.to_le_bytes());
             out.extend_from_slice(&material.to_le_bytes());
+        }
+        if !self.age_changes.is_empty() {
+            out.extend_from_slice(b"AGES");
+            out.push(self.age_changes.len() as u8);
+            for event in &self.age_changes {
+                out.extend_from_slice(&event.tick.to_le_bytes());
+                out.push(event.previous as u8);
+                out.push(event.next as u8);
+            }
+        }
+        if self.mire.cells().next().is_some() {
+            let bytes = self.mire.encode();
+            out.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
+            out.extend_from_slice(&bytes);
         }
         Ok(out)
     }
