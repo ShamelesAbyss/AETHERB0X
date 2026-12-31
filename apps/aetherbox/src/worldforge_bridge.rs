@@ -24,6 +24,12 @@ const MAX_VIEW_SIDE: u16 = 32;
 const RECIPE: u64 = 1;
 pub const OUTSIDE: u8 = 255;
 
+// Exact-256 is a qualified native geometry, not permission to construct a
+// larger public world. Survey cost still depends only on the bounded window.
+fn supports_survey_side(side: u16) -> bool {
+    (16..=128).contains(&side) || side == 256
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DepositLead {
     pub id: u64,
@@ -111,7 +117,7 @@ impl WorldforgeBridge {
     /// Coarse report lookup only. The caller still reads authoritative
     /// ENTROPY cells for actual world terrain, resources, or eligibility.
     pub fn sample(&self, side: u16, x: u16, y: u16) -> Option<GeologySample> {
-        if !(16..=128).contains(&side) || x >= side || y >= side {
+        if !supports_survey_side(side) || x >= side || y >= side {
             return None;
         }
         let (x, y, n) = (usize::from(x), usize::from(y), usize::from(side));
@@ -161,7 +167,7 @@ impl SurveyViewport {
     /// an unchanged valid view. Out-of-world samples inside a valid view
     /// are marked OUTSIDE, not mistaken for Air.
     pub fn update(&mut self, bridge: &WorldforgeBridge, side: u16, [x, y]: [i32; 2]) -> bool {
-        if !(16..=128).contains(&side)
+        if !supports_survey_side(side)
             || x < -(MAX_VIEW_SIDE as i32)
             || y < -(MAX_VIEW_SIDE as i32)
             || x >= i32::from(side)
@@ -250,5 +256,42 @@ mod tests {
         }
         assert!(v.update(&b, 64, [-1, 3]));
         assert_eq!(v.cells()[0], OUTSIDE);
+    }
+    #[test]
+    fn exact_256_far_edge_uses_real_core_and_only_refreshes_exposed_strip() {
+        let survey = WorldforgeBridge::build(17).unwrap();
+        let expected = survey.sample(256, 255, 255).unwrap();
+        assert_eq!(Some(expected), survey.sample(128, 127, 127));
+        assert_eq!(expected, survey.cores[CORES - 1]);
+        assert!(survey.sample(256, 256, 255).is_none());
+        assert!(survey.sample(256, 255, 256).is_none());
+        for invalid in [129, 255, 257] {
+            assert!(survey.sample(invalid, 1, 1).is_none());
+        }
+
+        let mut v = SurveyViewport::new(4, 3).unwrap();
+        assert!(v.update(&survey, 128, [126, 126]));
+        let old = v.cells().to_vec();
+        assert_eq!(old[5], expected.strata[1] as u8);
+        assert_eq!(old[6], OUTSIDE);
+        assert!(v.update(&survey, 256, [253, 254]));
+        assert_eq!(v.stats().full_rebuilds, 2);
+        assert_eq!(v.cells()[6], expected.strata[1] as u8); // (255, 255)
+        assert_eq!(v.cells()[7], OUTSIDE); // next tile east, not wrapped
+        assert_eq!(v.cells()[10], OUTSIDE); // next tile south, not wrapped
+        let count = v.stats().cells_regenerated;
+        assert!(v.update(&survey, 256, [254, 254]));
+        assert_eq!(v.stats().strip_updates, 1);
+        assert_eq!(v.stats().cells_regenerated, count + 3);
+        assert_eq!(v.cells()[5], expected.strata[1] as u8);
+        assert_eq!(v.cells()[6], OUTSIDE);
+        let stable = v.cells().to_vec();
+        assert!(!v.update(&survey, 256, [256, 254]));
+        assert!(!v.update(&survey, 255, [1, 1]));
+        assert_eq!(v.cells(), stable);
+
+        assert!(v.update(&survey, 128, [126, 126]));
+        assert_eq!(v.stats().full_rebuilds, 3);
+        assert_eq!(v.cells(), old);
     }
 }
