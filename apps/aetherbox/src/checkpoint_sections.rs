@@ -92,7 +92,7 @@ impl SectionTag {
             Self::AtlasOverrides => (28, 28 + 6 * tiles),
             Self::Bestiary => (24, 25_592),
             Self::Population => {
-                let regions = usize::from(binding.side).div_ceil(16).pow(2).max(64);
+                let regions = ((usize::from(binding.side) + 15) / 16).pow(2).max(64);
                 (29, 26 + 3 * regions + 13 * 12_000)
             }
             Self::Exotics => (28, 28 + 242 * 24),
