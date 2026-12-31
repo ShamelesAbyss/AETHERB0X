@@ -171,6 +171,11 @@ impl Civilizations {
     /// CIV1 preserves the dense encoding. CIV2 adds bounded Cortex slot history
     /// for a frozen profile. Neither version is an ABJ world save.
     pub fn encode_civic_checkpoint(&self) -> Result<Vec<u8>> {
+        // CIV1/CIV2 predate native land caravans. Never reopen an away
+        // worker as idle or discard a paid journey's ledger.
+        if self.has_caravan_history() {
+            return Err(UnsupportedHistory);
+        }
         let dense = self.checkpoint_dense();
         if !self.slot_history.consistent || self.next_id.saturating_sub(1) > MAX_RESTORE_WORK {
             return Err(UnsupportedHistory);

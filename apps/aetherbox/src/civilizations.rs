@@ -451,6 +451,7 @@ pub struct Civilizations {
     flight: FlightRecorder,
     flight_history: civic_history_checkpoint::FlightHistory,
     voyages: Vec<Voyage>,
+    land_caravans: LandCaravans,
     maritime_events: VecDeque<MaritimeEvent>,
 }
 
@@ -628,6 +629,7 @@ impl Civilizations {
             flight: FlightRecorder::new(128),
             flight_history: civic_history_checkpoint::FlightHistory::default(),
             voyages: Vec::new(),
+            land_caravans: LandCaravans::default(),
             maritime_events: VecDeque::new(),
         }
     }
@@ -765,10 +767,7 @@ impl Civilizations {
             worker.town == town
                 && worker.hp > 0
                 && distance((worker.x, worker.y), (site.x, site.y)) <= FORT_REACH
-                && !self
-                    .voyages
-                    .iter()
-                    .any(|voyage| voyage.passenger == worker.id)
+                && !self.worker_away(worker.id)
                 && terrain(worker.x, worker.y).is_some_and(|cell| safe(&cell, traits))
         }) {
             return Err(FortError::EmptyTown);
@@ -819,9 +818,7 @@ impl Civilizations {
         let candidate = self
             .workers
             .iter()
-            .filter(|w| {
-                w.town == town && w.hp > 0 && !self.voyages.iter().any(|v| v.passenger == w.id)
-            })
+            .filter(|w| w.town == town && w.hp > 0 && !self.worker_away(w.id))
             .min_by_key(|w| (std::cmp::Reverse(w.hp), w.id))
             .map(|w| w.id);
         if candidate == previous {
@@ -851,7 +848,7 @@ impl Civilizations {
                         && w.hp >= 70
                         && (w.x, w.y) == (town.x, town.y)
                 })
-                && !self.voyages.iter().any(|v| v.passenger == l.worker_id)
+                && !self.worker_away(l.worker_id)
         })
     }
 
@@ -1137,7 +1134,8 @@ impl Civilizations {
         } else {
             0
         };
-        if self.voyages.len() >= MAX_VOYAGES
+        if self.land_caravans.ports_busy(origin_town, destination_town)
+            || self.voyages.len() >= MAX_VOYAGES
             || self.voyages.iter().any(|v| {
                 [v.origin, v.destination].contains(&origin_town)
                     || [v.origin, v.destination].contains(&destination_town)
@@ -1201,6 +1199,39 @@ impl Civilizations {
 
     pub fn voyages(&self) -> &[Voyage] {
         &self.voyages
+    }
+
+    fn worker_away(&self, id: u32) -> bool {
+        self.voyages.iter().any(|v| v.passenger == id) || self.land_caravans.crew_is_away(id)
+    }
+
+    pub fn launch_caravan(
+        &mut self,
+        origin: u32,
+        destination: u32,
+        terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
+    ) -> Result<u32, CaravanError> {
+        let mut caravans = std::mem::take(&mut self.land_caravans);
+        let outcome = caravans.launch(self, origin, destination, terrain);
+        self.land_caravans = caravans;
+        outcome
+    }
+
+    pub fn cancel_caravan(&mut self, id: u32) -> bool {
+        let mut caravans = std::mem::take(&mut self.land_caravans);
+        let outcome = caravans.cancel(self, id);
+        self.land_caravans = caravans;
+        outcome
+    }
+
+    pub fn caravans(&self) -> &[Caravan] {
+        self.land_caravans.active()
+    }
+    pub fn caravan_events(&self) -> impl DoubleEndedIterator<Item = &CaravanEvent> {
+        self.land_caravans.events()
+    }
+    pub fn has_caravan_history(&self) -> bool {
+        self.land_caravans.has_history()
     }
 
     pub fn maritime_events(&self) -> impl DoubleEndedIterator<Item = &MaritimeEvent> {
@@ -1424,7 +1455,7 @@ impl Civilizations {
         self.expire_accords();
         for i in 0..self.workers.len() {
             let worker = self.workers[i];
-            if worker.hp == 0 || self.voyages.iter().any(|v| v.passenger == worker.id) {
+            if worker.hp == 0 || self.worker_away(worker.id) {
                 continue;
             }
             let t = self.towns[worker.town as usize - 1];
@@ -1606,6 +1637,11 @@ impl Civilizations {
             self.diplomacy(&terrain);
             self.feed_and_expand(&terrain);
         }
+        if self.land_caravans.has_history() {
+            let mut caravans = std::mem::take(&mut self.land_caravans);
+            caravans.step(self, &terrain);
+            self.land_caravans = caravans;
+        }
         if tick % 3 == 0 {
             self.fight(&terrain);
         }
@@ -1671,6 +1707,9 @@ impl Civilizations {
                     self.grievances[a][b] = self.grievances[a][b].saturating_sub(1);
                     self.grievances[b][a] = self.grievances[b][a].saturating_sub(1);
                 }
+                if self.land_caravans.pair_active(l.id, r.id) {
+                    continue;
+                }
                 if accord == Accord::Alliance {
                     self.allied_aid(a, b, terrain);
                 }
@@ -1710,7 +1749,8 @@ impl Civilizations {
                 .voyages
                 .iter()
                 .find(|v| v.origin == t.id)
-                .map(|v| v.passenger);
+                .map(|v| v.passenger)
+                .or_else(|| self.land_caravans.away_from(t.id));
             let population = u16::from(t.residents);
             let mouths = population - u16::from(away.is_some());
             if t.food < mouths {
@@ -1754,13 +1794,13 @@ impl Civilizations {
     fn fight(&mut self, terrain: &impl Fn(u16, u16) -> Option<EntropyCell>) {
         for i in 0..self.workers.len() {
             let a = self.workers[i];
-            if a.hp == 0 || a.job != Job::Patrol {
+            if a.hp == 0 || a.job != Job::Patrol || self.worker_away(a.id) {
                 continue;
             }
             let l = self.towns[a.town as usize - 1];
             let victim = self.workers.iter().position(|b| {
                 b.hp != 0
-                    && !self.voyages.iter().any(|v| v.passenger == b.id)
+                    && !self.worker_away(b.id)
                     && self.relation(a.town, b.town) == Some(Relation::War)
                     && distance((a.x, a.y), (b.x, b.y)) <= 1
                     && terrain(b.x, b.y).is_some_and(|cell| safe(&cell, l.culture.traits()))
@@ -1976,6 +2016,7 @@ impl Civilizations {
                 mix(n);
             }
         }
+        self.land_caravans.hash_into(mix);
         h
     }
 }
@@ -2973,3 +3014,8 @@ pub use checkpoint::CivicCheckpointError;
 #[path = "civic_history_checkpoint.rs"]
 mod civic_history_checkpoint;
 pub use civic_history_checkpoint::{CivicHistoryError, MAX_CIVIC_HISTORY_BYTES};
+
+#[path = "land_caravans.rs"]
+mod land_caravans;
+use land_caravans::LandCaravans;
+pub use land_caravans::{Caravan, CaravanError, CaravanEvent, CaravanEventKind, Cargo};
