@@ -286,3 +286,13 @@ Public World creation, Android size selection and portable ABJ continue to
 reject 256: the large profile has no qualified public journal or mobile
 performance claim and is not shipped. The exact-256 path uses the existing
 stock ENTROPY upper bound without changing any stock source.
+
+Following the exact-256 cold proof, a test-only in-memory segment uses a
+verified authoritative snapshot and a bounded suffix of real commands.
+Two sequential rollovers preserve ordered same-tick edits at (255,255) and
+match the live World under cold reopening. Invalid commands, capacity
+limits and forged receipts cannot replace or advance that timeline.
+There is no serializer, Android integration, arbitrary anchor import or
+unlimited-history claim for this segment. A separate edge tide test moves
+only existing water, without wrapping or creation; close shore shading
+uses the original maximum lookup footprint on a large map.

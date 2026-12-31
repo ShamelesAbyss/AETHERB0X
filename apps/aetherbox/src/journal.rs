@@ -2030,3 +2030,8 @@ mod tests {
         ));
     }
 }
+
+// Internal large-realm checkpoint and suffix qualification only.
+#[cfg(test)]
+#[path = "local_segment.rs"]
+mod local_segment;
