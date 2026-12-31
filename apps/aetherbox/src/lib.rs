@@ -34,6 +34,8 @@ pub mod powers;
 pub mod presentation;
 pub mod realm_capsule;
 pub mod relief_shading;
+pub mod road_art;
+pub mod road_traffic;
 pub mod runic_patterns;
 pub mod settlement_architecture;
 pub mod settlers;
@@ -106,6 +108,7 @@ pub enum WorldError {
     TideRejected(tide_call::TideError),
     SkyfrontRejected(skyfronts::FrontError),
     TornadoRejected(tornadoes::StormError),
+    RoadTrafficRejected(road_traffic::RoadError),
     FieldRejected(field_specimens::FieldError),
     SettlerRejected(settlers::SettlerError),
     CropRejected(crop_plots::CropError),
@@ -215,6 +218,7 @@ pub struct World {
     exotics: Option<exotics::ExtraFauna>,
     runes: runic_patterns::RunicPatterns,
     mire: aethermire::Aethermire,
+    trails: Option<road_traffic::RoadTraffic>,
     tornadoes: Option<tornadoes::Tornadoes>,
     tornado_receipts: VecDeque<tornadoes::StormReceipt>,
     skyfronts: Option<skyfronts::Skyfronts>,
@@ -308,6 +312,7 @@ impl World {
             exotics: None,
             runes: runic_patterns::RunicPatterns::default(),
             mire: aethermire::Aethermire::new(side).map_err(WorldError::MireRejected)?,
+            trails: None,
             tornadoes: None,
             tornado_receipts: VecDeque::new(),
             skyfronts: None,
@@ -1248,6 +1253,10 @@ impl World {
         &self.craft_receipts
     }
 
+    pub fn road_trails(&self) -> Option<&road_traffic::RoadTraffic> {
+        self.trails.as_ref()
+    }
+
     pub fn launch_caravan(&mut self, origin: u32, destination: u32) -> Result<u32, WorldError> {
         let surface = &self.surface;
         self.civilizations
@@ -1593,12 +1602,31 @@ impl World {
                 .collect();
             let terrain = std::cell::RefCell::new(&mut self.surface);
             let industry = &self.industry;
-            self.civilizations.step_measured(
+            let trails = &mut self.trails;
+            let side = self.side;
+            let mut road_error = None;
+            self.civilizations.step_measured_paths(
                 tick,
                 |x, y| terrain.borrow().get_cell(i32::from(x), i32::from(y)),
                 |id| industry.equipment(id),
                 |x, y, job, units| harvest_real(&mut terrain.borrow_mut(), x, y, job, units),
+                |from, to| {
+                    if trails.is_none() {
+                        match road_traffic::RoadTraffic::new(side) {
+                            Ok(value) => *trails = Some(value),
+                            Err(error) => road_error = Some(error),
+                        }
+                    }
+                    if let Some(trails) = trails {
+                        if let Err(error) = trails.observe(from, to, tick) {
+                            road_error = Some(error);
+                        }
+                    }
+                },
             );
+            if let Some(error) = road_error {
+                return Err(WorldError::RoadTrafficRejected(error));
+            }
         }
         self.step_settlers(tick)?;
         self.step_crops(tick)?;
@@ -1820,6 +1848,12 @@ impl World {
                 out.extend_from_slice(&r.impact.vegetation_lost.to_le_bytes());
                 out.extend_from_slice(&r.impact.fuel_lost.to_le_bytes());
             }
+        }
+        if let Some(trails) = self.road_trails() {
+            let bytes = trails.encode();
+            out.extend_from_slice(b"TRAL");
+            out.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
+            out.extend_from_slice(&bytes);
         }
         Ok(out)
     }

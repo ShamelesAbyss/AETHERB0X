@@ -283,7 +283,23 @@ pub fn build_studio_frame(
     get: impl FnMut(u16, u16) -> Option<EntropyCell>,
     overlays: impl IntoIterator<Item = StudioOverlay>,
 ) -> Vec<LumenQuadInstance> {
-    build_studio_frame_with_relief(side, camera, pane, studio, true, get, overlays)
+    build_studio_frame_with_relief(
+        side,
+        camera,
+        pane,
+        studio,
+        GroundDetail {
+            relief: true,
+            paths: None,
+        },
+        get,
+        overlays,
+    )
+}
+
+pub(crate) struct GroundDetail<'a> {
+    pub relief: bool,
+    pub paths: Option<&'a crate::road_traffic::RoadTraffic>,
 }
 
 pub(crate) fn build_studio_frame_with_relief(
@@ -291,7 +307,7 @@ pub(crate) fn build_studio_frame_with_relief(
     camera: Camera,
     pane: [u16; 2],
     studio: Option<&StudioAtlas>,
-    allow_relief: bool,
+    detail: GroundDetail<'_>,
     mut get: impl FnMut(u16, u16) -> Option<EntropyCell>,
     overlays: impl IntoIterator<Item = StudioOverlay>,
 ) -> Vec<LumenQuadInstance> {
@@ -395,7 +411,7 @@ pub(crate) fn build_studio_frame_with_relief(
             }
         }
     }
-    if allow_relief {
+    if detail.relief {
         crate::relief_shading::append(
             side,
             camera,
@@ -404,6 +420,18 @@ pub(crate) fn build_studio_frame_with_relief(
             &mut get,
             &mut ground,
         );
+    }
+    if let Some(paths) = detail.paths {
+        if ground.len() + crate::road_art::MAX_QUADS <= MAX_FRAME_QUADS - OVERLAY_QUOTA {
+            crate::road_art::append(
+                side,
+                camera,
+                pane,
+                paths.edges().map(|edge| (edge.from, edge.to, edge.passes)),
+                &mut get,
+                &mut ground,
+            );
+        }
     }
     if pitch < MIN_SPRITE_PITCH {
         return ground;

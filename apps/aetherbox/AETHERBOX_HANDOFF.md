@@ -368,3 +368,11 @@ between two navigable wet cells; no foam appears on land contact, arrival,
 or ice. A paid native supply trip delivered twelve food and returned the
 same crew. Actual offscreen Vulkan changed 175 pixels when ablating only
 the eight wake quads, with no changes outside those bounds or to the save.
+
+Roads emerge from committed caravan footsteps, not plotted destinations.
+The outbound journey leaves an unseen one-pass record; retracing an edge
+forms a dirt trail. The terminal return step is counted, and a blocked
+or merely planned edge is not. The portable journal reconstructs the
+ordered traffic history exactly, with a deterministic cap of 256 edges.
+Drawn edges recheck live dry ground, heat, ice, and slope. Roads do not
+yet change pathfinding, travel speed, reserves, or private-cache support.

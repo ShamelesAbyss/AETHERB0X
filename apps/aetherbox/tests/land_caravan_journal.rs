@@ -51,6 +51,11 @@ fn real_land_caravan_reopens_mid_trip_and_finishes_with_same_crew_and_cargo() {
         other => panic!("expected a paid caravan, not {other:?}"),
     };
     let crew = world.civilizations().caravans()[0].crew;
+    let path = world.civilizations().caravans()[0].route().to_vec();
+    assert!(
+        world.road_trails().is_none(),
+        "a planned route cannot draw a road"
+    );
     for _ in 0..3 {
         journal.advance(&mut world).unwrap();
     }
@@ -59,6 +64,12 @@ fn real_land_caravan_reopens_mid_trip_and_finishes_with_same_crew_and_cargo() {
         .caravans()
         .iter()
         .any(|c| c.id == id && c.crew == crew));
+    let initial_trails: Vec<_> = world.road_trails().unwrap().edges().collect();
+    assert_eq!(initial_trails.len(), 3);
+    assert!(initial_trails.iter().all(|edge| edge.passes == 1));
+    assert!(!initial_trails
+        .iter()
+        .any(|edge| edge.to == *path.last().unwrap()));
     let original = journal.encode();
     let (mut recovered, mut cold) = Journal::reopen(&original).unwrap();
     assert_eq!(recovered.encode(), original);
@@ -78,6 +89,12 @@ fn real_land_caravan_reopens_mid_trip_and_finishes_with_same_crew_and_cargo() {
             world.canonical_bytes().unwrap()
         );
     }
+    let roads: Vec<_> = cold.road_trails().unwrap().edges().collect();
+    assert_eq!(roads.len(), path.len() - 1);
+    assert!(roads.iter().all(|edge| edge.passes == 2));
+    assert!(roads
+        .iter()
+        .any(|edge| edge.from == path[0] && edge.last_tick > 8));
     let events: Vec<_> = cold
         .civilizations()
         .caravan_events()

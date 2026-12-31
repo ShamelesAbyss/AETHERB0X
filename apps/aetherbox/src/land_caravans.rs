@@ -285,6 +285,7 @@ impl LandCaravans {
         &mut self,
         civ: &mut Civilizations,
         terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
+        mut crossed: impl FnMut(Tile, Tile),
     ) {
         let tick = civ.tick;
         if tick <= self.tick {
@@ -339,6 +340,7 @@ impl LandCaravans {
                 self.active.push(c);
                 continue;
             }
+            let origin = c.position;
             reserved.insert(target);
             c.cursor = next;
             c.position = target;
@@ -346,6 +348,7 @@ impl LandCaravans {
             let w = &mut civ.workers[crew];
             (w.x, w.y) = target;
             w.job = Job::Rest;
+            crossed(origin, target);
             if check_landing {
                 civ.towns[b].stone -= PARCEL;
                 civ.towns[b].wood += PARCEL;

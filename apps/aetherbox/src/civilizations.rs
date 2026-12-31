@@ -1545,7 +1545,18 @@ impl Civilizations {
         tick: u64,
         terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
         equipment: impl Fn(u32) -> crate::industry::Equipment,
+        harvest: impl FnMut(u16, u16, Job, u16) -> u16,
+    ) {
+        self.step_measured_paths(tick, terrain, equipment, harvest, |_, _| {});
+    }
+
+    pub(crate) fn step_measured_paths(
+        &mut self,
+        tick: u64,
+        terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
+        equipment: impl Fn(u32) -> crate::industry::Equipment,
         mut harvest: impl FnMut(u16, u16, Job, u16) -> u16,
+        crossed: impl FnMut((u16, u16), (u16, u16)),
     ) {
         if tick <= self.tick {
             return;
@@ -1738,7 +1749,7 @@ impl Civilizations {
         }
         if self.land_caravans.has_history() {
             let mut caravans = std::mem::take(&mut self.land_caravans);
-            caravans.step(self, &terrain);
+            caravans.step(self, &terrain, crossed);
             self.land_caravans = caravans;
         }
         if tick % 3 == 0 {

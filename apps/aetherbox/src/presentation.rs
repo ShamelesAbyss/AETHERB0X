@@ -47,7 +47,14 @@ fn world_frame(
         camera,
         pane,
         Some(studio),
-        pressure < 2,
+        crate::studio_view::GroundDetail {
+            relief: pressure < 2,
+            paths: if pressure < 3 {
+                state.road_trails()
+            } else {
+                None
+            },
+        },
         |x, y| state.cell(x, y),
         overlays,
     );

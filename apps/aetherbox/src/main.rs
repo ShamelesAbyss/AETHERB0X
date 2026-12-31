@@ -618,6 +618,20 @@ fn command(
             let result = journal.commit(state, Command::Tornado(spec))?;
             return Ok(format!("OK {result:?}\n").into_bytes());
         }
+        ["ROAD_LOG"] => {
+            let mut out = String::from("OK from_x,from_y,to_x,to_y,passes,last_tick\n");
+            if let Some(paths) = state.road_trails() {
+                use std::fmt::Write as _;
+                for e in paths.edges() {
+                    writeln!(
+                        out,
+                        "{},{},{},{},{},{}",
+                        e.from.0, e.from.1, e.to.0, e.to.1, e.passes, e.last_tick
+                    )?;
+                }
+            }
+            return Ok(out.into_bytes());
+        }
         ["TORNADO_LOG"] => {
             let mut out = String::from(
                 "OK tick,id,x,y,moved,stopped,damaged_tiles,vegetation_lost,fuel_lost,end\n",
