@@ -346,3 +346,12 @@ current terrain or hunger condition that blocks construction. The preview
 is read-only and shares the native evaluator used at the automatic check.
 Host tests matched a real debit and the Android inspector's named recipe;
 this is not a claim that an eligible upgrade is guaranteed at the next check.
+
+Field expansion adds three more kingdoms to live placement: Glade Mite
+(Microfauna), Umbral Walker (Corrupted), and Umbral Jelly (Xenomorphic).
+Whisper Glade and Umbral Shelf are verified player-painted habitats.
+The thirteen live field pairs span eight of eleven kingdoms; the catalog
+still has fifty-one authored engine pairings. The jelly's two native moving
+frames vary in actual opacity silhouette; its simulation stays on adjacent
+legal ground rather than jumping gaps. Existing Towns diplomacy remains
+on its former pages; Found Lantern Kin follows the existing tools.

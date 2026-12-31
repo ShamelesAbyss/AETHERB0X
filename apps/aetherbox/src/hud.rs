@@ -41,10 +41,13 @@ pub enum FieldChoice {
     FungalHexapod,
     CrystalCarapace,
     VolcanicSerpent,
+    GladeMite,
+    UmbralWalker,
+    UmbralJelly,
 }
 
 impl FieldChoice {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 13] = [
         Self::VerdantHexapod,
         Self::RootedBotanical,
         Self::CrystallineOctopod,
@@ -55,6 +58,9 @@ impl FieldChoice {
         Self::FungalHexapod,
         Self::CrystalCarapace,
         Self::VolcanicSerpent,
+        Self::GladeMite,
+        Self::UmbralWalker,
+        Self::UmbralJelly,
     ];
     pub const fn entry(self) -> CatalogEntry {
         let (kingdom, plan) = match self {
@@ -68,6 +74,9 @@ impl FieldChoice {
             Self::FungalHexapod => (KingdomId::BioluminescentFungal, BodyPlan::HexapodArthropod),
             Self::CrystalCarapace => (KingdomId::CrystallineCaverns, BodyPlan::ArmoredCarapace),
             Self::VolcanicSerpent => (KingdomId::VolcanicExtreme, BodyPlan::SerpentineSegmented),
+            Self::GladeMite => (KingdomId::MicrofaunaTinyLife, BodyPlan::HexapodArthropod),
+            Self::UmbralWalker => (KingdomId::CorruptedAfflicted, BodyPlan::MyceloidBiped),
+            Self::UmbralJelly => (KingdomId::XenomorphicUnknown, BodyPlan::GelatinousAmoeboid),
         };
         CatalogEntry { kingdom, plan }
     }
@@ -89,6 +98,9 @@ impl FieldChoice {
             Self::FungalHexapod => 8,
             Self::CrystalCarapace => 9,
             Self::VolcanicSerpent => 10,
+            Self::GladeMite => 11,
+            Self::UmbralWalker => 12,
+            Self::UmbralJelly => 13,
         };
         let mut n = world_seed
             ^ tick.rotate_left(27)
@@ -111,6 +123,9 @@ impl FieldChoice {
             Self::FungalHexapod => "Glow hexapod",
             Self::CrystalCarapace => "Crystal shellback",
             Self::VolcanicSerpent => "Ember serpent",
+            Self::GladeMite => "Glade mite",
+            Self::UmbralWalker => "Umbral walker",
+            Self::UmbralJelly => "Umbral jelly",
         }
     }
     const fn hint(self) -> &'static str {
@@ -122,6 +137,8 @@ impl FieldChoice {
             Self::OceanicPelagic => "Tap open water",
             Self::FungalMyceloid | Self::FungalHexapod => "Tap damp forest floor",
             Self::VolcanicCarapace | Self::VolcanicSerpent => "Tap cooled volcanic ground",
+            Self::GladeMite => "Tap damp soil or paint Whisper Glade",
+            Self::UmbralWalker | Self::UmbralJelly => "Tap ground painted with Umbral Shelf",
         }
     }
 }
@@ -736,7 +753,6 @@ fn entries(category: Category, paused: bool, scene_page_ready: bool) -> Vec<Entr
                 (Select(Action::Naval(VoyagePurpose::Raid)), "Raid"),
                 (Select(Action::Naval(VoyagePurpose::Supply)), "Supply"),
                 (Select(Action::Caravan), "Land caravan"),
-                (Select(Action::Uplift), "Found Lantern Kin"),
                 (Select(Action::RecallCaravan), "Recall caravan"),
                 (Select(Action::Diplomacy(Decree::Truce)), "Truce"),
                 (Select(Action::Diplomacy(Decree::Alliance)), "Alliance"),
@@ -751,6 +767,7 @@ fn entries(category: Category, paused: bool, scene_page_ready: bool) -> Vec<Entr
                 (Select(Action::Fortify), "Fortify"),
                 (Select(Action::PlantCrop), "Plant crop"),
                 (Select(Action::HarvestCrop), "Harvest crop"),
+                (Select(Action::Uplift), "Found Lantern Kin"),
             ])
             .collect(),
         Category::Ages => Age::ALL
@@ -3325,7 +3342,7 @@ mod tests {
                 .iter()
                 .filter(filter)
                 .count(),
-            10
+            13
         );
         let pane = [420, 390];
         for _ in 0..8 {
@@ -3453,6 +3470,89 @@ mod tests {
             assert_eq!(actor.tile(), (16, 16));
             assert_eq!(field.individuals().count(), 1);
         }
+    }
+
+    #[test]
+    fn missing_kingdoms_have_real_player_painted_habitats_and_cold_fields() {
+        use crate::biome_brush::Profile;
+        use crate::journal::{Command, Journal, Receipt};
+        let pane = [420, 390];
+        let mut world = World::new(4507, Preset::BoxWorld, 32).unwrap();
+        let mut journal = Journal::new(4507, Preset::BoxWorld, 32).unwrap();
+        let mut hud = Hud {
+            category: Category::Life,
+            ..Hud::default()
+        };
+        hud.set_scene_page_ready(true);
+        let mut placements = Vec::new();
+        for (choice, profile, x) in [
+            (FieldChoice::GladeMite, Profile::WhisperGlade, 11),
+            (FieldChoice::UmbralWalker, Profile::UmbralShelf, 16),
+            (FieldChoice::UmbralJelly, Profile::UmbralShelf, 21),
+        ] {
+            for xx in [x, x + 1] {
+                journal
+                    .commit(
+                        &mut world,
+                        Command::Terrain {
+                            x: xx,
+                            y: 16,
+                            tool: Tool::Paint(EntropyMaterial::Soil),
+                        },
+                    )
+                    .unwrap();
+            }
+            let action = Action::DeployField(choice);
+            hud.page = 0;
+            for _ in 0..10 {
+                let layout = hud.layout(pane).unwrap();
+                if let Some(b) = layout
+                    .buttons
+                    .iter()
+                    .find(|b| matches!(b.target, Target::Select(a) if a == action))
+                {
+                    assert_eq!(
+                        hud.tap(pane, b.rect.x.into(), b.rect.y.into()),
+                        HudHit::Consumed
+                    );
+                    break;
+                }
+                hit(
+                    TargetMatching(|t| matches!(t, Target::Next)),
+                    &mut hud,
+                    pane,
+                );
+            }
+            assert_eq!(hud.selected(), action);
+            let make_spawn = |xx| Command::DeploySpecimen {
+                entry: choice.entry(),
+                stage: choice.stage(),
+                design: choice.design(4507, 0, xx, 16),
+                x: xx,
+                y: 16,
+            };
+            let before = journal.encode();
+            assert!(journal.commit(&mut world, make_spawn(x + 1)).is_err());
+            assert_eq!(journal.encode(), before);
+            assert!(matches!(
+                journal.commit(&mut world, Command::Biome { x, y: 16, profile }),
+                Ok(Receipt::Biome(true))
+            ));
+            journal.commit(&mut world, make_spawn(x)).unwrap();
+            placements.push((choice.entry(), (x, 16)));
+        }
+        let live: Vec<_> = world
+            .field()
+            .unwrap()
+            .individuals()
+            .map(|a| (a.entry(), a.tile()))
+            .collect();
+        assert_eq!(live, placements);
+        let (_, cold) = Journal::reopen(&journal.encode()).unwrap();
+        assert_eq!(
+            world.canonical_bytes().unwrap(),
+            cold.canonical_bytes().unwrap()
+        );
     }
 
     #[test]

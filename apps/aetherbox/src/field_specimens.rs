@@ -119,6 +119,17 @@ fn policy(
         (VolcanicExtreme, SerpentineSegmented, LocomotionMode::Slither) => {
             (BiomeProfile::CooledVolcanic, FieldMotion::Ground, 3)
         }
+        (MicrofaunaTinyLife, HexapodArthropod, LocomotionMode::HexapodTripod) => {
+            (BiomeProfile::DampForestFloor, FieldMotion::Ground, 2)
+        }
+        (CorruptedAfflicted, MyceloidBiped, LocomotionMode::BipedWalk) => {
+            (BiomeProfile::UmbralFloor, FieldMotion::Ground, 3)
+        }
+        (XenomorphicUnknown, GelatinousAmoeboid, LocomotionMode::HopBounce) => {
+            // Native compress/stretch animation, but ordinary planar edges:
+            // no simulated aerial trajectory and no skipping hazards.
+            (BiomeProfile::UmbralFloor, FieldMotion::Ground, 3)
+        }
         _ => return Err(FieldError::Unsupported),
     };
     Ok(Policy {
@@ -895,7 +906,7 @@ mod tests {
     }
 
     #[test]
-    fn fungal_hexapod_crystal_carapace_and_volcanic_serpent_keep_native_plan_after_reopen() {
+    fn preferred_planar_species_keep_native_plan_after_reopen() {
         use BodyPlan::*;
         use KingdomId::*;
         let stone = EntropyCell {
@@ -906,6 +917,10 @@ mod tests {
             temp_d10: 340,
             ..stone
         };
+        let mut umbral = stone;
+        umbral.influence_fields[3] = 520;
+        let mut depleted = umbral;
+        depleted.influence_fields[3] = 199;
         let cases = [
             (
                 entry(BioluminescentFungal, HexapodArthropod),
@@ -932,6 +947,33 @@ mod tests {
                 EntropyCell {
                     lava_mu: 5,
                     ..warm_rock
+                },
+            ),
+            (
+                entry(MicrofaunaTinyLife, HexapodArthropod),
+                LocomotionMode::HexapodTripod,
+                EntropyCell {
+                    soil_moisture_mu: 605,
+                    ..grove()
+                },
+                EntropyCell {
+                    soil_moisture_mu: 549,
+                    ..grove()
+                },
+            ),
+            (
+                entry(CorruptedAfflicted, MyceloidBiped),
+                LocomotionMode::BipedWalk,
+                umbral,
+                depleted,
+            ),
+            (
+                entry(XenomorphicUnknown, GelatinousAmoeboid),
+                LocomotionMode::HopBounce,
+                umbral,
+                EntropyCell {
+                    water_mu: 100,
+                    ..umbral
                 },
             ),
         ];
@@ -999,5 +1041,37 @@ mod tests {
             }
             assert!(moved);
         }
+    }
+
+    #[test]
+    fn native_amoeboid_pulse_changes_sdf_body_proportions_not_just_position() {
+        use eidolith_ethelia::{
+            anatomy::{build_organism_sdf, PrimKind},
+            chroma_bio::generate_bio_palette,
+        };
+        let specimen = entry(KingdomId::XenomorphicUnknown, BodyPlan::GelatinousAmoeboid);
+        let org = author(313, 3, specimen, DevelopmentalStage::MatureAdult)
+            .unwrap()
+            .organism;
+        assert_eq!(org.locomotion, LocomotionMode::HopBounce);
+        let palette = generate_bio_palette(
+            specimen.kingdom,
+            org.hue_primary_deg,
+            org.hue_accent_deg,
+            org.blueprint.affliction.as_ref(),
+        );
+        let clip = CreatureClip::Walk;
+        let dome = |frame| {
+            let pose = evaluate_creature_pose(&org, clip, frame);
+            let sdf = build_organism_sdf(&org, &palette, &pose.hints, 0.0, pose.root_world_x);
+            let PrimKind::Ellipsoid { r } = sdf.parts[0].kind else {
+                panic!("native amoeboid dome is not an ellipsoid");
+            };
+            (pose.hints.pulse_scale, r)
+        };
+        let (compressed, wide) = dome(clip.frame_count() / 4);
+        let (stretched, narrow) = dome(clip.frame_count() * 3 / 4);
+        assert!(compressed > 1.0 && stretched < 1.0);
+        assert!(wide.x > narrow.x && wide.y < narrow.y);
     }
 }
