@@ -62,19 +62,18 @@ impl EraCheckpoint {
             (None, None) if power != PowerState::default() => {
                 return Err(EraCheckpointError::History);
             }
-            (Some(first), Some(last)) => {
+            (Some(first), Some(last))
                 if (history.len() < MAX_HISTORY && first.previous != Age::Stillglass)
                     || last.next != power.age()
                     || last.tick.to_le_bytes() != bytes[1..]
                     || history
                         .iter()
                         .any(|a| a.tick > tick || a.previous == a.next)
-                    || history
-                        .windows(2)
-                        .any(|pair| pair[0].tick > pair[1].tick || pair[0].next != pair[1].previous)
-                {
-                    return Err(EraCheckpointError::History);
-                }
+                    || history.windows(2).any(|pair| {
+                        pair[0].tick > pair[1].tick || pair[0].next != pair[1].previous
+                    }) =>
+            {
+                return Err(EraCheckpointError::History);
             }
             _ => {}
         }
