@@ -418,3 +418,11 @@ sprite. The render interpolates a valid segment, snaps discontinuities,
 and rests at the authoritative tile when paused. This is two-pose art,
 not a physical foot solver. Four atlas cells are appended (216×324);
 previous slot rectangles and original sprite pixels remain registered.
+
+The Android inspector refreshes while its sheet remains open. When a tap
+selects one unambiguous standard wildlife individual, it keeps that ID as
+the animal moves; a vanished individual is explicitly marked absent and
+never replaced with the next occupant. Original tile tokens still govern
+imports. The owner thread computes each read-only report, with one refresh
+in flight and cancellation on dismissal, surface/world changes, and pause.
+Other tile and field reports remain anchored to the selected tile.

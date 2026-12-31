@@ -381,11 +381,10 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                     if(token>0) {
                         announce("Inspected tile "+((token-1)>>>16)+", "+((token-1)&65535)+" · files in More");
                         final byte[] snapshot=inspectorReport(nativeHost,token);
-                        if(snapshot!=null&&snapshot.length<=4096) {
+                        if(snapshot!=null&&snapshot.length>0&&snapshot.length<=4096) {
                             final String details=new String(snapshot,StandardCharsets.UTF_8);
-                            ui.post(()->{
-                                if(generation==requestedGeneration)showReport("World inspector",details);
-                            });
+                            final long revision=worldRevision;
+                            ui.post(()->openInspector(token,generation,revision,details));
                         }
                     }
                 }
@@ -621,6 +620,103 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                     "Vulkan, audio, device performance, and Fold transitions: not tested by this rehearsal.";
             ui.post(()->showReport("Separate rehearsal",report));
         },"Rehearsal failed · current world and files unchanged");
+    }
+
+    // The alert and timer stay on the main thread. Only the game owner calls JNI.
+    private static final long INSPECTOR_REFRESH_MS=700;
+    private InspectorSheet inspectorSheet;
+
+    private boolean inspectorContextCurrent(int generation,long revision) {
+        return foreground&&!destroyed&&!storagePending&&generation==requestedGeneration
+                &&revision==worldRevision;
+    }
+
+    private void closeInspector() {
+        final InspectorSheet previous=inspectorSheet;
+        if(previous!=null)previous.close();
+    }
+
+    private void openInspector(int token,int generation,long revision,String initial) {
+        if(isFinishing()||!inspectorContextCurrent(generation,revision))return;
+        closeInspector();
+        final InspectorSheet sheet=new InspectorSheet(token,generation,revision,initial);
+        inspectorSheet=sheet;
+        sheet.show();
+    }
+
+    private final class InspectorSheet {
+        private final int token,generation;
+        private final long revision;
+        private final TextView text;
+        private final AlertDialog dialog;
+        private String shown;
+        private volatile boolean open;
+
+        InspectorSheet(int token,int generation,long revision,String initial) {
+            this.token=token;
+            this.generation=generation;
+            this.revision=revision;
+            shown=initial;
+            final android.widget.ScrollView scroll=new android.widget.ScrollView(WorldActivity.this);
+            text=new TextView(WorldActivity.this);
+            text.setText(initial);
+            text.setTextIsSelectable(true);
+            final int pad=Math.round(20*getResources().getDisplayMetrics().density);
+            text.setPadding(pad,pad,pad,pad);
+            scroll.addView(text);
+            dialog=new AlertDialog.Builder(WorldActivity.this).setTitle("World inspector")
+                    .setView(scroll).setPositiveButton("Close",null).create();
+            dialog.setOnDismissListener(d->stop());
+        }
+
+        void show() {
+            open=true;
+            dialog.show();
+            ui.postDelayed(refresh,INSPECTOR_REFRESH_MS);
+        }
+
+        void close() {
+            stop();
+            if(dialog.isShowing())dialog.dismiss();
+        }
+
+        private void stop() {
+            open=false;
+            ui.removeCallbacks(refresh);
+            if(inspectorSheet==this)inspectorSheet=null;
+        }
+
+        private final Runnable refresh=this::enqueueRefresh;
+
+        private void enqueueRefresh() {
+            if(!open||!dialog.isShowing()||!inspectorContextCurrent(generation,revision)){
+                close();
+                return;
+            }
+            // No next refresh is scheduled until this owner-thread call replies.
+            if(!work.post(()->{
+                String next=null;
+                if(open&&inspectorContextCurrent(generation,revision)&&active()&&!studioOpen){
+                    final byte[] report=inspectorReport(nativeHost,token);
+                    if(report!=null&&report.length>0&&report.length<=4096)
+                        next=new String(report,StandardCharsets.UTF_8);
+                }
+                final String details=next;
+                ui.post(()->applyRefresh(details));
+            }))close();
+        }
+
+        private void applyRefresh(String details) {
+            if(!open||!dialog.isShowing()||!inspectorContextCurrent(generation,revision)){
+                close();
+                return;
+            }
+            if(details!=null&&!details.equals(shown)&&!text.hasSelection()){
+                shown=details;
+                text.setText(details);
+            }
+            ui.postDelayed(refresh,INSPECTOR_REFRESH_MS);
+        }
     }
 
     private void showReport(String title,String body) {
@@ -972,6 +1068,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private void queueStorage(StorageJob job,String error) {
         if(storagePending||recoveringStudioRenderer||destroyed||!foreground)return;
         storagePending=true;
+        ui.post(this::closeInspector);
         down=false;
         if(!work.post(()->{
             if(nativeHost==0||busy||!resumed||destroyed){storagePending=false;return;}
@@ -1011,6 +1108,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private void requestPrivateLoad(String slot) {
         if(storagePending||recoveringStudioRenderer||destroyed||!foreground)return;
         storagePending=true;
+        ui.post(this::closeInspector);
         down=false;
         final long epoch=storageEpoch.get();
         final long revision=worldRevision;
@@ -1109,6 +1207,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     @Override public void surfaceCreated(SurfaceHolder holder) {}
     @Override public void surfaceChanged(SurfaceHolder holder,int format,int w,int h) {
         if(holder!=board.getHolder())return;
+        closeInspector();
         storageEpoch.incrementAndGet();
         audio.pause();
         ++surfaceChanges;
@@ -1128,6 +1227,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     }
     @Override public void surfaceDestroyed(SurfaceHolder holder) {
         if(holder!=board.getHolder())return;
+        closeInspector();
         storageEpoch.incrementAndGet();
         audio.pause();
         ++surfaceDestroys;
@@ -1152,6 +1252,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         dispatchReturnedDocument();
     }
     @Override protected void onPause(){
+        closeInspector();
         storageEpoch.incrementAndGet();
         down=false;foreground=false;
         audio.pause();
@@ -1163,6 +1264,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         super.onPause();
     }
     @Override protected void onDestroy(){
+        closeInspector();
         storageEpoch.incrementAndGet();
         destroyed=true;foreground=false;
         checkpointIo.shutdown();

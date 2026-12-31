@@ -490,9 +490,22 @@ fn workshop_status(blocker: aetherbox::industry::IndustryBlock) -> &'static str 
 }
 
 fn inspection(world:&World, x:u16, y:u16) -> Option<String> {
+    inspection_subject(world,x,y,None)
+}
+
+fn inspection_subject(world:&World, anchor_x:u16, anchor_y:u16, watched:Option<u64>) -> Option<String> {
+    let creature = watched.and_then(|id|world.bestiary().get(id).filter(|c|c.health>0));
+    let (x,y)=creature.map_or((anchor_x,anchor_y),|c|(c.x,c.y));
     let cell=world.cell(x,y)?;
     let mut out=String::with_capacity(1024);
     let _=writeln!(out,"Tile {x}, {y} · Snapshot tick {}",world.tick());
+    if let Some(id)=watched {
+        if creature.is_some() {
+            let _=writeln!(out,"Tracking specimen #{id} · original selection {anchor_x}, {anchor_y}");
+        } else {
+            let _=writeln!(out,"Specimen #{id} is no longer present · showing original tile");
+        }
+    }
 
     if let Some(actor) = world.field().and_then(|f| f.individuals()
         .filter(|a| a.tile()==(x,y)&&a.health()>0).min_by_key(|a|a.id())) {
@@ -513,8 +526,12 @@ fn inspection(world:&World, x:u16, y:u16) -> Option<String> {
         let _=write!(out,"\nColony · {} #{}\nAge: {} ticks  ·  Health: {}  ·  Energy: {}\n",
             actor.kind.label(),actor.id,actor.age_ticks,actor.health,actor.energy);
     }
-    if let Some(creature)=world.bestiary().individuals().filter(|a|a.x==x&&a.y==y&&a.health>0)
-        .min_by_key(|a|a.id) {
+    let shown = if watched.is_some() {
+        creature
+    } else {
+        world.bestiary().individuals().filter(|a|a.x==x&&a.y==y&&a.health>0).min_by_key(|a|a.id)
+    };
+    if let Some(creature)=shown {
         let organism=creature.organism();
         let _=write!(out,"\nBestiary · {} #{}\nAge: {} ticks  ·  Health: {}  ·  Energy: {}\nLife stage: {:?}  ·  Gait family: {:?}\nDiet: {:?}  ·  Legs: {}\n",
             creature.kind.label(),creature.id,creature.age_ticks,creature.health,creature.energy,
@@ -583,7 +600,11 @@ pub unsafe extern "C" fn ab_android_inspector(p:*mut Host, token:u32, out:*mut u
         let Some(host)=(unsafe {own(p)}) else{return 0};
         let Some([x,y])=host.inspected else{return 0};
         if out.is_null()||token!=inspected_token([x,y]){return 0}
-        let Some(report)=inspection(&host.world,x,y) else{return 0};
+        let report = match host.selected_creature {
+            Some(id) => inspection_subject(&host.world,x,y,Some(id)),
+            None => inspection(&host.world,x,y),
+        };
+        let Some(report)=report else{return 0};
         if report.len()>cap{return 0}
         unsafe{ptr::copy_nonoverlapping(report.as_ptr(),out,report.len());}
         report.len()
@@ -1180,6 +1201,38 @@ mod tests {
             assert!(column.contains("Colony ·")&&column.contains("Health:")&&column.contains("Energy:"));
             ab_android_destroy(owner);
             ab_android_destroy(colony);
+        }
+    }
+
+    #[test]
+    fn refresh_tracks_exact_creature_but_preserves_the_original_tile_token() {
+        use aetherbox::bestiary::Kind;
+        let owner=ab_android_create(4507,3,false);
+        assert!(!owner.is_null());
+        unsafe {
+            let world=own(owner).unwrap();
+            let tracked=world.world.spawn(Kind::VerdantStag,24,26).unwrap();
+            set_inspection(world,24,26);
+            let token=inspected_token([24,26]);
+            world.world.relocate(tracked,24,25).unwrap();
+            let other=world.world.spawn(Kind::VerdantStag,24,26).unwrap();
+            let exact=world.world.canonical_bytes().unwrap();
+            let mut output=[0;INSPECTION_CAPACITY];
+            let read=ab_android_inspector(owner,token,output.as_mut_ptr(),output.len());
+            let report=std::str::from_utf8(&output[..read]).unwrap();
+            assert!(report.starts_with("Tile 24, 25"));
+            assert!(report.contains(&format!("Tracking specimen #{tracked}")));
+            assert!(report.contains(&format!("Verdant Stag #{tracked}")));
+            assert!(!report.contains(&format!("Verdant Stag #{other}")));
+            assert_eq!(ab_android_inspection(owner),token);
+            assert_eq!(ab_android_inspector(owner,inspected_token([24,25]),output.as_mut_ptr(),output.len()),0);
+            assert_eq!(own(owner).unwrap().world.canonical_bytes().unwrap(),exact);
+            own(owner).unwrap().selected_creature=Some(u64::MAX);
+            let read=ab_android_inspector(owner,token,output.as_mut_ptr(),output.len());
+            let gone=std::str::from_utf8(&output[..read]).unwrap();
+            assert!(gone.starts_with("Tile 24, 26")&&gone.contains("no longer present"));
+            assert!(!gone.contains(&format!("Verdant Stag #{other}")));
+            ab_android_destroy(owner);
         }
     }
 
