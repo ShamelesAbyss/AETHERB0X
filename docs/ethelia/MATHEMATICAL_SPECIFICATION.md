@@ -1,6 +1,6 @@
 # Operation Ethelia — Mathematical Specification
 
-Generator Stamp: `ethelia-0.8.0-rc1` · Schema Version: `1` · Genome Schema ID: `0x4554_4845_4C49_4101`
+Generator Stamp: `ethelia-0.8.0` · Schema Version: `1` · Binary Format: `ETH1` v2 (`228` B) · Genome Schema ID: `0x4554_4845_4C49_4101`
 
 ---
 
@@ -18,16 +18,22 @@ with $\gamma = \texttt{0x9e37\_79b9\_7f4a\_7c15}$, $c_1 = \texttt{0xbf58\_476d\_
 
 ---
 
-## 2. 10-Layer Digital Blueprint & 102-Byte `ETH1` Codec (`blueprint.rs`)
+## 2. 10-Layer Digital Blueprint & Lossless 228-Byte `ETH1` v2 Codec (`blueprint.rs`)
 
 - **32-Gene `HEREDITAS` v2 Schema:** 28 continuous `GeneSpec::NumericRange` genes + 4 `GeneSpec::Categorical` genes (`cranial_ornament_kind` ∈ `0..6`, `dorsal_feature_kind` ∈ `0..6`, `pattern_mode` ∈ `0..8`, `intelligence_tier` ∈ `0..3`).
-- **Lossless `[u16; 32]` Projection:** Maps every gene onto `[0, 1000]` for direct use with `eidolith::hereditas::recombine_v1` and `eidolith_prometheus::morphos::MorphosGenome::from_aion_hereditas_values`.
-- **Compact Binary Wire Layout (`ETH1`, exact `102` bytes):**
+- **Quantized `[u16; 32]` Compatibility Projection (`to_hereditas_u16`):** Maps every gene onto `[0, 1000]` (`0.1%` resolution per numeric range) for interoperability with `eidolith::hereditas::recombine_v1` and `eidolith_prometheus::morphos::MorphosGenome::from_aion_hereditas_values`. **Not bit-exact** — use `ETH1` v2 below for lossless persistence.
+- **Lossless Binary Wire Layout (`ETH1` v2, exact `228` bytes, CRC-32 verified):**
   - `[0..4]`: ASCII magic `b"ETH1"`
-  - `[4..6]`: `schema_version` (`u16` LE)
-  - `[6..10]`: `kingdom`, `plan`, `stage`, `rarity` (`4 × u8`)
-  - `[10..38]`: `world_seed` (`u64`), `region_x` (`i32`), `region_y` (`i32`), `species_ordinal` (`u32`), `individual_ordinal` (`u64`) — all LE
-  - `[38..102]`: 32 normalized genes (`32 × u16` LE = 64 bytes)
+  - `[4..6]`: binary format version `2` (`u16` LE)
+  - `[6..8]`: `schema_version` (`u16` LE)
+  - `[8..13]`: `kingdom`, `plan`, `stage`, `rarity`, `affliction_code` (`5 × u8`)
+  - `[13..16]`: reserved (`[0u8; 3]`, rejected if non-zero)
+  - `[16..44]`: `world_seed` (`u64`), `region_x` (`i32`), `region_y` (`i32`), `species_ordinal` (`u32`), `individual_ordinal` (`u64`) — all LE
+  - `[44..72]`: `lineage_id` (`u64`), `generation` (`u32`), `parent_a` (`u64`), `parent_b` (`u64`) — all LE
+  - `[72..96]`: `env.{temp_c, moisture, light_level, crystal_density, gravity_g}` + `moisture_optimum` (`6 ×` exact IEEE-754 `f32` LE)
+  - `[96..224]`: 32 genes (`32 × 4 B` LE: exact IEEE-754 `f32` bits for numeric genes, `u32` variant for categorical genes)
+  - `[224..228]`: IEEE CRC-32 trailer (`eidolith::nexus::crc32_ieee(&bytes[..224])` LE)
+- **Strict Validation (`from_compact_bytes`):** Rejects wrong length, magic, binary/schema version, non-zero reserved bytes, CRC mismatch, invalid discriminants, NaN/Inf, out-of-range environment/gene values, and invalid `Genome::validate` records.
 - **Froude Biomechanical Scaling:**
   $$f_{\text{stride}} = \text{clamp}\!\left(0.36 \sqrt{\frac{g}{L_{\text{leg}}}},\ 0.28,\ 3.80\right)\ \text{Hz}, \qquad m = \text{clamp}(s^3 \cdot e \cdot \rho \cdot 12,\ 0.12,\ 85000)\ \text{kg}$$
 

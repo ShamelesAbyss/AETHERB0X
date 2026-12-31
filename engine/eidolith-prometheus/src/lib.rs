@@ -19,4 +19,4 @@ pub mod png;
 pub mod sonora;
 
 /// Crate generator version string recorded in DAEDALUS specs and reconstruction reports.
-pub const PROMETHEUS_VERSION: &str = "prometheus-0.7.0";
+pub const PROMETHEUS_VERSION: &str = "prometheus-0.8.0";

@@ -1,6 +1,7 @@
 # AGENTS.md — EIDOLITH Handoff Guide
 
-- **Current release**: `v0.7.0 — PROMETHEUS` + opt-in `0.8.0-ethelia` (`eidolith-ethelia` procedural biodiversity & artificial-life crate)
+- **Current release**: `v0.8.0 — ETHELIA` (The Infinite Bestiary; official unified `0.8.0` across all 6 crates, preserving `nexus.rs` C ABI minor `6`)
+- **Release notes & handoff**: [docs/release-v0.8.0.md](docs/release-v0.8.0.md) · [ETHELIA_V080_RELEASE_HANDOFF.md](ETHELIA_V080_RELEASE_HANDOFF.md)
 - **Canonical ledger**: [docs/aion/AION-ACCEPTANCE-LEDGER.md](docs/aion/AION-ACCEPTANCE-LEDGER.md)
 - **Ethelia docs**: [docs/ethelia/README.md](docs/ethelia/README.md) · [docs/ethelia/ARCHITECTURE_AND_ENGINE_AUDIT.md](docs/ethelia/ARCHITECTURE_AND_ENGINE_AUDIT.md) · [docs/ethelia/MATHEMATICAL_SPECIFICATION.md](docs/ethelia/MATHEMATICAL_SPECIFICATION.md) · [docs/ethelia/DIVERSITY_AND_BENCHMARKS.md](docs/ethelia/DIVERSITY_AND_BENCHMARKS.md) · [docs/ethelia/VISUAL_GALLERY.md](docs/ethelia/VISUAL_GALLERY.md) · [docs/ethelia/DOWNSTREAM_INTEGRATION_GUIDE.md](docs/ethelia/DOWNSTREAM_INTEGRATION_GUIDE.md)
 - **Prometheus docs**: [PROMETHEUS_ASTRA_INTEGRATION_HANDOFF.md](PROMETHEUS_ASTRA_INTEGRATION_HANDOFF.md) · [docs/release-v0.7.0.md](docs/release-v0.7.0.md) · [docs/prometheus/BENCHMARKS_V070.md](docs/prometheus/BENCHMARKS_V070.md) · [docs/prometheus/DOWNSTREAM_ADOPTION_GUIDE.md](docs/prometheus/DOWNSTREAM_ADOPTION_GUIDE.md) · [docs/prometheus/RESEARCH_ARCHIVE.md](docs/prometheus/RESEARCH_ARCHIVE.md) · [docs/prometheus/EDEN_HANDOFF.md](docs/prometheus/EDEN_HANDOFF.md)

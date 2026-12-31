@@ -33,12 +33,12 @@ jobs:
       - name: Exercise AION, NOOSPHERE, LEVIATHAN C11/C++17 and runtime compatibility in the Linux SDK
         run: |
           set -euo pipefail
-          sdk=EIDOLITH-SDK-v0.7.0-Linux-x86_64
+          sdk=EIDOLITH-SDK-v0.8.0-Linux-x86_64
           mkdir -p "$sdk"/{include,lib,examples}
           cargo build --manifest-path engine/eidolith-ffi/Cargo.toml --locked --offline --release --features horizon-v2,cosmogenesis-v4
           cp engine/eidolith-ffi/target/release/libeidolith_ffi.a "$sdk/lib"
           cp engine/eidolith-ffi/include/* "$sdk/include"
-          cp LICENSE README.md docs/release-v0.7.0.md "$sdk"
+          cp LICENSE README.md docs/release-v0.8.0.md "$sdk"
           printf '%s\n' "$GITHUB_SHA" > "$sdk/SOURCE-COMMIT.txt"
           for example in aion_c_abi noosphere_c_abi leviathan_v1 runtime_v2 worldforge_v1; do
             cp "engine/eidolith-ffi/tests/$example.c" "$sdk/examples"
@@ -56,7 +56,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: linux-sdk
-          path: EIDOLITH-SDK-v0.7.0-Linux-x86_64.tar.gz
+          path: EIDOLITH-SDK-v0.8.0-Linux-x86_64.tar.gz
           if-no-files-found: error
       - run: cargo clippy --manifest-path engine/eidolith-prometheus/Cargo.toml --locked --offline --all-targets -- -D warnings
       - run: cargo test --manifest-path engine/eidolith-prometheus/Cargo.toml --locked --offline --release

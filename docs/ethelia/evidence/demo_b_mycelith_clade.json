@@ -1,8 +1,8 @@
 {
   "schema": "ethelia.mycelith_clade.v1",
-  "generator": "ethelia-0.8.0-rc1",
+  "generator": "ethelia-0.8.0",
   "member_count": 12,
-  "hexa_mycelith_pin_drift_px": 0.000000,
+  "hexa_mycelith_pin_drift_px": 0.000001,
   "hexa_mycelith_ground_pen_m": 0.000000,
   "hexa_mycelith_loco_pass": true,
   "choir_wav_samples": 192000

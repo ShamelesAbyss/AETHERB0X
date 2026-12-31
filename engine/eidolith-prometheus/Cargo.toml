@@ -1,6 +1,6 @@
 [package]
 name = "eidolith-prometheus"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 rust-version = "1.70"
 description = "Operation Prometheus: Computational geometry, materials, botany, skeletal motion, 3D-to-2D pixel-art baking, physical audio, and QA for EIDOLITH"

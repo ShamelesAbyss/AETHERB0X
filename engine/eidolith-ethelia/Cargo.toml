@@ -1,6 +1,6 @@
 [package]
 name = "eidolith-ethelia"
-version = "0.8.0-ethelia"
+version = "0.8.0"
 edition = "2021"
 rust-version = "1.70"
 description = "Operation Ethelia — The Infinite Bestiary: Procedural biodiversity, 16-bauplan computational anatomy, CPG/IK locomotion, CORTEX/MNEMOSYNE behavioral life, multi-level ecosystems, bio-acoustics, and discovery observatory for EIDOLITH"

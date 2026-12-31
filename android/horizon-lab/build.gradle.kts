@@ -44,8 +44,8 @@ android {
         applicationId = "com.shamelessabyss.eidolith.horizonlab"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "0.7.0-prometheus"
+        versionCode = 11
+        versionName = "0.8.0-ethelia"
         ndk { abiFilters += abi }
         externalNativeBuild {
             cmake {
