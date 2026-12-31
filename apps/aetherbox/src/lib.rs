@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod actor_traces;
 pub mod aethermire;
 pub mod atlas_projection;
 pub mod atmosphere;

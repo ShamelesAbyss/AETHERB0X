@@ -296,3 +296,12 @@ There is no serializer, Android integration, arbitrary anchor import or
 unlimited-history claim for this segment. A separate edge tide test moves
 only existing water, without wrapping or creation; close shore shading
 uses the original maximum lookup footprint on a large map.
+
+At close zoom, real wild swimmers leave a brief wake and grounded wildlife
+can trail dust only when both endpoints are live dry sand. This layer reads
+actual recent cardinal moves and terrain without changing the game state;
+it caps at 48 quads, culls invalid contact and disables under higher AEGIS
+pressure. Offscreen Vulkan on a genuine live Abyss Shoal movement changed
+only 96 pixels after removing its three wake quads; the save was identical.
+The integrated Android size picker separately passed 15 host ABI tests
+and 27-export ARM64/SDK 35 static checks; it offers 64, 96, and 128 only.

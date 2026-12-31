@@ -88,6 +88,9 @@ fn world_frame(
             &mut frame,
         );
     }
+    if pressure < 2 {
+        crate::actor_traces::append(state, camera, pane, progress, &mut frame);
+    }
     if pressure < 4 {
         let start = frame.len();
         crate::waves::append_waves(
