@@ -618,6 +618,34 @@ fn command(
             let result = journal.commit(state, Command::Tornado(spec))?;
             return Ok(format!("OK {result:?}\n").into_bytes());
         }
+        ["FOOTBRIDGE", town, x, y, axis] => {
+            use aetherbox::footbridges::{BridgeAxis, BridgeSpec};
+            let axis = match *axis {
+                "ew" => BridgeAxis::EastWest,
+                "ns" => BridgeAxis::NorthSouth,
+                _ => return Err("invalid crossing axis".into()),
+            };
+            let report = journal.commit(
+                state,
+                Command::BuildFootbridge(BridgeSpec {
+                    town: town.parse()?,
+                    wet: (x.parse()?, y.parse()?),
+                    axis,
+                }),
+            )?;
+            return Ok(format!("OK {report:?}\n").into_bytes());
+        }
+        ["BRIDGE_CARAVAN", origin, destination, bridge] => {
+            let report = journal.commit(
+                state,
+                Command::BridgeCaravan {
+                    origin: origin.parse()?,
+                    destination: destination.parse()?,
+                    bridge: bridge.parse()?,
+                },
+            )?;
+            return Ok(format!("OK {report:?}\n").into_bytes());
+        }
         ["ROAD_LOG"] => {
             let mut out = String::from("OK from_x,from_y,to_x,to_y,passes,last_tick\n");
             if let Some(paths) = state.road_trails() {

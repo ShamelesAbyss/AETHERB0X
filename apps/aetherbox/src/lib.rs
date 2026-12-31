@@ -17,6 +17,8 @@ pub mod crop_plots;
 pub mod era_checkpoint;
 pub mod exotics;
 pub mod field_specimens;
+pub mod footbridge_art;
+pub mod footbridges;
 pub mod gales;
 pub mod godcraft;
 pub mod ground_checkpoint;
@@ -109,6 +111,7 @@ pub enum WorldError {
     SkyfrontRejected(skyfronts::FrontError),
     TornadoRejected(tornadoes::StormError),
     RoadTrafficRejected(road_traffic::RoadError),
+    FootbridgeRejected(footbridges::BridgeError),
     FieldRejected(field_specimens::FieldError),
     SettlerRejected(settlers::SettlerError),
     CropRejected(crop_plots::CropError),
@@ -219,6 +222,8 @@ pub struct World {
     runes: runic_patterns::RunicPatterns,
     mire: aethermire::Aethermire,
     trails: Option<road_traffic::RoadTraffic>,
+    bridges: Option<footbridges::Footbridges>,
+    bridged_caravans: BTreeMap<u32, u32>,
     tornadoes: Option<tornadoes::Tornadoes>,
     tornado_receipts: VecDeque<tornadoes::StormReceipt>,
     skyfronts: Option<skyfronts::Skyfronts>,
@@ -232,6 +237,9 @@ pub struct World {
     fx: world_fx::WorldFx,
     fx_serial: u64,
 }
+
+/// Timber debit for a one-cell public-world span.
+pub const FOOTBRIDGE_WOOD: u16 = 2;
 
 impl World {
     pub fn new(seed: u64, preset: Preset, side: u16) -> Result<Self, WorldError> {
@@ -313,6 +321,8 @@ impl World {
             runes: runic_patterns::RunicPatterns::default(),
             mire: aethermire::Aethermire::new(side).map_err(WorldError::MireRejected)?,
             trails: None,
+            bridges: None,
+            bridged_caravans: BTreeMap::new(),
             tornadoes: None,
             tornado_receipts: VecDeque::new(),
             skyfronts: None,
@@ -1253,6 +1263,89 @@ impl World {
         &self.craft_receipts
     }
 
+    pub fn footbridges(&self) -> Option<&footbridges::Footbridges> {
+        self.bridges.as_ref()
+    }
+
+    pub fn footbridge_sponsor(
+        &self,
+        wet: (u16, u16),
+        axis: footbridges::BridgeAxis,
+    ) -> Option<u32> {
+        let [a, b] = (footbridges::Footbridge {
+            id: 0,
+            spec: footbridges::BridgeSpec { town: 0, wet, axis },
+        })
+        .banks()?;
+        [a, b]
+            .into_iter()
+            .filter_map(|(x, y)| self.civilizations.owner_at(x, y))
+            .filter_map(|id| self.civilizations.towns().iter().find(|t| t.id == id))
+            .min_by_key(|t| (t.wood < FOOTBRIDGE_WOOD, t.id))
+            .map(|t| t.id)
+    }
+
+    pub fn bridge_live(&self, selected: footbridges::Footbridge) -> bool {
+        let Some(bridges) = self.footbridges() else {
+            return false;
+        };
+        let Some([a, _]) = selected.banks() else {
+            return false;
+        };
+        bridges.bridges().contains(&selected)
+            && bridges.allows(
+                a,
+                selected.spec.wet,
+                |x, y| self.cell(x, y),
+                |c| self.civilizations.bridge_bank_ok(selected.spec.town, c),
+            )
+    }
+
+    pub fn build_footbridge(&mut self, spec: footbridges::BridgeSpec) -> Result<u32, WorldError> {
+        use footbridges::{BridgeError, Footbridges};
+        let mut staged = match &self.bridges {
+            Some(value) => value.clone(),
+            None => Footbridges::new(self.side).map_err(WorldError::FootbridgeRejected)?,
+        };
+        let plan = staged
+            .plan(
+                spec,
+                |x, y| self.cell(x, y),
+                |c| self.civilizations.bridge_bank_ok(spec.town, c),
+            )
+            .map_err(WorldError::FootbridgeRejected)?;
+        let banks = footbridges::Footbridge { id: 0, spec }
+            .banks()
+            .ok_or(WorldError::FootbridgeRejected(BridgeError::Boundary))?;
+        let id = staged
+            .commit(plan, || {
+                self.civilizations.try_pay_footbridge(spec.town, banks)
+            })
+            .map_err(WorldError::FootbridgeRejected)?;
+        self.bridges = Some(staged);
+        Ok(id)
+    }
+
+    pub fn launch_bridge_caravan(
+        &mut self,
+        origin: u32,
+        destination: u32,
+        bridge: u32,
+    ) -> Result<u32, WorldError> {
+        let bridges = self.bridges.as_ref().ok_or(WorldError::FootbridgeRejected(
+            footbridges::BridgeError::InvalidBinding,
+        ))?;
+        let surface = &self.surface;
+        let id = self
+            .civilizations
+            .launch_bridged_caravan(origin, destination, bridge, bridges, |x, y| {
+                surface.get_cell(i32::from(x), i32::from(y))
+            })
+            .map_err(WorldError::CaravanRejected)?;
+        self.bridged_caravans.insert(id, bridge);
+        Ok(id)
+    }
+
     pub fn road_trails(&self) -> Option<&road_traffic::RoadTraffic> {
         self.trails.as_ref()
     }
@@ -1602,6 +1695,11 @@ impl World {
                 .collect();
             let terrain = std::cell::RefCell::new(&mut self.surface);
             let industry = &self.industry;
+            let bridge_paths = self
+                .bridges
+                .as_ref()
+                .filter(|_| !self.bridged_caravans.is_empty())
+                .map(|bridges| (bridges, &self.bridged_caravans));
             let trails = &mut self.trails;
             let side = self.side;
             let mut road_error = None;
@@ -1623,7 +1721,11 @@ impl World {
                         }
                     }
                 },
+                bridge_paths,
             );
+            let civ = &self.civilizations;
+            self.bridged_caravans
+                .retain(|id, _| civ.caravans().iter().any(|caravan| caravan.id == *id));
             if let Some(error) = road_error {
                 return Err(WorldError::RoadTrafficRejected(error));
             }
@@ -1854,6 +1956,17 @@ impl World {
             out.extend_from_slice(b"TRAL");
             out.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
             out.extend_from_slice(&bytes);
+        }
+        if let Some(bridges) = self.footbridges() {
+            let bytes = bridges.encode();
+            out.extend_from_slice(b"BFBR");
+            out.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
+            out.extend_from_slice(&bytes);
+            out.push(self.bridged_caravans.len() as u8);
+            for (caravan, bridge) in &self.bridged_caravans {
+                out.extend_from_slice(&caravan.to_le_bytes());
+                out.extend_from_slice(&bridge.to_le_bytes());
+            }
         }
         Ok(out)
     }

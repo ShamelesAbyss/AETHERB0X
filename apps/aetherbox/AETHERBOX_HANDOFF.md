@@ -376,3 +376,13 @@ or merely planned edge is not. The portable journal reconstructs the
 ordered traffic history exactly, with a deterministic cap of 256 edges.
 Drawn edges recheck live dry ground, heat, ice, and slope. Roads do not
 yet change pathfinding, travel speed, reserves, or private-cache support.
+
+Towns offers an east–west or north–south timber footbridge over a single
+shallow tile. A live town with a bank in its territory pays two real timber;
+the tile keeps its water. A separate Bridge Caravan tool selects a live
+bridge, the origin, and the destination before launching the original
+crew and paid cargo. The legacy land route does not use new bridges.
+The span closes with flooding, ice, fire, or unsafe banks. Existing sea
+and routine worker routes still see the unmodified terrain. The portable
+journal preserves construction and the selected crossing; bridge histories
+use journal replay rather than the optional private fast cache.

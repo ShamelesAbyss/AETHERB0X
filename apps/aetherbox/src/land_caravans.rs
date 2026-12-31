@@ -13,6 +13,7 @@ const MAX_SLOPE_CM: u32 = 145;
 const PROVISIONS: u16 = 2;
 const PARCEL: u16 = 2;
 const BLOCK_BEFORE_RETURN: u8 = 3;
+type TerrainQuery<'a> = dyn Fn(u16, u16) -> Option<EntropyCell> + 'a;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CaravanError {
@@ -196,6 +197,34 @@ impl LandCaravans {
         destination: u32,
         terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
     ) -> Result<u32, CaravanError> {
+        self.launch_using(civ, origin, destination, |side, start, end, traits| {
+            route(side, start, end, &terrain, traits)
+        })
+    }
+
+    /// Use exactly one chosen wet midpoint. All other edges are ordinary
+    /// routes and a failed path never spends provisions or reserves a worker.
+    pub fn launch_bridged(
+        &mut self,
+        civ: &mut Civilizations,
+        origin: u32,
+        destination: u32,
+        midpoint: Tile,
+        terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
+        crossing: impl Fn(Tile, Tile, &TerrainQuery<'_>, super::Traits) -> bool,
+    ) -> Result<u32, CaravanError> {
+        self.launch_using(civ, origin, destination, |side, start, end, traits| {
+            bridge_route(side, start, end, midpoint, &terrain, traits, crossing)
+        })
+    }
+
+    fn launch_using(
+        &mut self,
+        civ: &mut Civilizations,
+        origin: u32,
+        destination: u32,
+        plan: impl FnOnce(u16, Tile, Tile, super::Traits) -> Option<Vec<Tile>>,
+    ) -> Result<u32, CaravanError> {
         let a = civ.index(origin).ok_or(CaravanError::MissingTown)?;
         let b = civ.index(destination).ok_or(CaravanError::MissingTown)?;
         let [from, to] = [civ.towns[a], civ.towns[b]];
@@ -228,14 +257,8 @@ impl LandCaravans {
             return Err(CaravanError::NoSupplies);
         }
         let start = (from.x, from.y);
-        let route = route(
-            civ.side,
-            start,
-            (to.x, to.y),
-            &terrain,
-            from.culture.traits(),
-        )
-        .ok_or(CaravanError::NoRoute)?;
+        let route = plan(civ.side, start, (to.x, to.y), from.culture.traits())
+            .ok_or(CaravanError::NoRoute)?;
         let actor = civ
             .workers
             .iter_mut()
@@ -285,7 +308,17 @@ impl LandCaravans {
         &mut self,
         civ: &mut Civilizations,
         terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
+        crossed: impl FnMut(Tile, Tile),
+    ) {
+        self.step_with_crossings(civ, terrain, crossed, |_, _, _, _, _| false);
+    }
+
+    pub fn step_with_crossings(
+        &mut self,
+        civ: &mut Civilizations,
+        terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
         mut crossed: impl FnMut(Tile, Tile),
+        crossing: impl Fn(u32, Tile, Tile, &TerrainQuery<'_>, super::Traits) -> bool,
     ) {
         let tick = civ.tick;
         if tick <= self.tick {
@@ -330,7 +363,9 @@ impl LandCaravans {
             let check_landing = next == last && !c.returning;
             let receiver = civ.towns[b];
             if reserved.contains(&target)
-                || !legal_edge(c.position, target, &terrain, traits)
+                || !(legal_edge(c.position, target, &terrain, traits)
+                    || (super::distance(c.position, target) == 1
+                        && crossing(c.id, c.position, target, &terrain, traits)))
                 || (check_landing
                     && (receiver.stone < PARCEL
                         || receiver.wood > MAX_STOCK - PARCEL
@@ -423,6 +458,17 @@ fn route(
     terrain: &impl Fn(u16, u16) -> Option<EntropyCell>,
     traits: super::Traits,
 ) -> Option<Vec<Tile>> {
+    route_avoiding(side, start, end, terrain, traits, |_| false)
+}
+
+fn route_avoiding(
+    side: u16,
+    start: Tile,
+    end: Tile,
+    terrain: &impl Fn(u16, u16) -> Option<EntropyCell>,
+    traits: super::Traits,
+    avoid: impl Fn(Tile) -> bool,
+) -> Option<Vec<Tile>> {
     if super::distance(start, end) > MAX_ROUTE as u32 || ground(start, terrain, traits).is_none() {
         return None;
     }
@@ -453,6 +499,7 @@ fn route(
             if x >= side
                 || y >= side
                 || prev.contains_key(&next)
+                || avoid(next)
                 || !legal_edge(p, next, terrain, traits)
             {
                 continue;
@@ -465,6 +512,75 @@ fn route(
         }
     }
     None
+}
+
+fn bridge_route(
+    side: u16,
+    start: Tile,
+    end: Tile,
+    midpoint: Tile,
+    terrain: &impl Fn(u16, u16) -> Option<EntropyCell>,
+    traits: super::Traits,
+    crossing: impl Fn(Tile, Tile, &TerrainQuery<'_>, super::Traits) -> bool,
+) -> Option<Vec<Tile>> {
+    let (x, y) = midpoint;
+    if x >= side
+        || y >= side
+        || midpoint == start
+        || midpoint == end
+        || !terrain(x, y).is_some_and(|c| c.water_mu > 32)
+    {
+        return None;
+    }
+    let mut best: Option<Vec<Tile>> = None;
+    // One direction across each axis, then the reverse. The callback owns
+    // actual bridge existence and terrain authorization, not this search.
+    for (dx, dy) in [(0i16, -1i16), (-1, 0), (1, 0), (0, 1)] {
+        let (Some(ax), Some(ay), Some(bx), Some(by)) = (
+            x.checked_add_signed(dx),
+            y.checked_add_signed(dy),
+            x.checked_add_signed(-dx),
+            y.checked_add_signed(-dy),
+        ) else {
+            continue;
+        };
+        let (a, b) = ((ax, ay), (bx, by));
+        if ax >= side
+            || ay >= side
+            || bx >= side
+            || by >= side
+            || a == end
+            || b == start
+            || ground(a, terrain, traits).is_none()
+            || ground(b, terrain, traits).is_none()
+            || !crossing(a, midpoint, terrain, traits)
+            || !crossing(midpoint, b, terrain, traits)
+            || !crossing(b, midpoint, terrain, traits)
+            || !crossing(midpoint, a, terrain, traits)
+        {
+            continue;
+        }
+        let Some(mut route) = route_avoiding(side, start, a, terrain, traits, |p| {
+            p == midpoint || p == b || p == end
+        }) else {
+            continue;
+        };
+        let Some(tail) = route_avoiding(side, b, end, terrain, traits, |p| {
+            p == midpoint || route.contains(&p)
+        }) else {
+            continue;
+        };
+        route.push(midpoint);
+        route.extend(tail);
+        if route.len() <= MAX_ROUTE + 1
+            && best
+                .as_ref()
+                .map_or(true, |prev| (route.len(), &route) < (prev.len(), prev))
+        {
+            best = Some(route);
+        }
+    }
+    best
 }
 
 #[cfg(test)]
@@ -513,6 +629,99 @@ mod tests {
             (c.towns[0].wood, c.towns[0].stone),
             (c.towns[1].wood, c.towns[1].stone),
         ]
+    }
+
+    #[test]
+    fn exact_bridge_crossing_reserves_live_crew_and_barters_only_once() {
+        let mut surface = terrain();
+        let mid = (12, 12);
+        surface
+            .set_cell(
+                12,
+                12,
+                EntropyCell {
+                    material: EntropyMaterial::Sand,
+                    water_mu: 120,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let tile = |x, y| surface.get_cell(i32::from(x), i32::from(y));
+        let mut civ = start(&surface);
+        civ.decree(1, 2, Decree::Alliance).unwrap();
+        let mut caravans = LandCaravans::default();
+        let before = stores(&civ);
+        let funds = civ.towns[0].food;
+        assert_eq!(
+            caravans.launch(&mut civ, 1, 2, tile),
+            Err(CaravanError::NoRoute)
+        );
+        assert_eq!(
+            caravans.launch_bridged(&mut civ, 1, 2, mid, tile, |_, _, _, _| false),
+            Err(CaravanError::NoRoute)
+        );
+        assert_eq!(stores(&civ), before);
+        assert_eq!(civ.towns[0].food, funds);
+
+        let allows = |a, b, t: &TerrainQuery<'_>, _: super::super::Traits| {
+            ((a == mid && matches!(b, (11, 12) | (13, 12)))
+                || (b == mid && matches!(a, (11, 12) | (13, 12))))
+                && t(mid.0, mid.1).is_some_and(|c| c.water_mu == 120)
+        };
+        let id = caravans
+            .launch_bridged(&mut civ, 1, 2, mid, tile, allows)
+            .unwrap();
+        assert_eq!(
+            caravans.active()[0].route(),
+            &[
+                (9, 12),
+                (10, 12),
+                (11, 12),
+                mid,
+                (13, 12),
+                (14, 12),
+                (15, 12)
+            ]
+        );
+        let crew = caravans.active()[0].crew;
+        let mut crossed = Vec::new();
+        for tick in 1..=13 {
+            civ.tick = tick;
+            caravans.step_with_crossings(
+                &mut civ,
+                tile,
+                |a, b| crossed.push((a, b)),
+                |i, a, b, t, traits| i == id && tick != 3 && allows(a, b, t, traits),
+            );
+            if tick == 3 {
+                assert_eq!(caravans.active()[0].position, (11, 12));
+                assert_eq!(stores(&civ), [(2, 4), (4, 4)]);
+            }
+        }
+        assert!(caravans.active().is_empty());
+        assert_eq!(stores(&civ), [(2, 6), (6, 2)]);
+        assert_eq!(civ.towns[0].food, funds - PROVISIONS);
+        assert_eq!(
+            caravans
+                .events()
+                .filter(|e| e.kind == CaravanEventKind::Exchanged)
+                .count(),
+            1
+        );
+        assert_eq!(
+            crossed
+                .iter()
+                .filter(|(a, b)| *a == mid || *b == mid)
+                .count(),
+            4
+        );
+        let worker = civ
+            .workers()
+            .iter()
+            .find(|worker| worker.id == crew)
+            .unwrap();
+        assert_eq!((worker.x, worker.y), (9, 12));
+        assert_eq!(tile(mid.0, mid.1).unwrap().water_mu, 120);
     }
 
     #[test]

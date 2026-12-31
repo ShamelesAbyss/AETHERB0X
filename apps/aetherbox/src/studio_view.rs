@@ -291,6 +291,7 @@ pub fn build_studio_frame(
         GroundDetail {
             relief: true,
             paths: None,
+            bridges: &[],
         },
         get,
         overlays,
@@ -300,6 +301,7 @@ pub fn build_studio_frame(
 pub(crate) struct GroundDetail<'a> {
     pub relief: bool,
     pub paths: Option<&'a crate::road_traffic::RoadTraffic>,
+    pub bridges: &'a [crate::footbridge_art::BridgeVisual],
 }
 
 pub(crate) fn build_studio_frame_with_relief(
@@ -432,6 +434,18 @@ pub(crate) fn build_studio_frame_with_relief(
                 &mut ground,
             );
         }
+    }
+    if !detail.bridges.is_empty()
+        && ground.len() + crate::footbridge_art::MAX_QUADS <= MAX_FRAME_QUADS - OVERLAY_QUOTA
+    {
+        crate::footbridge_art::append(
+            side,
+            camera,
+            pane,
+            detail.bridges.iter().copied(),
+            &mut get,
+            &mut ground,
+        );
     }
     if pitch < MIN_SPRITE_PITCH {
         return ground;

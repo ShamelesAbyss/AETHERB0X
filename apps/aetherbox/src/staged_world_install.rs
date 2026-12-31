@@ -156,6 +156,8 @@ pub fn reopen_world(
         runes: land.runes.ok_or(InstallError::Missing(SectionTag::Rune))?,
         mire: land.mire.ok_or(InstallError::Missing(SectionTag::Mire))?,
         trails: None,
+        bridges: None,
+        bridged_caravans: Default::default(),
         tornadoes: None,
         tornado_receipts: Default::default(),
         skyfronts: land.skyfronts,

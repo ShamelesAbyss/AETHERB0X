@@ -42,6 +42,17 @@ fn world_frame(
                     .any(|t| t.residents > 0 && u64::from(t.id) == (o.stable_id & 0xffff_ffff))
         });
     }
+    let bridges: Vec<_> = state
+        .footbridges()
+        .into_iter()
+        .flat_map(|table| table.bridges())
+        .filter(|bridge| state.bridge_live(**bridge))
+        .map(|bridge| crate::footbridge_art::BridgeVisual {
+            tile: bridge.spec.wet,
+            east_west: bridge.spec.axis == crate::footbridges::BridgeAxis::EastWest,
+            degraded: false,
+        })
+        .collect();
     let mut frame = crate::studio_view::build_studio_frame_with_relief(
         state.side(),
         camera,
@@ -54,6 +65,7 @@ fn world_frame(
             } else {
                 None
             },
+            bridges: &bridges,
         },
         |x, y| state.cell(x, y),
         overlays,
@@ -1194,6 +1206,37 @@ impl WorldUi {
                             },
                         )?;
                         self.hud.finish_naval();
+                        Ok(Tap::Action(receipt))
+                    }
+                };
+            }
+            Action::BuildFootbridge(_) => {
+                let Some(spec) = self.hud.footbridge_spec(state, x, y) else {
+                    return Ok(Tap::Outside);
+                };
+                Command::BuildFootbridge(spec)
+            }
+            Action::BridgeCaravan => {
+                use crate::hud::BridgeCaravanTap;
+                return match self.hud.bridge_caravan_tap(state, x, y) {
+                    BridgeCaravanTap::Inactive
+                    | BridgeCaravanTap::MissingBridge
+                    | BridgeCaravanTap::MissingTown => Ok(Tap::Outside),
+                    BridgeCaravanTap::Bridge(_) | BridgeCaravanTap::Origin(_) => Ok(Tap::Consumed),
+                    BridgeCaravanTap::Destination {
+                        origin,
+                        destination,
+                        bridge,
+                    } => {
+                        let receipt = journal.commit(
+                            state,
+                            Command::BridgeCaravan {
+                                origin,
+                                destination,
+                                bridge,
+                            },
+                        )?;
+                        self.hud.finish_bridge_caravan();
                         Ok(Tap::Action(receipt))
                     }
                 };

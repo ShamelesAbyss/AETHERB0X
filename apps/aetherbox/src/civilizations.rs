@@ -259,6 +259,11 @@ impl Culture {
     }
 }
 
+type BridgePermissions<'a> = (
+    &'a crate::footbridges::Footbridges,
+    &'a std::collections::BTreeMap<u32, u32>,
+);
+
 pub const VOYAGE_WOOD: u16 = 6;
 pub const VOYAGE_FOOD: u16 = 4;
 pub const SUPPLY_FOOD: u16 = 12;
@@ -1304,6 +1309,57 @@ impl Civilizations {
         self.voyages.iter().any(|v| v.passenger == id) || self.land_caravans.crew_is_away(id)
     }
 
+    pub(crate) fn bridge_bank_ok(&self, town: u32, cell: &EntropyCell) -> bool {
+        self.index(town).is_some_and(|i| {
+            self.towns[i].residents > 0 && safe(cell, self.towns[i].culture.traits())
+        })
+    }
+
+    pub(crate) fn try_pay_footbridge(&mut self, town: u32, banks: [(u16, u16); 2]) -> bool {
+        let Some(i) = self.index(town) else {
+            return false;
+        };
+        if self.towns[i].residents == 0
+            || self.towns[i].wood < crate::FOOTBRIDGE_WOOD
+            || !banks
+                .into_iter()
+                .any(|(x, y)| self.owner_at(x, y) == Some(town))
+        {
+            return false;
+        }
+        self.towns[i].wood -= crate::FOOTBRIDGE_WOOD;
+        true
+    }
+
+    pub(crate) fn launch_bridged_caravan(
+        &mut self,
+        origin: u32,
+        destination: u32,
+        bridge_id: u32,
+        bridges: &crate::footbridges::Footbridges,
+        terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
+    ) -> Result<u32, CaravanError> {
+        let bridge = bridges
+            .bridges()
+            .iter()
+            .find(|b| b.id == bridge_id)
+            .ok_or(CaravanError::NoRoute)?;
+        let mid = bridge.spec.wet;
+        let mut caravans = std::mem::take(&mut self.land_caravans);
+        let result = caravans.launch_bridged(
+            self,
+            origin,
+            destination,
+            mid,
+            terrain,
+            |from, to, sample, traits| {
+                (from == mid || to == mid) && bridges.allows(from, to, sample, |c| safe(c, traits))
+            },
+        );
+        self.land_caravans = caravans;
+        result
+    }
+
     pub fn launch_caravan(
         &mut self,
         origin: u32,
@@ -1547,7 +1603,7 @@ impl Civilizations {
         equipment: impl Fn(u32) -> crate::industry::Equipment,
         harvest: impl FnMut(u16, u16, Job, u16) -> u16,
     ) {
-        self.step_measured_paths(tick, terrain, equipment, harvest, |_, _| {});
+        self.step_measured_paths(tick, terrain, equipment, harvest, |_, _| {}, None);
     }
 
     pub(crate) fn step_measured_paths(
@@ -1557,6 +1613,7 @@ impl Civilizations {
         equipment: impl Fn(u32) -> crate::industry::Equipment,
         mut harvest: impl FnMut(u16, u16, Job, u16) -> u16,
         crossed: impl FnMut((u16, u16), (u16, u16)),
+        bridge_paths: Option<BridgePermissions<'_>>,
     ) {
         if tick <= self.tick {
             return;
@@ -1749,7 +1806,25 @@ impl Civilizations {
         }
         if self.land_caravans.has_history() {
             let mut caravans = std::mem::take(&mut self.land_caravans);
-            caravans.step(self, &terrain, crossed);
+            if let Some((bridges, choices)) = bridge_paths {
+                caravans.step_with_crossings(
+                    self,
+                    &terrain,
+                    crossed,
+                    |caravan, from, to, sample, traits| {
+                        choices
+                            .get(&caravan)
+                            .and_then(|id| bridges.bridges().iter().find(|v| v.id == *id))
+                            .is_some_and(|bridge| {
+                                let mid = bridge.spec.wet;
+                                (from == mid || to == mid)
+                                    && bridges.allows(from, to, sample, |c| safe(c, traits))
+                            })
+                    },
+                );
+            } else {
+                caravans.step(self, &terrain, crossed);
+            }
             self.land_caravans = caravans;
         }
         if tick % 3 == 0 {

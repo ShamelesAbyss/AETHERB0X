@@ -7,6 +7,7 @@ use crate::{
     civilizations::{Culture, Decree, VoyagePurpose},
     crop_plots::CropReceipt,
     exotics::Recipe,
+    footbridges::{BridgeAxis, BridgeSpec, Footbridge},
     gales::Spin,
     godcraft::{self, ChanceReceipt, PullReceipt},
     journal::Brush,
@@ -228,6 +229,8 @@ pub enum Action {
     HarvestCrop,
     Naval(VoyagePurpose),
     Caravan,
+    BuildFootbridge(BridgeAxis),
+    BridgeCaravan,
     Uplift,
     RecallCaravan,
     Diplomacy(Decree),
@@ -278,6 +281,30 @@ pub enum CaravanTap {
     MissingTown,
     Origin(u32),
     Destination { origin: u32, destination: u32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BridgeCaravanTap {
+    Inactive,
+    MissingBridge,
+    Bridge(u32),
+    MissingTown,
+    Origin(u32),
+    Destination {
+        origin: u32,
+        destination: u32,
+        bridge: u32,
+    },
+}
+
+pub fn footbridge_target(world: &World, x: u16, y: u16) -> Option<Footbridge> {
+    world
+        .footbridges()?
+        .bridges()
+        .iter()
+        .copied()
+        .filter(|b| b.spec.wet == (x, y) && world.bridge_live(*b))
+        .min_by_key(|b| b.id)
 }
 
 pub fn caravan_target(world: &World, x: u16, y: u16) -> Option<u32> {
@@ -389,6 +416,10 @@ pub enum ActionResult {
     NavalOrigin(u32),
     NavalLaunched(VoyagePurpose),
     CaravanOrigin(u32),
+    FootbridgeBuilt(u32),
+    BridgeSelected(u32),
+    BridgeCaravanOrigin(u32),
+    BridgeCaravanLaunched(u32),
     CaravanLaunched(u32),
     CaravanRecalled(u32),
     DiplomacyOrigin(u32),
@@ -503,6 +534,8 @@ pub struct Hud {
     direction: Direction,
     brush: Option<Brush>,
     naval_origin: Option<u32>,
+    bridge_caravan_bridge: Option<Footbridge>,
+    bridge_caravan_origin: Option<u32>,
     diplomacy_origin: Option<u32>,
     paused: bool,
     scene_page_ready: bool,
@@ -520,6 +553,8 @@ impl Default for Hud {
             direction: Direction::East,
             brush: None,
             naval_origin: None,
+            bridge_caravan_bridge: None,
+            bridge_caravan_origin: None,
             diplomacy_origin: None,
             paused: true,
             scene_page_ready: false,
@@ -768,6 +803,15 @@ fn entries(category: Category, paused: bool, scene_page_ready: bool) -> Vec<Entr
                 (Select(Action::PlantCrop), "Plant crop"),
                 (Select(Action::HarvestCrop), "Harvest crop"),
                 (Select(Action::Uplift), "Found Lantern Kin"),
+                (
+                    Select(Action::BuildFootbridge(BridgeAxis::EastWest)),
+                    "Bridge E-W",
+                ),
+                (
+                    Select(Action::BuildFootbridge(BridgeAxis::NorthSouth)),
+                    "Bridge N-S",
+                ),
+                (Select(Action::BridgeCaravan), "Bridge caravan"),
             ])
             .collect(),
         Category::Ages => Age::ALL
@@ -1006,6 +1050,60 @@ impl Hud {
         }
     }
 
+    pub fn footbridge_spec(self, world: &World, x: u16, y: u16) -> Option<BridgeSpec> {
+        let Action::BuildFootbridge(axis) = self.selected else {
+            return None;
+        };
+        let wet = (x, y);
+        let town = world.footbridge_sponsor(wet, axis)?;
+        Some(BridgeSpec { town, wet, axis })
+    }
+
+    pub fn bridge_caravan_bridge(self) -> Option<u32> {
+        self.bridge_caravan_bridge.map(|b| b.id)
+    }
+
+    pub fn bridge_caravan_origin(self) -> Option<u32> {
+        self.bridge_caravan_origin
+    }
+
+    pub fn finish_bridge_caravan(&mut self) {
+        self.bridge_caravan_bridge = None;
+        self.bridge_caravan_origin = None;
+    }
+
+    /// First select the exact live span, then the paying origin, then a
+    /// separate live destination. No world transactions before the last tap.
+    /// A rejected native launch leaves the route selection available to retry.
+    pub fn bridge_caravan_tap(&mut self, world: &World, x: u16, y: u16) -> BridgeCaravanTap {
+        if self.selected != Action::BridgeCaravan {
+            return BridgeCaravanTap::Inactive;
+        }
+        if self
+            .bridge_caravan_bridge
+            .is_some_and(|b| !world.bridge_live(b))
+        {
+            self.finish_bridge_caravan();
+        }
+        if let Some(span) = footbridge_target(world, x, y) {
+            self.bridge_caravan_bridge = Some(span);
+            self.bridge_caravan_origin = None;
+            return BridgeCaravanTap::Bridge(span.id);
+        }
+        let Some(span) = self.bridge_caravan_bridge else {
+            return BridgeCaravanTap::MissingBridge;
+        };
+        match pick_town_pair(&mut self.bridge_caravan_origin, world, x, y) {
+            TownPairTap::MissingTown => BridgeCaravanTap::MissingTown,
+            TownPairTap::Origin(id) => BridgeCaravanTap::Origin(id),
+            TownPairTap::Pair(origin, destination) => BridgeCaravanTap::Destination {
+                origin,
+                destination,
+                bridge: span.id,
+            },
+        }
+    }
+
     pub fn diplomacy_origin(self) -> Option<u32> {
         self.diplomacy_origin
     }
@@ -1107,6 +1205,9 @@ impl Hud {
             Naval(VoyagePurpose::Raid) => "Raid",
             Naval(VoyagePurpose::Supply) => "Supply voyage",
             Caravan => "Land caravan",
+            BuildFootbridge(BridgeAxis::EastWest) => "Bridge E-W",
+            BuildFootbridge(BridgeAxis::NorthSouth) => "Bridge N-S",
+            BridgeCaravan => "Bridge caravan",
             Uplift => "Found Lantern Kin",
             RecallCaravan => "Recall caravan",
             Diplomacy(Decree::Truce) => "Truce",
@@ -1130,6 +1231,10 @@ impl Hud {
         let hint = match self.selected {
             Naval(_) | Caravan if self.naval_origin.is_some() => "Tap destination town",
             Caravan => "Tap trade origin",
+            BuildFootbridge(_) => "Tap shallow channel",
+            BridgeCaravan if self.bridge_caravan_origin.is_some() => "Tap destination town",
+            BridgeCaravan if self.bridge_caravan_bridge.is_some() => "Tap trade origin",
+            BridgeCaravan => "Tap live bridge",
             Uplift => "Tap a healthy adult Lantern Mycelith",
             RecallCaravan => "Tap outbound caravan",
             Naval(_) => "Tap origin town",
@@ -1227,6 +1332,17 @@ impl Hud {
                             "Pick trade town".into()
                         } else {
                             "Pick trade origin".into()
+                        }
+                    }
+                    Target::Select(Action::BridgeCaravan)
+                        if self.selected == Action::BridgeCaravan =>
+                    {
+                        if self.bridge_caravan_origin.is_some() {
+                            "Pick trade town".into()
+                        } else if self.bridge_caravan_bridge.is_some() {
+                            "Pick trade origin".into()
+                        } else {
+                            "Pick live bridge".into()
                         }
                     }
                     Target::Select(Action::Diplomacy(decree))
@@ -1333,6 +1449,7 @@ impl Hud {
                 if self.category == cat {
                     self.open = !self.open;
                 } else {
+                    self.finish_bridge_caravan();
                     self.category = cat;
                     self.open = true;
                 }
@@ -1342,11 +1459,15 @@ impl Hud {
                 if self.selected != action
                     || matches!(
                         action,
-                        Action::Naval(_) | Action::Diplomacy(_) | Action::Caravan
+                        Action::Naval(_)
+                            | Action::Diplomacy(_)
+                            | Action::Caravan
+                            | Action::BridgeCaravan
                     )
                 {
                     self.finish_naval();
                     self.finish_diplomacy();
+                    self.finish_bridge_caravan();
                 }
                 self.selected = action;
             }
@@ -1563,6 +1684,28 @@ impl Hud {
                     ActionResult::CaravanLaunched(id)
                 }
                 CaravanTap::Inactive | CaravanTap::MissingTown => ActionResult::Rejected,
+            },
+            Action::BuildFootbridge(_) => {
+                let Some(spec) = self.footbridge_spec(world, x, y) else {
+                    return Ok(ActionResult::Rejected);
+                };
+                ActionResult::FootbridgeBuilt(world.build_footbridge(spec)?)
+            }
+            Action::BridgeCaravan => match self.bridge_caravan_tap(world, x, y) {
+                BridgeCaravanTap::Bridge(id) => ActionResult::BridgeSelected(id),
+                BridgeCaravanTap::Origin(id) => ActionResult::BridgeCaravanOrigin(id),
+                BridgeCaravanTap::Destination {
+                    origin,
+                    destination,
+                    bridge,
+                } => {
+                    let id = world.launch_bridge_caravan(origin, destination, bridge)?;
+                    self.finish_bridge_caravan();
+                    ActionResult::BridgeCaravanLaunched(id)
+                }
+                BridgeCaravanTap::Inactive
+                | BridgeCaravanTap::MissingBridge
+                | BridgeCaravanTap::MissingTown => ActionResult::Rejected,
             },
             Action::RecallCaravan => {
                 let Some(id) = caravan_target(world, x, y) else {
@@ -3734,6 +3877,119 @@ mod tests {
         assert!(receipt.food > 0);
         assert_eq!(crop_target(&w, 17, 16), None);
     }
+    #[test]
+    fn town_bridge_tools_stage_exact_span_then_retry_without_early_debit() {
+        let pane = [702, 438];
+        let mut w = World::new(4507, crate::Preset::BoxWorld, 64).unwrap();
+        let origin = w.found(Culture::Dawnfolk, 27, 30).unwrap();
+        let destination = w.found(Culture::Dawnfolk, 35, 30).unwrap();
+        let wet = (30, 30);
+        let tick = w.tick();
+        w.apply(Input {
+            tick,
+            x: wet.0,
+            y: wet.1,
+            tool: Tool::Rain,
+        })
+        .unwrap();
+        powers::apply_shaped(
+            &mut w,
+            PowerInput {
+                tick,
+                x: wet.0,
+                y: wet.1,
+                power: Power::Dryspell,
+                direction: Direction::East,
+            },
+            BrushShape::Point,
+            0,
+            Intensity::Steady,
+        )
+        .unwrap();
+
+        let mut hud = Hud {
+            category: Category::Towns,
+            selected: Action::BuildFootbridge(BridgeAxis::EastWest),
+            ..Default::default()
+        };
+        let listed = entries(Category::Towns, true, false);
+        assert!(matches!(
+            listed[listed.len() - 3].0,
+            Target::Select(Action::BuildFootbridge(BridgeAxis::EastWest))
+        ));
+        assert!(matches!(
+            listed[listed.len() - 2].0,
+            Target::Select(Action::BuildFootbridge(BridgeAxis::NorthSouth))
+        ));
+        assert!(matches!(
+            listed[listed.len() - 1].0,
+            Target::Select(Action::BridgeCaravan)
+        ));
+        let initial_wood = w.civilizations().towns()[0].wood;
+        assert_eq!(
+            hud.footbridge_spec(&w, wet.0, wet.1),
+            Some(BridgeSpec {
+                town: origin,
+                wet,
+                axis: BridgeAxis::EastWest
+            })
+        );
+        let ActionResult::FootbridgeBuilt(bridge) = hud.dispatch(&mut w, wet.0, wet.1).unwrap()
+        else {
+            panic!("bridge absent")
+        };
+        assert_eq!(
+            w.civilizations().towns()[0].wood,
+            initial_wood - crate::FOOTBRIDGE_WOOD
+        );
+        hud.selected = Action::BridgeCaravan;
+        let baseline = w.canonical_bytes().unwrap();
+        assert_eq!(
+            hud.bridge_caravan_tap(&w, 27, 30),
+            BridgeCaravanTap::MissingBridge
+        );
+        assert_eq!(
+            hud.dispatch(&mut w, wet.0, wet.1).unwrap(),
+            ActionResult::BridgeSelected(bridge)
+        );
+        assert_eq!(
+            hud.dispatch(&mut w, 27, 30).unwrap(),
+            ActionResult::BridgeCaravanOrigin(origin)
+        );
+        assert_eq!(w.canonical_bytes().unwrap(), baseline);
+        assert!(hud.dispatch(&mut w, 35, 30).is_err());
+        assert_eq!(hud.bridge_caravan_bridge(), Some(bridge));
+        assert_eq!(hud.bridge_caravan_origin(), Some(origin));
+        assert_eq!(w.canonical_bytes().unwrap(), baseline);
+        w.decree(origin, destination, Decree::Alliance).unwrap();
+        assert!(matches!(
+            hud.dispatch(&mut w, 35, 30).unwrap(),
+            ActionResult::BridgeCaravanLaunched(_)
+        ));
+        assert_eq!(
+            (hud.bridge_caravan_bridge(), hud.bridge_caravan_origin()),
+            (None, None)
+        );
+
+        assert_eq!(
+            hud.bridge_caravan_tap(&w, wet.0, wet.1),
+            BridgeCaravanTap::Bridge(bridge)
+        );
+        assert_eq!(
+            hud.bridge_caravan_tap(&w, 27, 30),
+            BridgeCaravanTap::Origin(origin)
+        );
+        hit(
+            TargetMatching(|t| matches!(t, Target::Category(Category::Land))),
+            &mut hud,
+            pane,
+        );
+        assert_eq!(
+            (hud.bridge_caravan_bridge(), hud.bridge_caravan_origin()),
+            (None, None)
+        );
+    }
+
     #[test]
     fn land_caravan_menu_keeps_failed_staged_origin_and_recalls_actual_outbound_tile() {
         fn choose(hud: &mut Hud, pane: [u16; 2], wanted: Action) {

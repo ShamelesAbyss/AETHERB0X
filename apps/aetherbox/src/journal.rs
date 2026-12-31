@@ -32,6 +32,12 @@ pub struct Brush {
 #[allow(clippy::large_enum_variant)] // Import owns fixed bytes; no borrowed data or extra allocation.
 pub enum Command {
     Tornado(crate::tornadoes::StormSpec),
+    BuildFootbridge(crate::footbridges::BridgeSpec),
+    BridgeCaravan {
+        origin: u32,
+        destination: u32,
+        bridge: u32,
+    },
     Skyfront(crate::skyfronts::FrontSpec),
     AgeCycle(bool),
     Supply {
@@ -199,6 +205,7 @@ pub enum Command {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Receipt {
     Tornado(u32),
+    FootbridgeBuilt(u32),
     Skyfront(u32),
     AgeCycle(bool),
     Fortified,
@@ -562,6 +569,27 @@ fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
                 Err(JournalError::InvalidRecord)
             }
         }
+        Command::BuildFootbridge(spec) => {
+            if spec.town == 0 {
+                return Err(JournalError::InvalidRecord);
+            }
+            spec.wet
+        }
+        Command::BridgeCaravan {
+            origin,
+            destination,
+            bridge,
+        } => {
+            return if origin != 0
+                && destination != 0
+                && origin != destination
+                && (1..=crate::footbridges::MAX_BRIDGES as u32).contains(&bridge)
+            {
+                Ok(())
+            } else {
+                Err(JournalError::InvalidRecord)
+            };
+        }
         Command::Tornado(spec) => {
             use crate::tornadoes::{MAX_RADIUS, MAX_STEPS, MIN_RADIUS};
             if !(MIN_RADIUS..=MAX_RADIUS).contains(&spec.radius)
@@ -757,6 +785,12 @@ fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
 fn apply(w: &mut World, e: Entry) -> Result<Receipt, JournalError> {
     let tick = e.tick;
     Ok(match e.command {
+        Command::BuildFootbridge(spec) => Receipt::FootbridgeBuilt(w.build_footbridge(spec)?),
+        Command::BridgeCaravan {
+            origin,
+            destination,
+            bridge,
+        } => Receipt::LandCaravan(w.launch_bridge_caravan(origin, destination, bridge)?),
         Command::Tornado(spec) => Receipt::Tornado(w.cast_tornado(spec)?),
         Command::Skyfront(spec) => Receipt::Skyfront(w.cast_skyfront(spec)?),
         Command::AgeCycle(enabled) => Receipt::AgeCycle(w.set_age_cycle(enabled)?),
@@ -1039,6 +1073,24 @@ fn encode_entry(e: Entry) -> [u8; RECORD] {
             out[16..24].copy_from_slice(&id.to_le_bytes());
             (31, 0, 0)
         }
+        Command::BuildFootbridge(spec) => {
+            out[13] = match spec.axis {
+                crate::footbridges::BridgeAxis::EastWest => 0,
+                crate::footbridges::BridgeAxis::NorthSouth => 1,
+            };
+            out[16..20].copy_from_slice(&spec.town.to_le_bytes());
+            (41, spec.wet.0, spec.wet.1)
+        }
+        Command::BridgeCaravan {
+            origin,
+            destination,
+            bridge,
+        } => {
+            out[13] = bridge as u8;
+            out[16..20].copy_from_slice(&origin.to_le_bytes());
+            out[20..24].copy_from_slice(&destination.to_le_bytes());
+            (42, 0, 0)
+        }
         Command::Tornado(spec) => {
             out[13] = encode_enum(&DIRECTIONS, spec.direction);
             out[14] = spec.spin as u8;
@@ -1308,6 +1360,20 @@ fn decode_entry(bytes: &[u8]) -> Result<Entry, JournalError> {
             value_permille: u16_at(bytes, 14),
         },
         38 => Command::LandCaravan {
+            origin: u32_at(bytes, 16),
+            destination: u32_at(bytes, 20),
+        },
+        41 => Command::BuildFootbridge(crate::footbridges::BridgeSpec {
+            wet: (x, y),
+            town: u32_at(bytes, 16),
+            axis: match bytes[13] {
+                0 => crate::footbridges::BridgeAxis::EastWest,
+                1 => crate::footbridges::BridgeAxis::NorthSouth,
+                _ => return Err(JournalError::InvalidRecord),
+            },
+        }),
+        42 => Command::BridgeCaravan {
+            bridge: u32::from(bytes[13]),
             origin: u32_at(bytes, 16),
             destination: u32_at(bytes, 20),
         },
