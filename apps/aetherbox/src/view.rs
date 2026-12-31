@@ -7,11 +7,17 @@ use eidolith_prometheus::{chroma::GrayScottField, png::encode_rgba_png};
 
 pub const MAX_FRAME_QUADS: usize = 16_384;
 const AXIS_BUDGET: u16 = 120;
+// The full-world button fits exactly; pinch can pull back far enough to
+// frame the board. The close limit describes geometry, not sprite fidelity.
+const OVERVIEW_FIT_RATIO: f32 = 0.80;
+const CLOSE_TILE_PIXELS: f32 = 288.0;
+const CLOSE_VISIBLE_TILES: f32 = 5.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
     center: [f32; 2],
     pitch: f32,
+    pane: [u16; 2],
 }
 
 impl Camera {
@@ -19,7 +25,28 @@ impl Camera {
         Self {
             center: [f32::from(side) * 0.5; 2],
             pitch: f32::from(pane[0].min(pane[1]).max(1)) / f32::from(side.max(1)),
+            pane,
         }
+    }
+
+    fn zoom_bounds(side: u16, pane: [u16; 2]) -> [f32; 2] {
+        let fit = Self::fit(side, pane).pitch;
+        let short_axis = f32::from(pane[0].min(pane[1]));
+        let close = CLOSE_TILE_PIXELS.max(short_axis / CLOSE_VISIBLE_TILES).max(fit);
+        [fit * OVERVIEW_FIT_RATIO, close]
+    }
+
+    /// Keep the world-space view and relative zoom when a fold or rotation
+    /// changes the render pane. An overview still frames the whole world.
+    pub fn resize(&mut self, side: u16, pane: [u16; 2]) {
+        if pane == self.pane || pane.contains(&0) {
+            return;
+        }
+        let ratio = Self::fit(side, pane).pitch / Self::fit(side, self.pane).pitch;
+        let [min, max] = Self::zoom_bounds(side, pane);
+        self.pitch = (self.pitch * ratio).clamp(min, max);
+        self.pane = pane;
+        self.clamp_center(side, pane);
     }
 
     fn clamp_center(&mut self, side: u16, pane: [u16; 2]) {
@@ -60,8 +87,8 @@ impl Camera {
         if !factor.is_finite() || factor <= 0.0 || !inside(pane, anchor) {
             return;
         }
-        let fit = Self::fit(side, pane).pitch;
-        let pitch = (self.pitch * factor).clamp(fit, fit.max(96.0));
+        let [min, max] = Self::zoom_bounds(side, pane);
+        let pitch = (self.pitch * factor).clamp(min, max);
         for ((center, anchor), pixels) in self.center.iter_mut().zip(anchor).zip(pane) {
             let offset = anchor - f32::from(pixels) * 0.5;
             *center += offset / self.pitch - offset / pitch;
@@ -272,6 +299,60 @@ mod tests {
         cam.pan(side, pane, [100_000.0; 2]);
         assert_eq!(cam.hit(side, pane, [1.0, 1.0]), Some([0, 0]));
         assert_eq!(cam.hit(side, pane, [f32::NAN, 1.0]), None);
+    }
+
+    #[test]
+    fn fold_and_phone_can_zoom_three_times_closer_and_back_past_full_world() {
+        for pane in [[1976_u16, 1540], [1076, 1640], [320, 440]] {
+            let side = 128;
+            let center = pane.map(|pixels| f32::from(pixels) / 2.0);
+            let mut camera = Camera::fit(side, pane);
+            let initial_tile = camera.hit(side, pane, center);
+            camera.zoom_at(side, pane, center, 1000.0);
+            assert!(camera.pitch() >= 3.0 * 96.0);
+            assert!(f32::from(pane[0].min(pane[1])) / camera.pitch() <= CLOSE_VISIBLE_TILES);
+            assert_eq!(camera.hit(side, pane, center), initial_tile);
+            let anchor = [center[0] + 38.75, center[1] - 65.25];
+            let under_fingers = camera.hit(side, pane, anchor);
+            camera.zoom_at(side, pane, anchor, 0.8);
+            assert_eq!(camera.hit(side, pane, anchor), under_fingers);
+
+            camera.pan(side, pane, [-99999., -99999.]);
+            camera.zoom_at(side, pane, anchor, 0.00001);
+            assert_eq!(camera.pitch(), Camera::fit(side, pane).pitch() * OVERVIEW_FIT_RATIO);
+            let [left, top] = camera.origin(pane);
+            let span = f32::from(side) * camera.pitch();
+            assert!(left > 0.0 && top > 0.0);
+            assert_eq!(camera.hit(side, pane, [left + 0.25, top + 0.25]), Some([0, 0]));
+            assert_eq!(
+                camera.hit(side, pane, [left + span - 0.25, top + span - 0.25]),
+                Some([side - 1, side - 1])
+            );
+            assert_eq!(camera.hit(side, pane, [left - 0.25, top]), None);
+        }
+    }
+
+    #[test]
+    fn fold_resize_preserves_world_fit_and_interior_focus_without_drift() {
+        let side = 128;
+        let cover = [1076, 1640];
+        let inner = [1976, 1540];
+        let mut camera = Camera::fit(side, cover);
+        camera.resize(side, inner);
+        assert_eq!(camera, Camera::fit(side, inner));
+
+        camera.zoom_at(side, inner, [1010., 652.], 12.);
+        let focus = camera.center;
+        let original = camera;
+        for _ in 0..8 {
+            camera.resize(side, cover);
+            assert_eq!(camera.center, focus);
+            camera.resize(side, inner);
+            assert_eq!(camera.center, focus);
+        }
+        assert!((camera.pitch() - original.pitch()).abs() < 0.001);
+        camera.resize(side, [0, 1640]);
+        assert_eq!(camera.pane, inner);
     }
 
     #[test]

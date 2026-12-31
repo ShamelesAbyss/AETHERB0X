@@ -5,6 +5,10 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.res.ColorStateList;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -13,6 +17,8 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.text.TextUtils;
+import android.view.Gravity;
 import android.util.AtomicFile;
 import android.view.Choreographer;
 import android.view.MotionEvent;
@@ -53,8 +59,10 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private SurfaceView board;
     private LinearLayout rootLayout;
     private TextView status;
-    private Button play, speedButton, audioButton, studioPoseButton;
-    private LinearLayout simRow, fileRow, studioRow;
+    private Button play, studioPoseButton;
+    private LinearLayout simRow, studioRow;
+    private static final int SHELL=0xff11191d, PAPER=0xffeedbc0, BRASS=0xffd9a762;
+    private String statusDetail;
     private volatile boolean studioOpen, recoveringStudioRenderer;
     private volatile int studioPose;
     private SoundscapePlayer audio;
@@ -250,7 +258,6 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         final int request=++audioRequest;
         audioOptIn=false;
         if(!enable)audio.setEnabled(false);
-        audioButton.setText(enable?"Sound on":"Sound off");
         work.post(()->{
             if(request!=audioRequest||destroyed)return;
             if(nativeHost!=0)cue(nativeHost,false);
@@ -258,11 +265,17 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             if(request!=audioRequest||destroyed)return;
             audio.setEnabled(enable);
             audioOptIn=enable;
+            announce(enable?"Sound enabled":"Sound muted");
         });
     }
     private void updatePlay() {
         final boolean running=playing;
-        ui.post(()->{if(!destroyed)play.setText(running?"Pause":"Play");});
+        ui.post(()->{
+            if(destroyed)return;
+            play.setText(running?"Pause":"Play");
+            play.setContentDescription(running?"Pause simulation":"Play simulation");
+            decorateControl(play,true,running);
+        });
     }
     private void stopSimulation() {
         playing=false;
@@ -273,8 +286,13 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private void publishStatus() {
         final String presentation=proof?" · Vulkan queue accepted":hasSurface&&resumed
                 ? retries==0?" · Vulkan unproven":" · Waiting for Vulkan":"";
-        final String line=baseNote+presentation;
-        ui.post(()->{if(!destroyed)status.setText(line);});
+        final String line=baseNote, detail=baseNote+presentation;
+        ui.post(()->{
+            if(destroyed)return;
+            statusDetail=detail;
+            status.setText(line);
+            status.setContentDescription(detail+". Tap for details.");
+        });
     }
 
     @Override public void onCreate(Bundle state) {
@@ -286,6 +304,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         ownerThread.start();
         work=new Handler(ownerThread.getLooper());
         LinearLayout root=new LinearLayout(this);rootLayout=root;root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(SHELL);
         root.setOnApplyWindowInsetsListener((v,insets)->{
             if (android.os.Build.VERSION.SDK_INT>=30) {
                 android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
@@ -294,41 +313,40 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             return insets;
         });
         status=new TextView(this);
+        statusDetail=baseNote;
         status.setText(baseNote);
-        status.setPadding(12,8,12,8);
+        status.setTextColor(PAPER);
+        status.setTextSize(13);
+        status.setSingleLine(true);
+        status.setEllipsize(TextUtils.TruncateAt.END);
+        status.setPadding(dp(12),dp(6),dp(8),dp(6));
+        status.setGravity(Gravity.CENTER_VERTICAL);
         status.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        root.addView(status);
+        status.setContentDescription(baseNote+". Tap for details.");
+        status.setOnClickListener(v->showReport("World status",statusDetail));
+        root.addView(status,new LinearLayout.LayoutParams(-1,-2));
         board=new SurfaceView(this);
         board.setContentDescription("World map. Drag to pan, pinch to zoom. Tap the game toolbar to choose powers.");
         root.addView(board,new LinearLayout.LayoutParams(-1,0,1f));
-        LinearLayout sim=new LinearLayout(this);simRow=sim;root.addView(sim);
-        play=button(sim,"Play",()->work.post(()->{
+        simRow=controlRail(root);
+        play=button(simRow,"Play","Play simulation",true,()->work.post(()->{
             if(!active())return;
             playing=!playing;
             action(nativeHost,5,0,0,playing?1:0);
             nextStepMs=0;
             updatePlay();changed();
         }));
-        button(sim,"Step",()->postInput(0,0,0,1));
-        speedButton=button(sim,"Speed 1×",()->work.post(()->{
-            speed=(speed+1)%STEP_SPEED.length;
-            final int current=speed;
-            nextStepMs=0;
-            ui.post(()->{if(!destroyed)speedButton.setText("Speed "+STEP_SPEED[current]);});
-            kick();
-        }));
-        audioButton=button(sim,"Sound off",this::toggleAudio);
-        LinearLayout files=new LinearLayout(this);fileRow=files;root.addView(files);
-        button(files,"Fit",()->postInput(4,0,0,1));
-        button(files,"New",this::showNewWorld);
-        button(files,"Save",()->requestStorage(null));
-        button(files,"Load",this::showWorldShelf);
-        button(files,"More",this::showMore);
-        studioRow=new LinearLayout(this);
+        final Button zoomOut=button(simRow,"−","Zoom out. Touch and hold to fit the whole map.",
+                false,()->centerZoom(0.80f));
+        zoomOut.setOnLongClickListener(v->{postInput(4,0,0,1);return true;});
+        button(simRow,"World","World: new, save, load, fit map",false,this::showWorldControls);
+        button(simRow,"+","Zoom in",false,()->centerZoom(1.25f));
+        button(simRow,"Menu","Simulation and world tools menu",false,this::showMore);
+        studioRow=controlRail(root);
         studioRow.setVisibility(android.view.View.GONE);
-        root.addView(studioRow);
-        studioPoseButton=button(studioRow,"Pose · Idle A",this::chooseStudioPose);
-        button(studioRow,"Back to world",()->work.post(()->leaveStudio("World resumed in pause · no specimen installed")));
+        studioPoseButton=button(studioRow,"Pose · Idle A",null,false,this::chooseStudioPose);
+        button(studioRow,"Back to world",null,true,
+                ()->work.post(()->leaveStudio("World resumed in pause · no specimen installed")));
         pinch=new ScaleGestureDetector(this,new ScaleGestureDetector.SimpleOnScaleGestureListener() {
             @Override public boolean onScaleBegin(ScaleGestureDetector detector) {
                 cancelBrushGesture();
@@ -356,11 +374,86 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         setContentView(root);
     }
 
-    private Button button(LinearLayout row,String title,Runnable listener) {
-        Button button=new Button(this);button.setText(title);button.setTextSize(13);
-        row.addView(button,new LinearLayout.LayoutParams(0,-2,1f));
-        button.setOnClickListener(v->listener.run());return button;
+    private int dp(int value){
+        return Math.round(value*getResources().getDisplayMetrics().density);
     }
+
+    private LinearLayout controlRail(LinearLayout root) {
+        final LinearLayout rail=new LinearLayout(this);
+        rail.setGravity(Gravity.CENTER_VERTICAL);
+        rail.setPadding(dp(6),dp(4),dp(6),dp(4));
+        rail.setBackgroundColor(SHELL);
+        root.addView(rail,new LinearLayout.LayoutParams(-1,-2));
+        return rail;
+    }
+
+    private void decorateControl(Button control,boolean primary,boolean running) {
+        final GradientDrawable shape=new GradientDrawable();
+        shape.setCornerRadius(dp(8));
+        shape.setColor(primary?(running?0xff493727:0xff37291e):0xff202a2d);
+        shape.setStroke(dp(1),primary?(running?0xfff0bf77:0xffa57d4a):0xff3f5355);
+        control.setTextColor(primary?BRASS:PAPER);
+        control.setBackground(new RippleDrawable(ColorStateList.valueOf(0x4486c4bb),shape,null));
+    }
+
+    private Button button(LinearLayout row,String title,String description,boolean primary,Runnable listener) {
+        final Button control=new Button(this);
+        control.setText(title);
+        control.setAllCaps(false);
+        control.setTextSize(title.equals("+")||title.equals("−")?20:13);
+        control.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
+        control.setMinWidth(0);
+        control.setMinimumWidth(0);
+        control.setMinimumHeight(dp(48));
+        control.setPadding(dp(3),0,dp(3),0);
+        control.setSingleLine(true);
+        control.setEllipsize(TextUtils.TruncateAt.END);
+        if(description!=null)control.setContentDescription(description);
+        decorateControl(control,primary,false);
+        final LinearLayout.LayoutParams part=new LinearLayout.LayoutParams(0,-2,1f);
+        part.setMargins(dp(2),0,dp(2),0);
+        row.addView(control,part);
+        control.setOnClickListener(v->listener.run());
+        return control;
+    }
+
+    private void centerZoom(float factor) {
+        if(uiSurface)postInput(2,width*0.5f,height*0.5f,factor);
+    }
+
+    private void showWorldControls() {
+        if(storagePending||studioOpen||destroyed||!foreground)return;
+        new AlertDialog.Builder(this).setTitle("World")
+                .setItems(new String[]{"New world or starter scenario","Save current world","Load saved world","Fit whole map"},
+                        (d,index)->{
+                            if(index==0)showNewWorld();
+                            else if(index==1)requestStorage(null);
+                            else if(index==2)showWorldShelf();
+                            else if(index==3)postInput(4,0,0,1);
+                        }).setNegativeButton("Close",null).show();
+    }
+
+    private void chooseSimulationSpeed() {
+        work.post(()->{
+            if(!active()||studioOpen)return;
+            final int current=speed;
+            ui.post(()->{
+                if(destroyed||!foreground||studioOpen||storagePending)return;
+                new AlertDialog.Builder(this).setTitle("Simulation speed")
+                    .setSingleChoiceItems(STEP_SPEED,current,(dialog,index)->{
+                        dialog.dismiss();
+                        work.post(()->{
+                            if(!active()||studioOpen)return;
+                            speed=index;
+                            nextStepMs=0;
+                            announce("Simulation speed · "+STEP_SPEED[index]);
+                            kick();
+                        });
+                    }).setNegativeButton("Cancel",null).show();
+            });
+        });
+    }
+
     private float px(float logical){return logical*width/Math.max(1,board.getWidth());}
     private float py(float logical){return logical*height/Math.max(1,board.getHeight());}
 
@@ -501,6 +594,19 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     }
 
     private void showMore() {
+        if(storagePending||studioOpen||destroyed||!foreground)return;
+        new AlertDialog.Builder(this).setTitle("Menu")
+            .setItems(new String[]{"Step one tick","Simulation speed",requestedAudio?"Mute sound":"Enable sound","World tools"},
+                    (d,index)->{
+                        if(index==0)postInput(0,0,0,1);
+                        else if(index==1)chooseSimulationSpeed();
+                        else if(index==2)toggleAudio();
+                        else if(index==3)showWorldTools();
+                    }).setNegativeButton("Close",null).show();
+    }
+
+    private void showWorldTools() {
+        if(storagePending||studioOpen||destroyed||!foreground)return;
         new AlertDialog.Builder(this).setTitle("World tools")
             .setItems(new String[]{"Renderer & lifecycle report","Run separate rehearsal","Export map PNG",
                 "Export ORACLE diagnostics JSON","Export inspected creature portrait PNG",
@@ -564,7 +670,6 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         ui.post(()->{
             if(destroyed)return;
             simRow.setVisibility(open?android.view.View.GONE:android.view.View.VISIBLE);
-            fileRow.setVisibility(open?android.view.View.GONE:android.view.View.VISIBLE);
             studioRow.setVisibility(open?android.view.View.VISIBLE:android.view.View.GONE);
             studioPoseButton.setText("Pose · "+SPECIMEN_POSES[pose]);
             board.setContentDescription(open

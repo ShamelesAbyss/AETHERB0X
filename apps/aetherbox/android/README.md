@@ -16,10 +16,20 @@ texture. Flag 2 samples the real procedural surveyor atlas. No stock engine targ
 other app package is changed. The presentation indicator requires a current epoch and
 generation with Vulkan queue acceptance; it is not panel scanout or FPS.
 
-Java supports accessible Play/Step/Fit shortcuts, drag-to-pan, pinch-to-zoom,
-and tap conversion into the shared Rust Vulkan HUD. Its tabs, inspection, command
-receipts, and pause state use the same WorldUi and journal routing as the native app.
-The drawn HUD does not yet expose individual tab items to Android accessibility. Recreated surfaces invalidate touch actions and
+The Android control rail puts **Play**, **−**, **World**, **+**, and **Menu**
+in one row. Open **World → Fit whole map** or hold **−** to fit the board from
+anywhere. Pinching out can frame the world with a margin; pinching in holds the
+point under your fingers unless it reaches a world edge. Deep zoom and pan keep
+the same simulation and exact tile picking. The camera retains its focus and
+proportional zoom when the render area changes, within the new screen's limits.
+**World** also contains save/load and new-world actions; **Menu** contains time
+step, speed, sound, and the other world tools. Tap the top status for details.
+
+The in-world Vulkan tools start folded away, leaving category tabs on the map.
+Tap a category to open its drawer, and tap it again to reclaim the map area.
+The tools, inspection, and pause state use the same WorldUi and journal routing
+as the native app. The drawn HUD does not yet expose individual tab items to
+Android accessibility. Recreated surfaces invalidate touch actions and
 presentation proof. Backgrounding stops simulation and retries. Speed selects 0.5×/1×/2×/5×/20×
 simulation cadence targets, not frame rates. A full step is always authoritative;
 the worker never catches up after a delay and backs off when a tick is expensive.

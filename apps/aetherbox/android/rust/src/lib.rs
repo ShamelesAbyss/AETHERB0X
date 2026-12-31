@@ -189,8 +189,10 @@ fn boundary<T>(fallback: T, body: impl FnOnce() -> T) -> T {
 
 impl Host {
     fn camera(&mut self, pane: [u16; 2]) -> &mut Camera {
-        self.camera
-            .get_or_insert_with(|| Camera::fit(self.world.side(), pane))
+        let side = self.world.side();
+        let camera = self.camera.get_or_insert_with(|| Camera::fit(side, pane));
+        camera.resize(side, pane);
+        camera
     }
 }
 
@@ -220,7 +222,7 @@ pub extern "C" fn ab_android_create_sized(
             let Some((journal,mut world))=candidate else {return ptr::null_mut();};
             let Ok(atlas)=StudioAtlas::bake(world.seed()) else { return ptr::null_mut(); };
             let _=world.take_sound_events();
-            let mut ui=WorldUi::default();
+            let mut ui=WorldUi::compact();
             ui.set_paused(true);
             return Box::into_raw(Box::new(Host {
                 owner:thread::current().id(), world, atlas, ui, journal, camera:None, inspected:None,
@@ -249,7 +251,7 @@ pub extern "C" fn ab_android_create_sized(
             owner: thread::current().id(),
             world,
             atlas,
-            ui: WorldUi::default(),
+            ui: WorldUi::compact(),
             journal,
             camera: None,
             inspected: None,
@@ -285,7 +287,7 @@ pub unsafe extern "C" fn ab_android_reopen(data: *const u8, len: usize) -> *mut 
             owner: thread::current().id(),
             world,
             atlas,
-            ui: WorldUi::default(),
+            ui: WorldUi::compact(),
             journal,
             camera: None,
             inspected: None,
@@ -322,7 +324,7 @@ pub unsafe extern "C" fn ab_android_reopen_local(
         ) else { return ptr::null_mut(); };
         let Ok(atlas) = StudioAtlas::bake(world.seed()) else { return ptr::null_mut(); };
         Box::into_raw(Box::new(Host {
-            owner: thread::current().id(), world, atlas, ui: WorldUi::default(), journal,
+            owner: thread::current().id(), world, atlas, ui: WorldUi::compact(), journal,
             camera: None, inspected: None, selected_creature: None, auxiliary_watch: None, prepared_export: Vec::new(),
             prepared_checkpoint: Vec::new(), paint_gesture: None,
         }))

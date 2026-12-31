@@ -1073,6 +1073,20 @@ impl Hud {
     pub fn category(self) -> Category {
         self.category
     }
+    /// Presentation-only. Android can open on the unobtrusive category
+    /// dock; layered powers remain selected when their palette is tucked away.
+    pub fn set_dock_expanded(&mut self, expanded: bool) {
+        if self.open != expanded && !expanded {
+            self.finish_naval();
+            self.finish_diplomacy();
+            self.finish_bridge_caravan();
+            self.finish_breeding();
+            self.cancel_wardglint();
+            self.cancel_migrant();
+        }
+        self.open = expanded;
+    }
+
     pub fn selected(self) -> Action {
         self.selected
     }
@@ -2804,39 +2818,60 @@ impl Hud {
         };
         let start = quads.len();
         let (accent, symbol) = self.category.theme();
-        paint(quads, layout.backing, [0.022, 0.031, 0.051, 0.96]);
+        // One continuous bezel rather than solid squares and bright borders.
+        // The procedural pieces share the same physical input rectangle.
+        chamfered(quads, layout.backing, 5, [0.19, 0.23, 0.25, 0.82]);
+        let face = inset(layout.backing, 1);
+        chamfered(quads, face, 4, [0.032, 0.048, 0.066, 0.92]);
+        gradient(
+            quads,
+            inset(face, 4),
+            [0.069, 0.099, 0.118, 0.44],
+            [0.026, 0.040, 0.064, 0.20],
+        );
+        let handle_w = u16::min(40, layout.backing.w / 5);
         paint(
             quads,
             Rect {
-                h: 2,
-                ..layout.backing
+                x: layout.backing.x + (layout.backing.w - handle_w) / 2,
+                y: layout.backing.y + 1,
+                w: handle_w,
+                h: 1,
             },
-            with_alpha(accent, 0.88),
+            shade(accent, 0.53, 0.88),
         );
         if let Some(rect) = layout.heading {
-            paint(quads, rect, shade(accent, 0.16, 0.96));
-            paint(quads, Rect { w: 2, ..rect }, with_alpha(accent, 0.95));
             glyph(
                 quads,
-                rect.x + 6,
-                rect.y + 5,
+                rect.x + 7,
+                rect.y + 6,
                 symbol,
-                with_alpha(accent, 0.98),
+                with_alpha(accent, 0.90),
             );
             text(
                 quads,
                 Rect {
                     x: rect.x + 20,
-                    w: rect.w - 26,
+                    w: rect.w - 25,
                     ..rect
                 },
                 &self.active_heading(),
-                [0.92, 0.90, 0.81, 1.0],
+                [0.88, 0.91, 0.88, 1.0],
+            );
+            paint(
+                quads,
+                Rect {
+                    x: rect.x + 5,
+                    y: rect.y + rect.h - 1,
+                    w: rect.w - 10,
+                    h: 1,
+                },
+                [0.32, 0.40, 0.40, 0.26],
             );
         }
         for b in layout.buttons {
             let active = match b.target {
-                Target::Category(cat) => cat == self.category && self.open,
+                Target::Category(cat) => cat == self.category,
                 Target::Select(action) => action == self.selected,
                 Target::Command(HudCommand::SetAge(a)) => a == age,
                 Target::Command(HudCommand::ToggleAgeCycle) => self.age_cycle_enabled,
@@ -2854,27 +2889,40 @@ impl Hud {
                 }
                 _ => (accent, None),
             };
-            paint(
-                quads,
-                b.rect,
-                if active {
-                    shade(tab_ink, 0.25, 0.99)
-                } else if tab_symbol.is_some() {
-                    shade(tab_ink, 0.105, 0.97)
-                } else {
-                    [0.064, 0.096, 0.141, 0.95]
-                },
-            );
-            if tab_symbol.is_some() || active {
+            let face = inset(b.rect, 2);
+            if active {
+                chamfered(quads, face, 3, [0.086, 0.153, 0.17, 0.91]);
+                gradient(
+                    quads,
+                    inset(face, 3),
+                    shade(tab_ink, 0.34, 0.51),
+                    [0.060, 0.110, 0.13, 0.18],
+                );
                 paint(
                     quads,
                     Rect {
-                        x: b.rect.x + 3,
-                        y: b.rect.y + b.rect.h - 2,
-                        w: b.rect.w - 6,
+                        x: face.x + 3,
+                        y: face.y + 3,
+                        w: 1,
+                        h: face.h - 6,
+                    },
+                    with_alpha(tab_ink, 0.86),
+                );
+            } else if tab_symbol.is_none() && !matches!(b.target, Target::Status) {
+                chamfered(quads, face, 3, [0.075, 0.106, 0.136, 0.54]);
+            }
+            if tab_symbol.is_some() {
+                // One small category cue preserves an at-a-glance color key;
+                // unselected categories no longer have full colored blocks.
+                paint(
+                    quads,
+                    Rect {
+                        x: b.rect.x + (b.rect.w - 10) / 2,
+                        y: b.rect.y + b.rect.h - 3,
+                        w: 10,
                         h: 1,
                     },
-                    with_alpha(tab_ink, if active { 0.96 } else { 0.56 }),
+                    with_alpha(tab_ink, 0.95),
                 );
             }
             let mut label_rect = b.rect;
@@ -2896,7 +2944,7 @@ impl Hud {
                 if active {
                     [0.84, 0.96, 0.89, 1.0]
                 } else {
-                    [0.78, 0.87, 0.93, 1.0]
+                    [0.77, 0.84, 0.86, 1.0]
                 },
             );
         }
@@ -2946,7 +2994,49 @@ fn glyph(quads: &mut Vec<LumenQuadInstance>, x: u16, y: u16, rows: [u8; 5], colo
     }
 }
 
-fn paint(quads: &mut Vec<LumenQuadInstance>, r: Rect, [red, green, blue, alpha]: [f32; 4]) {
+fn inset(r: Rect, n: u16) -> Rect {
+    let n = n.min(r.w / 2).min(r.h / 2);
+    Rect {
+        x: r.x + n,
+        y: r.y + n,
+        w: r.w - 2 * n,
+        h: r.h - 2 * n,
+    }
+}
+
+fn chamfered(quads: &mut Vec<LumenQuadInstance>, r: Rect, corner: u16, color: [f32; 4]) {
+    let reach = corner.min(r.w / 2).min(r.h / 2);
+    paint(
+        quads,
+        Rect {
+            y: r.y + reach,
+            h: r.h - 2 * reach,
+            ..r
+        },
+        color,
+    );
+    for row in 0..reach {
+        let trim = reach - row;
+        let mut strip = Rect {
+            x: r.x + trim,
+            y: r.y + row,
+            w: r.w - 2 * trim,
+            h: 1,
+        };
+        paint(quads, strip, color);
+        strip.y = r.y + r.h - 1 - row;
+        paint(quads, strip, color);
+    }
+}
+fn paint(quads: &mut Vec<LumenQuadInstance>, r: Rect, color: [f32; 4]) {
+    gradient(quads, r, color, color);
+}
+fn gradient(
+    quads: &mut Vec<LumenQuadInstance>,
+    r: Rect,
+    [red, green, blue, alpha]: [f32; 4],
+    bottom: [f32; 4],
+) {
     if r.w == 0 || r.h == 0 {
         return;
     }
@@ -2963,10 +3053,10 @@ fn paint(quads: &mut Vec<LumenQuadInstance>, r: Rect, [red, green, blue, alpha]:
         tg: green,
         tb: blue,
         ta: alpha,
-        br: red,
-        bg: green,
-        bb: blue,
-        ba: alpha,
+        br: bottom[0],
+        bg: bottom[1],
+        bb: bottom[2],
+        ba: bottom[3],
         flags: 0,
     });
 }
@@ -2976,7 +3066,24 @@ fn text(quads: &mut Vec<LumenQuadInstance>, r: Rect, s: &str, color: [f32; 4]) {
     if max_chars == 0 || r.h < 7 {
         return;
     }
-    let n = s.len().min(max_chars);
+    // Preserve the 5×7 native atlas, but never slice UTF-8 at a byte
+    // boundary. Normalize punctuation for the actual supported glyphs.
+    let mut chars = s.chars().map(|c| match c {
+        '·' | '•' | '…' => '.',
+        '→' | '›' => '>',
+        '–' | '—' => '-',
+        c if c.is_ascii() => c,
+        _ => '?',
+    });
+    let mut visible: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() && max_chars >= 4 {
+        visible.truncate(max_chars - 3); // normalized ASCII
+        visible.push_str("...");
+    }
+    let n = visible.len();
+    if n == 0 {
+        return;
+    }
     let scale = if n * 12 + 8 <= usize::from(r.w) && r.h >= 18 {
         2
     } else {
@@ -2984,7 +3091,7 @@ fn text(quads: &mut Vec<LumenQuadInstance>, r: Rect, s: &str, color: [f32; 4]) {
     };
     let advance = n * 6;
     let mut mask = ImageRgba::new(advance, 7, [0; 4]);
-    mask.draw_text(0, 0, &s[..n], 1, [255; 4]);
+    mask.draw_text(0, 0, &visible, 1, [255; 4]);
     let left = r.x + (r.w - u16::try_from(advance * scale).unwrap()) / 2;
     let top = r.y + (r.h - (7 * scale) as u16) / 2;
     // Turn each horizontal glyph span into one solid quad at final scale.
@@ -3023,6 +3130,62 @@ mod tests {
         hud.tap(pane, f32::from(b.rect.x) + 0.5, f32::from(b.rect.y) + 0.5)
     }
     struct TargetMatching(fn(Target) -> bool);
+
+    #[test]
+    fn compact_dock_releases_map_and_retains_selected_tool_on_both_fold_surfaces() {
+        for pane in [[320, 440], [1080, 2320], [2152, 2076]] {
+            let mut hud = Hud::default();
+            hud.selected = Action::Siltweave;
+            let full = hud.layout(pane).unwrap();
+            hud.set_dock_expanded(false);
+            assert_eq!(hud.selected(), Action::Siltweave);
+            let dock = hud.layout(pane).unwrap();
+            assert_eq!(dock.buttons.len(), 6);
+            assert!(dock.backing.h * 2 < full.backing.h);
+            let point = [
+                f32::from(full.backing.x) + 10.0,
+                f32::from(full.backing.y) + 10.0,
+            ];
+            assert!(!hud.captures_point(pane, point));
+            assert_eq!(hud.tap(pane, point[0], point[1]), HudHit::Outside);
+            assert_eq!(
+                hit(
+                    TargetMatching(|t| matches!(t, Target::Category(Category::Weather))),
+                    &mut hud,
+                    pane
+                ),
+                HudHit::Consumed
+            );
+            assert!(hud.open);
+            assert_eq!(hud.selected(), Action::Siltweave);
+        }
+    }
+
+    #[test]
+    fn dock_face_quads_and_clipped_unicode_labels_stay_inside_their_targets() {
+        let hud = Hud::default();
+        let pane = [320, 440];
+        let bounds = hud.layout(pane).unwrap().backing;
+        let mut quads = Vec::new();
+        assert!(hud.build(pane, Age::Stillglass, &mut quads) < 1500);
+        assert!(quads.iter().any(|q| q.tr != q.br || q.tg != q.bg));
+        assert!(quads.iter().all(|q| q.x0 >= f32::from(bounds.x)
+            && q.y0 >= f32::from(bounds.y)
+            && q.x1 <= f32::from(bounds.x + bounds.w)
+            && q.y1 <= f32::from(bounds.y + bounds.h)));
+        let r = Rect {
+            x: 10,
+            y: 20,
+            w: 36,
+            h: 25,
+        };
+        quads.clear();
+        text(&mut quads, r, "ABCD·π → status", [1.0; 4]);
+        assert!(!quads.is_empty());
+        assert!(quads
+            .iter()
+            .all(|q| q.x0 >= 10.0 && q.y0 >= 20.0 && q.x1 <= 46.0 && q.y1 <= 45.0));
+    }
 
     #[test]
     fn narrow_and_fold_layouts_keep_every_category_and_paginated_action_reachable() {

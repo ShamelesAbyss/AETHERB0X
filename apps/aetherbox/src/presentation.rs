@@ -1037,6 +1037,14 @@ pub enum Tap {
 }
 
 impl WorldUi {
+    /// Start with a collapsed tool dock on touch hosts. Categories still
+    /// open the same journal-backed tools at the same touch targets.
+    pub fn compact() -> Self {
+        let mut ui = Self::default();
+        ui.hud.set_dock_expanded(false);
+        ui
+    }
+
     pub fn paint_selection(&self) -> Option<PaintSelection> {
         match self.hud.selected() {
             crate::hud::Action::Paint(material) => Some(PaintSelection::Paint(material)),
