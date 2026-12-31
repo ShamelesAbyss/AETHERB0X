@@ -59,6 +59,8 @@ pub mod staged_realm_history;
 pub mod staged_realm_identity;
 #[cfg(test)]
 mod staged_farmhands;
+#[cfg(test)]
+mod staged_civic_policy;
 pub mod staged_world_checkpoint;
 pub mod staged_world_install;
 pub mod studio;
