@@ -275,6 +275,17 @@ pub struct Journal {
     imports: usize,
 }
 
+/// Metadata from structural ABJ validation only. A successfully decoded
+/// history may still contain commands the live simulation would reject.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct JournalDescriptor {
+    pub(crate) seed: u64,
+    pub(crate) preset: Preset,
+    pub(crate) side: u16,
+    pub(crate) terminal_tick: u64,
+    pub(crate) actions: usize,
+}
+
 impl Journal {
     pub fn new(seed: u64, preset: Preset, side: u16) -> Result<Self, JournalError> {
         check_budget(side, 0)?;
@@ -363,6 +374,30 @@ impl Journal {
         }
         out.extend_from_slice(&crc32_ieee(&out).to_le_bytes());
         out
+    }
+
+    /// Reads a complete bounded ABJ1/ABJ2 history through the existing
+    /// canonical decoder. Does not start a World, execute a tick, authorize
+    /// snapshot activation, or substitute for behavioral replay validation.
+    pub(crate) fn describe(bytes: &[u8]) -> Result<JournalDescriptor, JournalError> {
+        Self::parse_for_local_cache(bytes).map(|(_, descriptor)| descriptor)
+    }
+
+    /// Keep the structurally validated journal and descriptor from a single
+    /// parse. Callers must independently authorize a matching local cache;
+    /// this function does not verify any gameplay in the recovered history.
+    pub(crate) fn parse_for_local_cache(
+        bytes: &[u8],
+    ) -> Result<(Self, JournalDescriptor), JournalError> {
+        let parsed = Self::decode(bytes)?;
+        let descriptor = JournalDescriptor {
+            seed: parsed.seed,
+            preset: parsed.preset,
+            side: parsed.side,
+            terminal_tick: parsed.tick,
+            actions: parsed.entries.len(),
+        };
+        Ok((parsed, descriptor))
     }
 
     /// Parse first, then replay to a fresh World. An invalid/unsatisfiable
@@ -1624,13 +1659,28 @@ mod tests {
         j.advance(&mut w).unwrap();
         j.commit(&mut w, Command::Age(Age::Frostveil)).unwrap();
         let canonical = j.encode();
+        assert_eq!(
+            Journal::describe(&canonical).unwrap(),
+            JournalDescriptor {
+                seed: 9,
+                preset: Preset::Archipelago,
+                side: 16,
+                terminal_tick: 1,
+                actions: 2,
+            }
+        );
         for n in 0..canonical.len() {
             assert!(Journal::reopen(&canonical[..n]).is_err());
+            assert!(Journal::describe(&canonical[..n]).is_err());
         }
         let mut corrupt = canonical.clone();
         corrupt[HEADER + 13] ^= 1;
         assert!(matches!(
             Journal::reopen(&corrupt),
+            Err(JournalError::Checksum)
+        ));
+        assert!(matches!(
+            Journal::describe(&corrupt),
             Err(JournalError::Checksum)
         ));
         for (index, value) in [
@@ -1643,6 +1693,10 @@ mod tests {
             b[index] = value;
             repair_crc(&mut b);
             assert!(Journal::reopen(&b).is_err(), "accepted bad byte {index}");
+            assert!(
+                Journal::describe(&b).is_err(),
+                "descriptor accepted bad byte {index}"
+            );
         }
         let mut b = canonical.clone();
         b[HEADER + RECORD] = 2;
@@ -1669,6 +1723,13 @@ mod tests {
             Journal::reopen(&b),
             Err(JournalError::Bestiary(_))
         ));
+        // The forged unknown actor IDs are structurally valid. The
+        // descriptor must not claim the simulation could fulfill them.
+        assert_eq!(
+            Journal::describe(&b).unwrap(),
+            Journal::describe(&canonical).unwrap()
+        );
+
         assert_eq!(j.encode(), canonical);
     }
 
@@ -1781,6 +1842,16 @@ mod tests {
         assert_eq!(&old[..4], b"ABJ1");
         assert_eq!(old.len(), HEADER + RECORD + CHECKSUM);
         assert_eq!(Journal::reopen(&old).unwrap().0.encode(), old);
+        assert_eq!(
+            Journal::describe(&old).unwrap(),
+            JournalDescriptor {
+                seed,
+                preset,
+                side,
+                terminal_tick: 0,
+                actions: 1
+            }
+        );
         let mut bad = card;
         bad[0] ^= 1;
         let before = w.canonical_bytes().unwrap();
@@ -1816,6 +1887,19 @@ mod tests {
         )
         .unwrap();
         let bytes = j.encode();
+        assert_eq!(
+            Journal::describe(&bytes).unwrap(),
+            JournalDescriptor {
+                seed,
+                preset,
+                side,
+                terminal_tick: 1,
+                actions: 3
+            }
+        );
+        let (parsed, described) = Journal::parse_for_local_cache(&bytes).unwrap();
+        assert_eq!(described, Journal::describe(&bytes).unwrap());
+        assert_eq!(parsed.encode(), bytes);
         let import_head = HEADER + RECORD;
         let payload = import_head + RECORD;
         assert_eq!(&bytes[..4], b"ABJ2");
@@ -1842,9 +1926,17 @@ mod tests {
             Journal::reopen(&counterfeit),
             Err(JournalError::Checksum)
         ));
+        assert!(matches!(
+            Journal::describe(&counterfeit),
+            Err(JournalError::Checksum)
+        ));
         repair_crc(&mut counterfeit);
         assert!(matches!(
             Journal::reopen(&counterfeit),
+            Err(JournalError::InvalidRecord)
+        ));
+        assert!(matches!(
+            Journal::describe(&counterfeit),
             Err(JournalError::InvalidRecord)
         ));
         let mut reserved = bytes.clone();
@@ -1854,18 +1946,25 @@ mod tests {
             Journal::reopen(&reserved),
             Err(JournalError::InvalidRecord)
         ));
+        assert!(matches!(
+            Journal::describe(&reserved),
+            Err(JournalError::InvalidRecord)
+        ));
         let mut truncated = bytes.clone();
         truncated.remove(payload + 30);
         repair_crc(&mut truncated);
         assert!(Journal::reopen(&truncated).is_err());
+        assert!(Journal::describe(&truncated).is_err());
         let mut wrong_version = bytes;
         wrong_version[3] = b'1';
         repair_crc(&mut wrong_version);
         assert!(Journal::reopen(&wrong_version).is_err());
+        assert!(Journal::describe(&wrong_version).is_err());
         let mut empty_abj2 = old;
         empty_abj2[3] = b'2';
         repair_crc(&mut empty_abj2);
         assert!(Journal::reopen(&empty_abj2).is_err());
+        assert!(Journal::describe(&empty_abj2).is_err());
     }
 
     #[test]

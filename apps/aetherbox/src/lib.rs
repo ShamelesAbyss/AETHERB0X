@@ -22,6 +22,7 @@ pub mod hud;
 pub mod industry;
 pub mod journal;
 pub mod living_ambience;
+pub mod local_checkpoint_payload;
 pub mod motion;
 pub mod nexus_cursor;
 pub mod observatory;

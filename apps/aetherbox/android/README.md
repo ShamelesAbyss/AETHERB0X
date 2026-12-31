@@ -170,3 +170,23 @@ runs in fixed 48 kHz stereo blocks on AetherAudio, not on frame callbacks.
 The score replaces event sounds while selected. Stop it in More, or use Sound
 Off; focus loss, app pause, surface transitions, Studio, and world switching
 stop it without automatic restart. Device playback remains unverified.
+
+### Local fast resume
+
+A named local save still commits the regular ABJ file first and verifies it
+by readback. A separate optional cache goes under the application's
+no-backup directory. Its app-only AndroidKeyStore HMAC binds the exact
+canonical slot UUID, the matching ABJ bytes and a bounded native payload.
+Neither the cache nor its authentication key participates in SAF import or
+export. Missing, invalid, interrupted, or stale caches fall back to the
+original bounded ABJ replay. The journal action/tick ceiling is unchanged.
+
+The optional storage work uses a bounded background worker. The native
+owner prepares an isolated candidate from the verified cache or, on a
+miss, from the original journal without changing the current world.
+A pause, surface change or newer realm before the final acceptance ticket
+vetoes that candidate; asset upload and world handle replacement are
+serialized with the native owner. Paid workshop evidence is captured
+separately from the live world's own debit receipts rather than accepted
+from the staged checkpoint. This is not Android hardware timing or device
+keystore qualification.

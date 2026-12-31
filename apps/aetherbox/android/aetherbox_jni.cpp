@@ -29,6 +29,9 @@ bool ab_android_import_eth1(AppWorld*,uint32_t,const uint8_t*,size_t);
 bool ab_android_rehearse(uint32_t*,size_t);
 void ab_android_destroy(AppWorld*);
 AppWorld* ab_android_reopen(const uint8_t*,size_t);
+AppWorld* ab_android_reopen_local(const uint8_t*,size_t,const uint8_t*,size_t);
+size_t ab_android_prepare_checkpoint(AppWorld*);
+size_t ab_android_take_checkpoint(AppWorld*,uint8_t*,size_t);
 size_t ab_android_save(AppWorld*,uint8_t*,size_t);
 size_t ab_android_atlas(AppWorld*,uint32_t*,uint32_t*,uint8_t*,size_t);
 void ab_android_scene_ready(AppWorld*,bool);
@@ -40,9 +43,11 @@ namespace {
 constexpr int kMaxQuads=16384;
 constexpr size_t kCueFloats=360u*48u*2u;
 constexpr size_t kMaxJournal=28u+8192u*32u+4u;
+constexpr size_t kMaxLocalCheckpoint=8u*1024u*1024u+12u+36u*24u;
 using Renderer=eidolith::lumen::DirectVulkanRenderer;
 struct Host {
     AppWorld* world{};
+    std::unique_ptr<AppWorld,decltype(&ab_android_destroy)> pending_local{nullptr,ab_android_destroy};
     std::unique_ptr<Renderer> renderer=std::make_unique<Renderer>();
     std::unique_ptr<Renderer> fallback_renderer;
     std::vector<uint8_t> fallback_journal;
@@ -226,6 +231,75 @@ extern "C" JNIEXPORT jboolean JNICALL APP(restore)(JNIEnv* env,jclass,jlong key,
     } catch (...) { return JNI_FALSE; }
 }
 
+
+extern "C" JNIEXPORT jbyteArray JNICALL APP(localCheckpoint)(JNIEnv* env,jclass,jlong key) {
+    auto* h=host(key);
+    if (!h || h->gallery_pose>=0 || h->fallback_renderer) return nullptr;
+    try {
+        const size_t n=ab_android_prepare_checkpoint(h->world);
+        if(n<12 || n>kMaxLocalCheckpoint)return nullptr;
+        std::vector<uint8_t> body(n);
+        if(ab_android_take_checkpoint(h->world,body.data(),n)!=n)return nullptr;
+        auto out=env->NewByteArray(static_cast<jsize>(n));
+        if(!out)return nullptr;
+        env->SetByteArrayRegion(out,0,static_cast<jsize>(n),reinterpret_cast<const jbyte*>(body.data()));
+        return env->ExceptionCheck()?nullptr:out;
+    } catch(...) {return nullptr;}
+}
+
+// Private WorldActivity caller only supplies bytes after LocalCheckpointStore
+// has bound them to the exact app-private ABJ slot. Do not expose to import.
+extern "C" JNIEXPORT jboolean JNICALL APP(prepareLocalCheckpoint)(
+    JNIEnv* env,jclass,jlong key,jbyteArray journal,jbyteArray payload) {
+    auto* h=host(key);
+    if(!h || h->gallery_pose>=0 || h->fallback_renderer || !journal || !payload)return JNI_FALSE;
+    h->pending_local.reset();
+    try {
+        const auto journal_n=env->GetArrayLength(journal), payload_n=env->GetArrayLength(payload);
+        if(journal_n<32 || static_cast<size_t>(journal_n)>kMaxJournal || payload_n<12 ||
+            static_cast<size_t>(payload_n)>kMaxLocalCheckpoint)return JNI_FALSE;
+        std::vector<uint8_t> abj(static_cast<size_t>(journal_n)),body(static_cast<size_t>(payload_n));
+        env->GetByteArrayRegion(journal,0,journal_n,reinterpret_cast<jbyte*>(abj.data()));
+        if(env->ExceptionCheck())return JNI_FALSE;
+        env->GetByteArrayRegion(payload,0,payload_n,reinterpret_cast<jbyte*>(body.data()));
+        if(env->ExceptionCheck())return JNI_FALSE;
+        h->pending_local.reset(ab_android_reopen_local(abj.data(),abj.size(),body.data(),body.size()));
+        return h->pending_local?JNI_TRUE:JNI_FALSE;
+    } catch(...) {return JNI_FALSE;}
+}
+
+// The private shelf needs the same final lifecycle veto on the slower
+// legacy replay fallback. Other synchronous import entry points are unchanged.
+extern "C" JNIEXPORT jboolean JNICALL APP(prepareJournalRestore)(
+    JNIEnv* env,jclass,jlong key,jbyteArray journal) {
+    auto* h=host(key);
+    if(!h || h->gallery_pose>=0 || h->fallback_renderer || !journal)return JNI_FALSE;
+    h->pending_local.reset();
+    try {
+        const auto n=env->GetArrayLength(journal);
+        if(n<32 || static_cast<size_t>(n)>kMaxJournal)return JNI_FALSE;
+        std::vector<uint8_t> bytes(static_cast<size_t>(n));
+        env->GetByteArrayRegion(journal,0,n,reinterpret_cast<jbyte*>(bytes.data()));
+        if(env->ExceptionCheck())return JNI_FALSE;
+        h->pending_local.reset(ab_android_reopen(bytes.data(),bytes.size()));
+        return h->pending_local?JNI_TRUE:JNI_FALSE;
+    } catch(...) {return JNI_FALSE;}
+}
+
+extern "C" JNIEXPORT jboolean JNICALL APP(finishLocalCheckpoint)(
+    JNIEnv*,jclass,jlong key,jboolean commit) {
+    auto* h=host(key);
+    if(!h)return JNI_FALSE;
+    auto candidate=std::move(h->pending_local);
+    if(commit!=JNI_TRUE || !candidate || h->gallery_pose>=0 || h->fallback_renderer)return JNI_FALSE;
+    try {
+        if(!uploadAtlas(*h->renderer,candidate.get()))return JNI_FALSE;
+        ab_android_destroy(h->world);
+        h->world=candidate.release();
+        ab_android_scene_ready(h->world,h->scene_ready);
+        return JNI_TRUE;
+    } catch(...) {return JNI_FALSE;}
+}
 
 extern "C" JNIEXPORT jint JNICALL APP(populationCount)(JNIEnv*,jclass,jlong key) {
     auto* h=host(key);

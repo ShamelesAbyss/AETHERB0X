@@ -131,6 +131,7 @@ pub struct Host {
     inspected: Option<[u16; 2]>,
     selected_creature: Option<u64>,
     prepared_export: Vec<u8>,
+    prepared_checkpoint: Vec<u8>,
 }
 
 fn boundary<T>(fallback: T, body: impl FnOnce() -> T) -> T {
@@ -179,6 +180,7 @@ pub extern "C" fn ab_android_create(seed: u64, preset: u32, ecology: bool) -> *m
             inspected: None,
             selected_creature: None,
             prepared_export: Vec::new(),
+            prepared_checkpoint: Vec::new(),
         }))
     })
 }
@@ -208,7 +210,55 @@ pub unsafe extern "C" fn ab_android_reopen(data: *const u8, len: usize) -> *mut 
             inspected: None,
             selected_creature: None,
             prepared_export: Vec::new(),
+            prepared_checkpoint: Vec::new(),
         }))
+    })
+}
+
+// This JNI lane is reachable only after app-private storage authenticated
+// the precise ABJ/cache pair. SAF/import continues using ab_android_reopen.
+#[no_mangle]
+pub unsafe extern "C" fn ab_android_reopen_local(
+    journal: *const u8, journal_len: usize, payload: *const u8, payload_len: usize,
+) -> *mut Host {
+    boundary(ptr::null_mut(), || {
+        if journal.is_null() || payload.is_null()
+            || !(32..=aetherbox::journal::MAX_BYTES).contains(&journal_len)
+            || !(12..=aetherbox::local_checkpoint_payload::MAX_PAYLOAD_BYTES).contains(&payload_len)
+        { return ptr::null_mut(); }
+        let journal_bytes = unsafe { slice::from_raw_parts(journal, journal_len) };
+        let payload = unsafe { slice::from_raw_parts(payload, payload_len) };
+        let Ok((journal, world)) = aetherbox::local_checkpoint_payload::reopen_local_payload(
+            journal_bytes, payload, |_, _| true
+        ) else { return ptr::null_mut(); };
+        let Ok(atlas) = StudioAtlas::bake(world.seed()) else { return ptr::null_mut(); };
+        Box::into_raw(Box::new(Host {
+            owner: thread::current().id(), world, atlas, ui: WorldUi::default(), journal,
+            camera: None, inspected: None, selected_creature: None, prepared_export: Vec::new(),
+            prepared_checkpoint: Vec::new(),
+        }))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ab_android_prepare_checkpoint(p: *mut Host) -> usize {
+    boundary(0, || {
+        let Some(host) = (unsafe { own(p) }) else { return 0; };
+        host.prepared_checkpoint = aetherbox::local_checkpoint_payload::capture_local_payload(
+            &host.world, &host.journal
+        ).unwrap_or_default();
+        host.prepared_checkpoint.len()
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ab_android_take_checkpoint(p: *mut Host, out: *mut u8, cap: usize) -> usize {
+    boundary(0, || {
+        let Some(host) = (unsafe { own(p) }) else { return 0; };
+        if out.is_null() || cap != host.prepared_checkpoint.len() || cap == 0 { return 0; }
+        unsafe { ptr::copy_nonoverlapping(host.prepared_checkpoint.as_ptr(), out, cap); }
+        host.prepared_checkpoint = Vec::new();
+        cap
     })
 }
 
@@ -688,6 +738,34 @@ pub unsafe extern "C" fn ab_android_action(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn authenticated_local_abi_candidate_matches_replay_and_does_not_overwrite_source() {
+        let owner = ab_android_create(4507, 0, true);
+        assert!(!owner.is_null());
+        unsafe {
+            let host = own(owner).unwrap();
+            host.journal.advance(&mut host.world).unwrap();
+            let before = host.world.canonical_bytes().unwrap();
+            let journal = host.journal.encode();
+            let len = ab_android_prepare_checkpoint(owner);
+            assert!(len > 12);
+            let mut payload = vec![0; len];
+            assert_eq!(ab_android_take_checkpoint(owner, payload.as_mut_ptr(), len), len);
+            assert_eq!(ab_android_take_checkpoint(owner, payload.as_mut_ptr(), len), 0);
+            let candidate = ab_android_reopen_local(journal.as_ptr(), journal.len(), payload.as_ptr(), len);
+            assert!(!candidate.is_null());
+            let cold = own(candidate).unwrap();
+            assert_eq!(cold.world.canonical_bytes().unwrap(), before);
+            assert_eq!(cold.journal.encode(), journal);
+            assert!(ab_android_reopen_local(journal.as_ptr(), journal.len()-1, payload.as_ptr(), len).is_null());
+            payload[0] ^= 1;
+            assert!(ab_android_reopen_local(journal.as_ptr(), journal.len(), payload.as_ptr(), len).is_null());
+            assert_eq!(own(owner).unwrap().world.canonical_bytes().unwrap(), before);
+            ab_android_destroy(candidate);
+            ab_android_destroy(owner);
+        }
+    }
 
     #[test]
     fn android_score_worker_matches_continuous_engine_and_does_not_touch_world() {

@@ -80,6 +80,13 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private WorldSlots slots;
     private String activeSlot;
     private volatile long worldRevision=1;
+    private final java.util.concurrent.atomic.AtomicLong storageEpoch=new java.util.concurrent.atomic.AtomicLong();
+    private LocalCheckpointStore localCache;
+    private final java.util.concurrent.ThreadPoolExecutor checkpointIo=
+            new java.util.concurrent.ThreadPoolExecutor(1,1,0L,
+                    java.util.concurrent.TimeUnit.MILLISECONDS,
+                    new java.util.concurrent.ArrayBlockingQueue<>(1),
+                    job->{Thread t=new Thread(job,"AetherCheckpointIO");t.setDaemon(true);return t;});
     private static final int STEP_REPLAY_CEILING=-1;
     private static final int CHRONICLE_TEXT=4,HISTORY_CSV=5,MAX_CHRONICLE_BYTES=32*1024;
     private long pulseAttempts, vsyncCallbacks, frameRequests, gameplayReceipts, audioQueueAccepts;
@@ -140,6 +147,10 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private static native int action(long host,int operation,float x,float y,float value);
     private static native byte[] snapshot(long host);
     private static native boolean restore(long host,byte[] bytes);
+    private static native byte[] localCheckpoint(long host);
+    private static native boolean prepareLocalCheckpoint(long host,byte[] abj,byte[] payload);
+    private static native boolean prepareJournalRestore(long host,byte[] abj);
+    private static native boolean finishLocalCheckpoint(long host,boolean commit);
     private static native int newWorld(long host,long seed,int preset,boolean ecology);
     private static native int populationCount(long host);
     private static native float[] cue(long host,boolean allow);
@@ -805,7 +816,10 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private byte[] readExisting(File file) throws IOException {
         // AtomicFile.openRead can consume its recovery sidecars. Explicit
         // checkpoint selection never adopts or removes a .bak/.new automatically.
-        if(slots.recovery(file)||!file.isFile()||file.length()>WorldSlots.MAX_JOURNAL)
+        return readExisting(slots,file);
+    }
+    private static byte[] readExisting(WorldSlots from,File file) throws IOException {
+        if(from.recovery(file)||!file.isFile()||file.length()>WorldSlots.MAX_JOURNAL)
             throw new IOException("Checkpoint unavailable");
         try(FileInputStream in=new FileInputStream(file);
                 ByteArrayOutputStream bytes=new ByteArrayOutputStream((int)file.length())){
@@ -923,19 +937,93 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         }))storagePending=false;
     }
 
+    private boolean cacheJob(Runnable workItem) {
+        try{checkpointIo.execute(workItem);return true;}
+        catch(java.util.concurrent.RejectedExecutionException unavailable){return false;}
+    }
+    private void finishStorageJob() {
+        busy=false;storagePending=false;
+        if(foreground&&!destroyed&&hasSurface&&!studioOpen&&!recoveringStudioRenderer)audio.resume();
+        changed();
+        ui.post(this::dispatchReturnedDocument);
+    }
+    private void showOpenedSlot(String slot,boolean cached) {
+        activeSlot=slot;
+        ++worldRevision;
+        final int assigned=populationCount(nativeHost);
+        final String what=assigned>0?"Saved ecology world reopened · "+assigned+" assigned":"Saved world reopened";
+        announce(what+(cached?" · checkpoint":"")+" · paused");
+    }
+    private void requestPrivateLoad(String slot) {
+        if(storagePending||recoveringStudioRenderer||destroyed||!foreground)return;
+        storagePending=true;
+        down=false;
+        final long epoch=storageEpoch.get();
+        final long revision=worldRevision;
+        final int generation=requestedGeneration;
+        if(!work.post(()->{
+            if(nativeHost==0||busy||!resumed||!storageCurrent(epoch,revision,generation)){
+                storagePending=false;return;
+            }
+            stopSimulation();
+            audio.pause();
+            scoreTicket=0;
+            cue(nativeHost,false);
+            busy=true;
+            announce("Validating saved world…");
+            final WorldSlots from=slots;
+            final LocalCheckpointStore cache=checkpointCache();
+            if(from!=null&&cacheJob(()->{
+                byte[] journal=null, cached=null;
+                try {
+                    journal=readExisting(from,from.path(slot));
+                    if(envelope(journal))cached=cache.read(slot,journal);
+                }catch(IOException|RuntimeException ignored){/* preserve original */}
+                final byte[] published=journal, payload=cached;
+                work.post(()->finishPrivateLoad(slot,epoch,revision,generation,published,payload));
+            }))return;
+            // A full optional cache worker is not grounds to lose ABJ access.
+            byte[] journal=null;
+            try {if(from!=null)journal=readExisting(from,from.path(slot));}
+            catch(IOException|RuntimeException ignored){/* preserve original */}
+            finishPrivateLoad(slot,epoch,revision,generation,journal,null);
+        }))storagePending=false;
+    }
+    private LocalCheckpointStore checkpointCache() {
+        if(localCache==null)localCache=new LocalCheckpointStore(this);
+        return localCache;
+    }
+    private boolean storageCurrent(long epoch,long revision,int generation) {
+        return foreground&&!destroyed&&!studioOpen&&!recoveringStudioRenderer
+                && storageEpoch.get()==epoch && worldRevision==revision && requestedGeneration==generation;
+    }
+    private void finishPrivateLoad(String slot,long epoch,long revision,int generation,byte[] abj,byte[] payload) {
+        try {
+            if(!storageCurrent(epoch,revision,generation))return;
+            if(!envelope(abj))throw new IOException("Journal rejected");
+            final boolean cached=payload!=null&&prepareLocalCheckpoint(nativeHost,abj,payload);
+            if(!cached){
+                if(!storageCurrent(epoch,revision,generation))return;
+                if(!prepareJournalRestore(nativeHost,abj))throw new IOException("Journal rejected");
+            }
+            // Linearize acceptance against a pause/resize/destroy published
+            // during either preparation path. Do not hold a lock on the UI.
+            final boolean claimed=storageCurrent(epoch,revision,generation)
+                    &&storageEpoch.compareAndSet(epoch,epoch+1);
+            final boolean installed=finishLocalCheckpoint(nativeHost,claimed);
+            if(!claimed)return;
+            if(!installed)throw new IOException("Saved world rendering unavailable");
+            showOpenedSlot(slot,cached);
+        } catch(IOException failure){
+            announce("Load failed · current world and saved files left unchanged");
+        } finally {
+            finishStorageJob();
+        }
+    }
     private void requestStorage(String loadSlot) {
+        if(loadSlot!=null){requestPrivateLoad(loadSlot);return;}
         queueStorage(()->{
             if(slots==null)throw new IOException("Storage unavailable");
-            if(loadSlot!=null){
-                announce("Validating saved world…");
-                byte[] bytes=readExisting(slots.path(loadSlot));
-                if(!envelope(bytes)||!restore(nativeHost,bytes))throw new IOException("Checkpoint rejected");
-                activeSlot=loadSlot;
-                ++worldRevision;
-                final int assigned=populationCount(nativeHost);
-                announce(assigned>0?"Saved ecology world reopened · "+assigned+" assigned · paused":"Saved world reopened · paused");
-                return;
-            }
             announce("Saving world…");
             final byte[] bytes=snapshot(nativeHost);
             if(!envelope(bytes))throw new IOException("Snapshot rejected");
@@ -956,13 +1044,18 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             if(!Arrays.equals(readExisting(file),bytes))throw new IOException("Save readback differs");
             activeSlot=id;
             announce("World saved · paused");
-        },loadSlot==null?"Save failed · shelf full, protected, or checkpoint not verified":
-                "Load failed · current world and saved files left unchanged");
+            if(WorldSlots.validUuid(id)){
+                final byte[] payload=localCheckpoint(nativeHost);
+                final LocalCheckpointStore cache=checkpointCache();
+                if(payload!=null)cacheJob(()->cache.write(id,bytes,payload));
+            }
+        },"Save failed · shelf full, protected, or checkpoint not verified");
     }
 
     @Override public void surfaceCreated(SurfaceHolder holder) {}
     @Override public void surfaceChanged(SurfaceHolder holder,int format,int w,int h) {
         if(holder!=board.getHolder())return;
+        storageEpoch.incrementAndGet();
         audio.pause();
         ++surfaceChanges;
         down=false;width=w;height=h;uiSurface=w>0&&h>0;
@@ -981,6 +1074,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     }
     @Override public void surfaceDestroyed(SurfaceHolder holder) {
         if(holder!=board.getHolder())return;
+        storageEpoch.incrementAndGet();
         audio.pause();
         ++surfaceDestroys;
         uiSurface=down=false;
@@ -1004,6 +1098,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         dispatchReturnedDocument();
     }
     @Override protected void onPause(){
+        storageEpoch.incrementAndGet();
         down=false;foreground=false;
         audio.pause();
         work.post(()->{
@@ -1014,7 +1109,9 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         super.onPause();
     }
     @Override protected void onDestroy(){
+        storageEpoch.incrementAndGet();
         destroyed=true;foreground=false;
+        checkpointIo.shutdown();
         audio.close();
         board.getHolder().removeCallback(this);
         work.post(()->{
