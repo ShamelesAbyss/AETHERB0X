@@ -803,7 +803,8 @@ impl Bestiary {
                         report.ward_blocks += 1;
                     } else {
                         dead.insert(prey, DeathCause::Predation { id });
-                        self.entries.get_mut(&id).unwrap().energy = (c.energy + 360).min(MAX_ENERGY);
+                        self.entries.get_mut(&id).unwrap().energy =
+                            (c.energy + 360).min(MAX_ENERGY);
                         report.hunted += 1;
                     }
                 }
@@ -961,7 +962,7 @@ impl Bestiary {
             || bytes.len() > HEADER + MAX_INDIVIDUALS * IMPORT_RECORD + MAX_IMPORTS * IMPORT_RECEIPT
             || u64::from_le_bytes(bytes[4..12].try_into().map_err(|_| invalid)?) != seed
             || u16::from_le_bytes(bytes[12..14].try_into().map_err(|_| invalid)?) != side
-            || !(16..=128).contains(&side)
+            || (!(16..=128).contains(&side) && side != 256)
         {
             return Err(invalid);
         }
@@ -1718,6 +1719,35 @@ mod tests {
             soil_moisture_mu: 700,
             ..EntropyCell::default()
         }
+    }
+
+    #[test]
+    fn stock_square_bestiary_far_corner_is_not_truncated_in_abg() {
+        let mut a = Bestiary::new(501, 256);
+        let tile = EntropyCell {
+            material: EntropyMaterial::Soil,
+            vegetation_mu: 420,
+            soil_moisture_mu: 700,
+            temp_d10: 200,
+            ..Default::default()
+        };
+        let ground = |x, y| ((254..=255).contains(&x) && (254..=255).contains(&y)).then_some(tile);
+        assert!(a.spawn(Kind::VerdantStag, 256, 255, tile).is_err());
+        let id = a.spawn(Kind::VerdantStag, 255, 255, tile).unwrap();
+        let saved = a.encode();
+        assert!(Bestiary::decode(&saved, 501, 128).is_err());
+        for side in [129, 255, 257] {
+            assert!(Bestiary::decode(&Bestiary::new(501, side).encode(), 501, side).is_err());
+        }
+        let mut b = Bestiary::decode(&saved, 501, 256).unwrap();
+        assert_eq!((b.get(id).unwrap().x, b.get(id).unwrap().y), (255, 255));
+        for tick in 1..=4 {
+            a.step(tick, ground);
+            b.step(tick, ground);
+            assert_eq!(a.encode(), b.encode());
+        }
+        let actor = b.get(id).unwrap();
+        assert!((254..=255).contains(&actor.x) && (254..=255).contains(&actor.y));
     }
 
     #[test]
@@ -2525,9 +2555,13 @@ mod tests {
         let prey = bank.spawn(Kind::VerdantStag, 8, 8, land()).unwrap();
         let hunter = bank.spawn(Kind::GloomStalker, 8, 8, land()).unwrap();
         let plain = bank.encode();
-        assert_eq!(bank.cast_affliction(hunter, AfflictionEffect::Wardlight), Err(BestiaryError::Immune));
+        assert_eq!(
+            bank.cast_affliction(hunter, AfflictionEffect::Wardlight),
+            Err(BestiaryError::Immune)
+        );
         assert_eq!(bank.encode(), plain);
-        bank.cast_affliction(prey, AfflictionEffect::Wardlight).unwrap();
+        bank.cast_affliction(prey, AfflictionEffect::Wardlight)
+            .unwrap();
         let mut cold = Bestiary::decode(&bank.encode(), 989, 32).unwrap();
         let habitat = |x, y| ((x, y) == (8, 8)).then_some(land());
         let first = bank.step(1, habitat);
@@ -2547,7 +2581,8 @@ mod tests {
         let mut bank = Bestiary::new(181, 32);
         let id = bank.spawn(Kind::VerdantStag, 8, 8, land()).unwrap();
         let mut active = bank.clone();
-        bank.cast_affliction(id, AfflictionEffect::Dreamhold).unwrap();
+        bank.cast_affliction(id, AfflictionEffect::Dreamhold)
+            .unwrap();
         let mut cold = Bestiary::decode(&bank.encode(), 181, 32).unwrap();
         let initial_position = (8, 8);
         let mut awake_moves = 0;
@@ -2559,17 +2594,22 @@ mod tests {
         }
         assert!(awake_moves > 0);
         assert_eq!(bank.encode(), cold.encode());
-        assert_eq!((bank.get(id).unwrap().x, bank.get(id).unwrap().y), initial_position);
+        assert_eq!(
+            (bank.get(id).unwrap().x, bank.get(id).unwrap().y),
+            initial_position
+        );
         assert!(bank.get(id).unwrap().affliction().is_none());
         assert!(bank.get(id).unwrap().energy > active.get(id).unwrap().energy);
 
-        cold.cast_affliction(id, AfflictionEffect::Dreamhold).unwrap();
-        let result = cold.step(17, |x, y| Some(EntropyCell {
-            burning: (x, y) == initial_position,
-            ..land()
-        }));
+        cold.cast_affliction(id, AfflictionEffect::Dreamhold)
+            .unwrap();
+        let result = cold.step(17, |x, y| {
+            Some(EntropyCell {
+                burning: (x, y) == initial_position,
+                ..land()
+            })
+        });
         assert_eq!(result.moved, 1);
         assert!(cold.get(id).unwrap().affliction().is_some());
     }
-
 }

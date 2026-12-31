@@ -51,7 +51,7 @@ impl std::error::Error for LifeOwnerError {}
 pub fn decode_life_owners(core: &StagedCore<'_>) -> Result<StagedLifeOwners, LifeOwnerError> {
     let surface = &core.capsule.ground.surface;
     let (w, h) = surface.dimensions();
-    if w != h || !(16..=128).contains(&w) {
+    if w != h || !u16::try_from(w).is_ok_and(crate::checkpoint_sections::supports_stage_side) {
         return Err(LifeOwnerError::CoreDimensions);
     }
     let seed = core.capsule.ground.clock.config().world_seed;

@@ -273,3 +273,16 @@ Frozen `55c7295` passed 246 application tests and all 15 attempted host
 gates, including 25 paired replay cases and both headless WSI modes.
 Window-composited display and physical Android remained skipped. This
 frozen gate predates the experimental 256 owner changes.
+
+A private exact-256 integrated world profile is now tested end to end.
+One 65,536-cell realm contains a real settlement, live rain, and a painted
+far corner: its staged native save reopens and matches the next terrain,
+civic, and weather state. A separate exact-256 realm admits 10,000 live
+actors, changes LOD at the last region, reopens the actual scheduler report,
+and matches the next native world state. Scoped owner tests cover the final
+row of settlements and crops, region/cursor 255, and cold wildlife/boss
+coordinates. That does not mean each renderer tick advances all 10,000.
+Public World creation, Android size selection and portable ABJ continue to
+reject 256: the large profile has no qualified public journal or mobile
+performance claim and is not shipped. The exact-256 path uses the existing
+stock ENTROPY upper bound without changing any stock source.

@@ -72,7 +72,7 @@ impl PresentationCursors {
     }
 
     fn validate(&self) -> Result<(), CursorError> {
-        if !(16..=128).contains(&self.side) {
+        if !crate::checkpoint_sections::supports_stage_side(self.side) {
             return Err(CursorError::Authority);
         }
         if self.next_sound_id == 0

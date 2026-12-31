@@ -176,7 +176,7 @@ impl StagedPopulationReport {
 }
 
 fn validate_binding(b: Binding) -> Result<(), ReportError> {
-    if !(16..=128).contains(&b.side) || b.tick == u64::MAX {
+    if (!(16..=128).contains(&b.side) && b.side != 256) || b.tick == u64::MAX {
         return Err(ReportError::Binding);
     }
     Ok(())
@@ -336,5 +336,41 @@ mod tests {
             StagedPopulationReport::decode(&bytes, report.binding(), &mismatched),
             Err(ReportError::OwnerMismatch)
         );
+    }
+
+    #[test]
+    fn apr1_binds_wide_owner_far_region_and_rejects_other_wide_sides() {
+        use crate::bestiary::Kind;
+        use eidolith::entropy::{EntropyCell, EntropyMaterial};
+        let meadow = EntropyCell {
+            material: EntropyMaterial::Soil,
+            vegetation_mu: 500,
+            soil_moisture_mu: 600,
+            ..Default::default()
+        };
+        let mut owner = Population::new(4507, 256).unwrap();
+        let id = owner.spawn(Kind::VerdantStag, 255, 255, meadow).unwrap();
+        let b = Binding {
+            seed: 4507,
+            side: 256,
+            tick: 1,
+        };
+        let report = owner.step(1, |_, _| Some(meadow));
+        assert!(report.advanced > 0);
+        let record = StagedPopulationReport::from_owner(b, &owner, report).unwrap();
+        let packet = record.encode();
+        assert_eq!(packet.len(), REPORT_BYTES);
+        let cold = Population::decode(&owner.encode(), b.seed, b.side).unwrap();
+        assert_eq!(owner.actor(id), cold.actor(id));
+        assert_eq!(
+            StagedPopulationReport::decode(&packet, b, &cold),
+            Ok(record)
+        );
+        for side in [255, 257] {
+            assert_eq!(
+                StagedPopulationReport::decode(&packet, Binding { side, ..b }, &cold),
+                Err(ReportError::Binding)
+            );
+        }
     }
 }

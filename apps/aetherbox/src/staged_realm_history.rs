@@ -304,7 +304,7 @@ impl RealmHistory {
 }
 
 fn validate_binding(b: Binding) -> Result<(), HistoryError> {
-    if !(16..=128).contains(&b.side) || b.tick == u64::MAX {
+    if !crate::checkpoint_sections::supports_stage_side(b.side) || b.tick == u64::MAX {
         return Err(HistoryError::Binding);
     }
     Ok(())

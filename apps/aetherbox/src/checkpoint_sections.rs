@@ -91,7 +91,10 @@ impl SectionTag {
             Self::BiomeSubstrate => (1024, 1024),
             Self::AtlasOverrides => (28, 28 + 6 * tiles),
             Self::Bestiary => (24, 25_592),
-            Self::Population => (29, 26 + 3 * 64 + 13 * 12_000),
+            Self::Population => {
+                let regions = usize::from(binding.side).div_ceil(16).pow(2).max(64);
+                (29, 26 + 3 * regions + 13 * 12_000)
+            }
             Self::Exotics => (28, 28 + 242 * 24),
             Self::Field => (28, 28 + 246 * 16),
             Self::Skyfront => (52, 52 + 12 * 8),
@@ -173,8 +176,12 @@ impl<'a> Sections<'a> {
     }
 }
 
+pub(crate) fn supports_stage_side(side: u16) -> bool {
+    (16..=128).contains(&side) || side == 256
+}
+
 fn validate_binding(binding: Binding) -> Result<(), SectionError> {
-    if !(16..=128).contains(&binding.side) || binding.tick == u64::MAX {
+    if !supports_stage_side(binding.side) || binding.tick == u64::MAX {
         return Err(SectionError::Bounds);
     }
     Ok(())

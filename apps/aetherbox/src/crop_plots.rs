@@ -504,3 +504,169 @@ mod tests {
         assert_eq!(shade.plots()[0].growth(), 0);
     }
 }
+
+#[cfg(test)]
+mod edge_256 {
+    use super::*;
+    use crate::{
+        civilizations::{Civilizations, Culture},
+        crop_lease, crop_site,
+        industry::Stores,
+    };
+    use eidolith::entropy::{EdgePolicy, EntropyGeometry, EntropyWorld};
+
+    #[test]
+    fn exact_edge_plots_pay_native_seeds_continue_cold_and_credit_once() {
+        let mut ground = EntropyWorld::new(
+            256,
+            256,
+            EntropyGeometry::TopDownPlanar,
+            EdgePolicy::ClosedReflective,
+            64,
+        )
+        .unwrap();
+        let soil = EntropyCell {
+            material: EntropyMaterial::Soil,
+            soil_moisture_mu: 650,
+            ..Default::default()
+        };
+        for x in 253..=255 {
+            ground.set_cell(x, 255, soil).unwrap();
+        }
+        let mut hot_civ = Civilizations::new(87, 256);
+        let native = |x, y| ground.get_cell(i32::from(x), i32::from(y));
+        assert_eq!(hot_civ.found(Culture::Dawnfolk, 253, 255, native), Some(1));
+        let mut hot = CropPlots::new(256, 0).unwrap();
+        let mut ids = Vec::new();
+        for p in [(255, 255), (254, 255)] {
+            let lease = crop_lease(&hot_civ, 1, p);
+            ids.push(
+                hot.plant(
+                    1,
+                    p,
+                    |_, _| lease,
+                    |p| crop_site(&ground, 170, p),
+                    || {
+                        hot_civ.try_debit_industry(
+                            1,
+                            Stores {
+                                food: 2,
+                                wood: 0,
+                                stone: 0,
+                            },
+                        )
+                    },
+                )
+                .unwrap(),
+            );
+        }
+        assert_eq!(hot_civ.towns()[0].food, 14);
+        assert_eq!(
+            hot.plant(
+                1,
+                (256, 255),
+                |_, _| panic!("invalid site assessed"),
+                |_| panic!(),
+                || panic!()
+            ),
+            Err(CropError::Ineligible)
+        );
+        for tick in 1..=3 {
+            hot_civ.step_measured(tick, native, |_| Default::default(), |_, _, _, _| 0);
+            hot.step(
+                tick,
+                |town, p| crop_lease(&hot_civ, town, p),
+                |p| crop_site(&ground, 170, p),
+            )
+            .unwrap();
+        }
+        let snap = hot.encode();
+        let mut cold = CropPlots::decode(&snap, 256, 3).unwrap();
+        let mut cold_civ = Civilizations::decode_civic_checkpoint(
+            &hot_civ.encode_civic_checkpoint().unwrap(),
+            87,
+            256,
+            3,
+        )
+        .unwrap();
+        assert_eq!(cold.encode(), snap);
+        assert!(matches!(
+            CropPlots::decode(&snap, 128, 3),
+            Err(CropError::Invalid)
+        ));
+        assert!(matches!(CropPlots::new(0, 0), Err(CropError::Invalid)));
+        ground
+            .set_cell(
+                254,
+                255,
+                EntropyCell {
+                    water_mu: 64,
+                    ..soil
+                },
+            )
+            .unwrap();
+        let native = |x, y| ground.get_cell(i32::from(x), i32::from(y));
+        for tick in 4..=6 {
+            for civ in [&mut hot_civ, &mut cold_civ] {
+                civ.step_measured(tick, native, |_| Default::default(), |_, _, _, _| 0);
+            }
+            let events = hot
+                .step(
+                    tick,
+                    |t, p| crop_lease(&hot_civ, t, p),
+                    |p| crop_site(&ground, 170, p),
+                )
+                .unwrap();
+            assert_eq!(
+                events,
+                cold.step(
+                    tick,
+                    |t, p| crop_lease(&cold_civ, t, p),
+                    |p| crop_site(&ground, 170, p)
+                )
+                .unwrap()
+            );
+            if tick == 4 {
+                assert_eq!(
+                    (
+                        events[0].id,
+                        events[0].tile,
+                        events[0].event,
+                        events[0].food
+                    ),
+                    (ids[1], (254, 255), CropEvent::Failed, 0)
+                );
+            }
+            if tick == 6 {
+                assert_eq!(
+                    (events[0].id, events[0].tile, events[0].event),
+                    (ids[0], (255, 255), CropEvent::Matured)
+                );
+            }
+        }
+        let apply = |plots: &mut CropPlots, civ: &mut Civilizations| {
+            let leased = crop_lease(civ, 1, (255, 255));
+            let food = civ.towns()[0].food;
+            let receipt = plots
+                .harvest(
+                    ids[0],
+                    |_, _| leased,
+                    |p| crop_site(&ground, 170, p),
+                    |t, f| civ.try_credit_crop(t, f),
+                )
+                .unwrap();
+            assert_eq!(civ.towns()[0].food, food + receipt.food);
+            assert_eq!(
+                plots.harvest(ids[0], |_, _| true, |_| panic!(), |_, _| panic!()),
+                Err(CropError::Unknown)
+            );
+            receipt
+        };
+        assert_eq!(
+            apply(&mut hot, &mut hot_civ),
+            apply(&mut cold, &mut cold_civ)
+        );
+        assert_eq!(hot.encode(), cold.encode());
+        assert_eq!(hot_civ.state_hash(), cold_civ.state_hash());
+    }
+}

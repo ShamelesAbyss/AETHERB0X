@@ -551,3 +551,138 @@ mod tests {
         assert!(live.parties()[0].proposed());
     }
 }
+
+#[cfg(test)]
+mod edge_256 {
+    use super::*;
+    use crate::{
+        civilizations::{Civilizations, EventKind},
+        settler_ground, settler_site,
+    };
+    use eidolith::entropy::{
+        EdgePolicy, EntropyCell, EntropyGeometry, EntropyMaterial, EntropyWorld,
+    };
+
+    #[test]
+    fn real_edge_charter_crosses_dry_native_cells_and_cold_replays_foundation() {
+        let side = 256;
+        let mut surface = EntropyWorld::new(
+            side,
+            side,
+            EntropyGeometry::TopDownPlanar,
+            EdgePolicy::ClosedReflective,
+            64,
+        )
+        .unwrap();
+        let dry = EntropyCell {
+            material: EntropyMaterial::Soil,
+            soil_moisture_mu: 650,
+            vegetation_mu: 550,
+            ..Default::default()
+        };
+        for y in 252..=255 {
+            surface.set_cell(255, y, dry).unwrap();
+        }
+        let query = |x, y| surface.get_cell(i32::from(x), i32::from(y));
+        let terrain = |p: Tile| {
+            assert!(p.0 < 256 && p.1 < 256);
+            settler_ground(&surface, side as u16, p)
+        };
+        let mut a = Settlers::new(256, 0).unwrap();
+        let mut civ = Civilizations::new(13, 256);
+        let id = a
+            .charter(
+                Culture::Dawnfolk,
+                (255, 252),
+                |c, p| settler_site(&surface, &civ, c, p),
+                terrain,
+            )
+            .unwrap();
+        assert_eq!(
+            a.charter(
+                Culture::Dawnfolk,
+                (256, 252),
+                |_, _| panic!("escaped edge"),
+                terrain
+            ),
+            Err(SettlerError::Ineligible)
+        );
+        civ.step(1, query);
+        assert_eq!(
+            a.step(1, terrain, |c, p| settler_site(&surface, &civ, c, p))
+                .unwrap()[0]
+                .tile,
+            (255, 253)
+        );
+        let bytes = a.encode();
+        let mut b = Settlers::decode(&bytes, 256, 1).unwrap();
+        let mut cold = Civilizations::decode_civic_checkpoint(
+            &civ.encode_civic_checkpoint().unwrap(),
+            13,
+            256,
+            1,
+        )
+        .unwrap();
+        assert_eq!(b.encode(), bytes);
+        let mut cut = Settlers::decode(&bytes, 256, 1).unwrap();
+        let mut flooded = EntropyWorld::decode_ent1(&surface.encode_ent1().unwrap()).unwrap();
+        flooded
+            .set_cell(
+                255,
+                254,
+                EntropyCell {
+                    water_mu: 480,
+                    ..dry
+                },
+            )
+            .unwrap();
+        let failure = cut
+            .step(
+                2,
+                |p| settler_ground(&flooded, 256, p),
+                |c, p| settler_site(&flooded, &civ, c, p),
+            )
+            .unwrap();
+        assert_eq!(
+            (failure[0].id, failure[0].kind),
+            (id, ReceiptKind::Stranded)
+        );
+        assert!(civ.towns().is_empty());
+
+        for tick in 2..=4 {
+            civ.step(tick, query);
+            cold.step(tick, query);
+            let result = a
+                .step(tick, terrain, |c, p| settler_site(&surface, &civ, c, p))
+                .unwrap();
+            assert_eq!(
+                result,
+                b.step(tick, terrain, |c, p| settler_site(&surface, &cold, c, p))
+                    .unwrap()
+            );
+            if tick == 4 {
+                let proposal = result[0];
+                assert_eq!(
+                    (proposal.id, proposal.tile, proposal.kind),
+                    (id, (255, 255), ReceiptKind::Proposed)
+                );
+                let at = proposal.tile;
+                let accepted = civ.found(proposal.culture, at.0, at.1, query);
+                assert_eq!(accepted, Some(1));
+                assert_eq!(accepted, cold.found(proposal.culture, at.0, at.1, query));
+                assert_eq!(a.resolve(id, true).unwrap(), b.resolve(id, true).unwrap());
+                assert!(civ
+                    .events()
+                    .any(|e| e.tick == 4 && e.kind == EventKind::Founded));
+            }
+            assert_eq!(a.encode(), b.encode());
+        }
+        assert_eq!(civ.state_hash(), cold.state_hash());
+        assert_eq!(b.resolve(id, true), Err(SettlerError::Unknown));
+        assert!(matches!(Settlers::new(0, 0), Err(SettlerError::Invalid)));
+        assert!(matches!(
+            Settlers::decode(&bytes, 255, 1),
+            Err(SettlerError::Invalid)
+        ));
+    }
+}

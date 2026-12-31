@@ -224,6 +224,15 @@ impl World {
         if !(16..=128).contains(&side) {
             return Err(WorldError::InvalidSide);
         }
+        Self::new_native_realm(seed, preset, side)
+    }
+
+    // The private qualification path can enter the stock exact-256 profile.
+    // Public World/ABJ/Android construction retains the existing limits.
+    fn new_native_realm(seed: u64, preset: Preset, side: u16) -> Result<Self, WorldError> {
+        if !checkpoint_sections::supports_stage_side(side) {
+            return Err(WorldError::InvalidSide);
+        }
         let dim = i32::from(side);
         let settings = nexus_cursor::profile(seed, side);
         let mut nexus = NexusEngine::initialize(settings)?;

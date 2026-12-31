@@ -189,7 +189,7 @@ pub struct FieldSpecimens {
 
 impl FieldSpecimens {
     pub fn new(side: u16, tick: u64) -> Result<Self, FieldError> {
-        if !(16..=128).contains(&side) {
+        if !(16..=128).contains(&side) && side != 256 {
             return Err(FieldError::Bounds);
         }
         if tick == u64::MAX {
@@ -536,6 +536,43 @@ mod tests {
             }
         }
         w
+    }
+
+    #[test]
+    fn stock_square_field_roots_at_far_corner_and_replays_exact_card() {
+        let mut world = EntropyWorld::new(
+            256,
+            256,
+            EntropyGeometry::TopDownPlanar,
+            EdgePolicy::ClosedReflective,
+            64,
+        )
+        .unwrap();
+        world.set_cell(255, 255, grove()).unwrap();
+        let terrain = |x, y| world.get_cell(i32::from(x), i32::from(y));
+        for side in [129, 255, 257] {
+            assert!(FieldSpecimens::new(side, 0).is_err());
+        }
+        let mut a = FieldSpecimens::new(256, 0).unwrap();
+        let rooted = card(plant(), DevelopmentalStage::Dormant);
+        assert!(a
+            .deploy(plant(), &rooted, 256, 255, terrain, |_, _| false)
+            .is_err());
+        let id = a
+            .deploy(plant(), &rooted, 255, 255, terrain, |_, _| false)
+            .unwrap();
+        assert_eq!(a.get(id).unwrap().tile(), (255, 255));
+        a.step(1, terrain, |_, _| false).unwrap();
+        let saved = a.encode();
+        assert!(FieldSpecimens::decode(&saved, 128, 1).is_err());
+        let mut b = FieldSpecimens::decode(&saved, 256, 1).unwrap();
+        for tick in 2..=4 {
+            a.step(tick, terrain, |_, _| false).unwrap();
+            b.step(tick, terrain, |_, _| false).unwrap();
+            assert_eq!(a.encode(), b.encode());
+        }
+        assert_eq!(b.get(id).unwrap().tile(), (255, 255));
+        assert_eq!(b.get(id).unwrap().card(), &rooted);
     }
 
     #[test]

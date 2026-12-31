@@ -77,7 +77,7 @@ impl Capture {
 
 impl CalamityTape {
     pub fn new(side: u16) -> Result<Self, TapeError> {
-        if !(16..=128).contains(&side) {
+        if !(16..=128).contains(&side) && side != 256 {
             return Err(TapeError::Invalid);
         }
         Ok(Self {
@@ -428,6 +428,57 @@ mod tests {
         let len = b.len() - 4;
         let crc = crc32_ieee(&b[..len]);
         b[len..].copy_from_slice(&crc.to_le_bytes());
+    }
+
+    #[test]
+    fn stock_square_calamity_preserves_far_native_anchor_and_replay() {
+        use eidolith::entropy::{EdgePolicy, EntropyGeometry, EntropyWorld};
+        for side in [129, 255, 257] {
+            assert!(matches!(CalamityTape::new(side), Err(TapeError::Invalid)));
+        }
+        let mut world = EntropyWorld::new(
+            256,
+            256,
+            EntropyGeometry::TopDownPlanar,
+            EdgePolicy::ClosedReflective,
+            64,
+        )
+        .unwrap();
+        let ground = EntropyCell {
+            material: EntropyMaterial::Soil,
+            ..Default::default()
+        };
+        for y in 232..=255 {
+            for x in 232..=255 {
+                world.set_cell(x, y, ground).unwrap();
+            }
+        }
+        let terrain = |x, y| world.get_cell(i32::from(x), i32::from(y));
+        let mut warm = CalamityTape::new(256).unwrap();
+        assert_eq!(
+            warm.summon(CalamityKind::Flintskitter, 255, 255, terrain),
+            Err(CalamityError::Bounds)
+        );
+        let actor = warm
+            .summon(CalamityKind::Flintskitter, 242, 242, terrain)
+            .unwrap();
+        warm.drive(actor, 1, 0).unwrap();
+        for tick in 1..=6 {
+            warm.step(tick, terrain);
+        }
+        assert_eq!(
+            warm.scene().encounters()[0].drive_result(),
+            Some(DriveResult::Advanced)
+        );
+        let bytes = warm.encode().unwrap();
+        assert!(CalamityTape::decode(&bytes, 128, 6).is_err());
+        let mut cold = CalamityTape::decode(&bytes, 256, 6).unwrap();
+        assert_eq!(cold.encode().unwrap(), bytes);
+        for tick in 7..=9 {
+            warm.step(tick, terrain);
+            cold.step(tick, terrain);
+            assert_eq!(warm.encode().unwrap(), cold.encode().unwrap());
+        }
     }
 
     #[test]

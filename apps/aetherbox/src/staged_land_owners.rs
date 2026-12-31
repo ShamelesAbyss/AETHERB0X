@@ -65,7 +65,7 @@ fn decode_land<'a>(
     has_town: impl Fn(u32) -> bool,
 ) -> Result<StagedLandOwners, LandOwnerError> {
     let (w, h) = surface.dimensions();
-    if w != h || !(16..=128).contains(&w) {
+    if w != h || !u16::try_from(w).is_ok_and(crate::checkpoint_sections::supports_stage_side) {
         return Err(LandOwnerError::CoreDimensions);
     }
     if surface.tick() != tick {

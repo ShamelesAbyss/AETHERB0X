@@ -242,6 +242,92 @@ mod tests {
         }
     }
     #[test]
+    fn internal_256_realm_opens_forecast_and_settlement_with_a_cold_corner_edit() {
+        use crate::{
+            journal::Journal,
+            powers::Direction,
+            skyfronts::{FrontKind, FrontSpec},
+        };
+        let seed = 31;
+        assert!(World::new(seed, Preset::BoxWorld, 256).is_err());
+        assert!(Journal::new(seed, Preset::BoxWorld, 256).is_err());
+
+        let mut warm = World::new_native_realm(seed, Preset::BoxWorld, 256).unwrap();
+        warm.found(Culture::Dawnfolk, 128, 128).unwrap();
+        warm.cast_skyfront(FrontSpec {
+            x: 254,
+            y: 255,
+            direction: Direction::East,
+            kind: FrontKind::Rain,
+            half_width: 1,
+            steps: 3,
+        })
+        .unwrap();
+        for _ in 0..2 {
+            warm.advance().unwrap();
+        }
+        warm.apply(Input {
+            tick: warm.tick(),
+            x: 255,
+            y: 255,
+            tool: Tool::Paint(EntropyMaterial::Stone),
+        })
+        .unwrap();
+
+        let b = Binding {
+            side: 256,
+            seed,
+            tick: warm.tick(),
+        };
+        let saved = capture_staged_world(&warm).unwrap();
+        let mut cold = reopen_world(&saved, b, Preset::BoxWorld, None).unwrap();
+        assert_eq!(
+            cold.atlas.sample_authoritative(255, 255).unwrap(),
+            EntropyMaterial::Stone as u16
+        );
+        assert_eq!(cold.civilizations().towns(), warm.civilizations().towns());
+        assert_eq!(capture_staged_world(&cold).unwrap(), saved);
+        warm.advance().unwrap();
+        cold.advance().unwrap();
+        assert_eq!(
+            cold.canonical_bytes().unwrap(),
+            warm.canonical_bytes().unwrap()
+        );
+        assert_eq!(
+            cold.skyfront_receipts().copied().collect::<Vec<_>>(),
+            warm.skyfront_receipts().copied().collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn widest_native_realm_reopens_ten_thousand_real_actors_and_scheduler() {
+        let seed = 4507;
+        let mut warm = World::new_native_realm(seed, Preset::BoxWorld, 256).unwrap();
+        assert_eq!(warm.populate(10_000).unwrap(), 10_000);
+        warm.advance().unwrap();
+        warm.set_population_lod(15, 15, crate::population::Lod::Dormant)
+            .unwrap();
+        let b = Binding {
+            side: 256,
+            seed,
+            tick: warm.tick(),
+        };
+        let saved = capture_staged_world(&warm).unwrap();
+        let mut cold = reopen_world(&saved, b, Preset::BoxWorld, None).unwrap();
+        assert_eq!(cold.population().unwrap().len(), 10_000);
+        assert_eq!(cold.population_report(), warm.population_report());
+        assert!(cold.population_report().advanced > 0);
+        assert_eq!(capture_staged_world(&cold).unwrap(), saved);
+        warm.advance().unwrap();
+        cold.advance().unwrap();
+        assert_eq!(cold.population_report(), warm.population_report());
+        assert_eq!(
+            cold.canonical_bytes().unwrap(),
+            warm.canonical_bytes().unwrap()
+        );
+    }
+
+    #[test]
     fn ten_thousand_actor_cold_resume_preserves_scheduler_and_late_lod_edit() {
         use crate::population::Lod;
         let mut world = World::new(4507, Preset::BoxWorld, 64).unwrap();

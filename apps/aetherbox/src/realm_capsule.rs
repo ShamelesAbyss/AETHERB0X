@@ -46,9 +46,8 @@ impl RealmCapsule {
 }
 
 fn check_side(side: u16) -> Result<(), CapsuleError> {
-    // The civic codec currently binds only 16..=128. AGC1 can test a
-    // larger stock ground, but no production civic codec is qualified there.
-    if !(16..=128).contains(&side) {
+    // No portable ABJ or public world size is authorized by this internal envelope.
+    if !crate::checkpoint_sections::supports_stage_side(side) {
         return Err(CapsuleError::Bounds);
     }
     Ok(())
@@ -282,8 +281,12 @@ mod tests {
         step(&mut warm);
         let bytes = encode(&warm);
         assert!(matches!(
-            decode_realm_capsule(&bytes, 256, SEED),
+            decode_realm_capsule(&bytes, 255, SEED),
             Err(CapsuleError::Bounds)
+        ));
+        assert!(matches!(
+            decode_realm_capsule(&bytes, 256, SEED),
+            Err(CapsuleError::Envelope)
         ));
         assert!(matches!(
             decode_realm_capsule(&bytes[..bytes.len() - 1], SIDE, SEED),

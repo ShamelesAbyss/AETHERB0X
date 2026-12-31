@@ -344,7 +344,7 @@ impl ExtraFauna {
             || &bytes[..4] != b"AXF1"
             || u64::from_le_bytes(bytes[4..12].try_into().map_err(|_| bad)?) != seed
             || u16::from_le_bytes(bytes[12..14].try_into().map_err(|_| bad)?) != side
-            || !(16..=128).contains(&side)
+            || (!(16..=128).contains(&side) && side != 256)
         {
             return Err(bad);
         }
@@ -454,6 +454,30 @@ mod tests {
             _ => {}
         }
         tile
+    }
+
+    #[test]
+    fn stock_square_exotic_far_corner_is_not_truncated_in_axf1() {
+        let mut a = ExtraFauna::new(4507, 256);
+        let recipe = Recipe::CanopySkimmer;
+        let tile = habitat(recipe, 180);
+        let ground = |x, y| ((254..=255).contains(&x) && (254..=255).contains(&y)).then_some(tile);
+        assert_eq!(a.spawn(recipe, 256, 255, tile), Err(ExtraError::Bounds));
+        let id = a.spawn(recipe, 255, 255, tile).unwrap();
+        let saved = a.encode();
+        assert!(ExtraFauna::decode(&saved, 4507, 128).is_err());
+        for side in [129, 255, 257] {
+            assert!(ExtraFauna::decode(&ExtraFauna::new(4507, side).encode(), 4507, side).is_err());
+        }
+        let mut b = ExtraFauna::decode(&saved, 4507, 256).unwrap();
+        assert_eq!((b.get(id).unwrap().x, b.get(id).unwrap().y), (255, 255));
+        for tick in 1..=4 {
+            a.step(tick, ground);
+            b.step(tick, ground);
+            assert_eq!(a.encode(), b.encode());
+        }
+        let actor = b.get(id).unwrap();
+        assert!((254..=255).contains(&actor.x) && (254..=255).contains(&actor.y));
     }
 
     #[test]

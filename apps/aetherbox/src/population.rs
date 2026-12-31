@@ -19,6 +19,7 @@ const NEAR_SHARE: usize = 144;
 const TILE_CAPACITY: usize = 3;
 const EMPTY: u16 = u16::MAX;
 const REGION_SIDE: u16 = 16;
+const WIDE_OWNER_SIDE: u16 = 256;
 const RECORD: usize = 13;
 const MAX_AGE: u16 = 960;
 
@@ -117,11 +118,16 @@ pub struct Population {
 
 impl Population {
     pub fn new(seed: u64, side: u16) -> Result<Self, PopulationError> {
-        if !(16..=128).contains(&side) {
+        if !(16..=128).contains(&side) && side != WIDE_OWNER_SIDE {
             return Err(PopulationError::Bounds);
         }
         let wide = (usize::from(side) + usize::from(REGION_SIDE) - 1) / usize::from(REGION_SIDE);
         let count = wide * wide;
+        // ABP1 stores immutable origin regions and ring positions in u8.
+        // 256 bins are permitted (last index 255); no wrap on encode.
+        if count > usize::from(u8::MAX) + 1 {
+            return Err(PopulationError::Bounds);
+        }
         Ok(Self {
             seed,
             side,
@@ -982,5 +988,82 @@ mod tests {
                 session.canonical_bytes().unwrap()
             );
         }
+    }
+
+    #[test]
+    fn wide_owner_region_255_keeps_actual_id_and_cold_ring_wrap_is_exact() {
+        let seed = 4507;
+        let mut warm = Population::new(seed, 256).unwrap();
+        for ry in 0..16u16 {
+            for rx in 0..16u16 {
+                let (x, y) = if (rx, ry) == (15, 15) {
+                    (255, 255)
+                } else {
+                    (rx * 16 + 7, ry * 16 + 7)
+                };
+                warm.spawn(Kind::VerdantStag, x, y, meadow()).unwrap();
+            }
+        }
+        for side in [129, 255, 257, u16::MAX] {
+            assert!(matches!(
+                Population::new(seed, side),
+                Err(PopulationError::Bounds)
+            ));
+        }
+        assert_eq!(
+            warm.spawn(Kind::VerdantStag, 256, 255, meadow()),
+            Err(PopulationError::Bounds)
+        );
+        assert_eq!(
+            warm.set_region_lod(16, 15, Lod::Detail),
+            Err(PopulationError::Bounds)
+        );
+        let last = warm.region_actors(15, 15).unwrap().next().unwrap();
+        assert_eq!((last.id, last.x, last.y), (256, 255, 255));
+        let inherited = warm.expressed(last.id).unwrap().blueprint;
+        assert_eq!((inherited.key.region_x, inherited.key.region_y), (15, 15));
+        let first = warm.step(1, |_, _| Some(meadow()));
+        assert_eq!(first.advanced, MAX_ADVANCED_PER_TICK);
+        assert_eq!(warm.ring[1], 192);
+        assert_eq!(
+            warm.step(2, |_, _| Some(meadow())).advanced,
+            MAX_ADVANCED_PER_TICK
+        );
+        assert_eq!(warm.ring[1], 128, "natural 256-bin ring has wrapped");
+
+        // Boundary fixture for the legal last representable cursor; normal
+        // fixed quotas above advance in multiples of 192.
+        warm.ring[1] = 255;
+        let bytes = warm.encode();
+        assert_eq!(bytes[25], u8::MAX);
+        assert_eq!(bytes[26 + 3 * 256 + RECORD * 255 + 1], u8::MAX);
+        let mut cold = Population::decode(&bytes, seed, 256).unwrap();
+        assert_eq!(cold.encode(), bytes);
+        assert_eq!(cold.expressed(last.id).unwrap().blueprint, inherited);
+        assert_eq!(cold.actor(last.id), warm.actor(last.id));
+
+        for r in [&mut warm, &mut cold] {
+            r.set_region_lod(15, 15, Lod::Dormant).unwrap();
+        }
+        let age_before = warm.actor(last.id).unwrap().age_ticks;
+        let report = warm.step(3, |_, _| Some(meadow()));
+        assert_eq!(report, cold.step(3, |_, _| Some(meadow())));
+        assert_eq!(warm.actor(last.id).unwrap().age_ticks, age_before);
+        for r in [&mut warm, &mut cold] {
+            r.set_region_lod(15, 15, Lod::Detail).unwrap();
+        }
+        for tick in 4..=7 {
+            let report = warm.step(tick, |_, _| Some(meadow()));
+            assert_eq!(report, cold.step(tick, |_, _| Some(meadow())));
+            assert!(
+                report.advanced <= MAX_ADVANCED_PER_TICK && report.probed <= MAX_PROBES_PER_TICK
+            );
+            assert_eq!(warm.encode(), cold.encode());
+            for id in [1, 128, last.id] {
+                assert_eq!(warm.actor(id), cold.actor(id));
+            }
+        }
+        assert!(warm.actor(last.id).unwrap().age_ticks > age_before);
+        assert_eq!(warm.expressed(last.id).unwrap().blueprint, inherited);
     }
 }

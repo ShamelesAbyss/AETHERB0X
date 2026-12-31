@@ -125,7 +125,7 @@ impl RealmIdentity {
             seed: u64::from_le_bytes(body[8..16].try_into().unwrap()),
             tick: u64::from_le_bytes(body[16..24].try_into().unwrap()),
         };
-        if !(16..=128).contains(&binding.side) || binding != expected {
+        if !crate::checkpoint_sections::supports_stage_side(binding.side) || binding != expected {
             return Err(IdentityError::Binding);
         }
         let preset = PRESETS
