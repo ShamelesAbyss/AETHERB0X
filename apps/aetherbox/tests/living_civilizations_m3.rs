@@ -9,7 +9,8 @@ use aetherbox::{
         FORT_MAX_HP, SIEGE_FOOD, SIEGE_STONE, SIEGE_WOOD,
     },
     industry::WorkshopTier,
-    journal::{Command, Journal, JournalError, Receipt},
+    journal::{Brush, Command, Journal, JournalError, Receipt},
+    powers::{BrushShape, Intensity, PowerReceipt},
     observatory, three_hearths, Preset, Tool, World, WorldError,
 };
 use eidolith::entropy::EntropyMaterial;
@@ -156,6 +157,124 @@ fn three_hearths_grows_camp_to_town_from_paid_resources_only() {
         worker_name(reopened_leader.worker_id, Culture::Stonekin),
         leader_name
     );
+}
+
+/// Add M4 commands to a genuine already-paid M3 voyage; keep the original
+/// unmodified fork as a separate proof of the baseline civil outcome.
+fn prove_mixed_tools_during_paid_siege(mid_bytes: &[u8], participant: u32, target: u32) {
+    let (mut j, mut w) = Journal::reopen(mid_bytes).unwrap();
+    let boss = w.calamities().encounters()[0].boss.id;
+    assert_eq!(
+        j.commit(
+            &mut w,
+            Command::DriveCalamity {
+                id: boss,
+                dx: 1,
+                dy: 0
+            }
+        )
+        .unwrap(),
+        Receipt::Driven,
+    );
+    let shot_count = w.calamities().projectiles().len();
+    assert_eq!(
+        j.commit(
+            &mut w,
+            Command::CalamityBurst {
+                id: boss,
+                dx: 1,
+                dy: 0
+            }
+        )
+        .unwrap(),
+        Receipt::CalamityBurst(3),
+    );
+    assert_eq!(w.calamities().projectiles().len(), shot_count + 3);
+    // Choose an actual natural dry cell, well away from both ports.
+    let (x, y) = (46..60)
+        .flat_map(|y| (46..60).map(move |x| (x, y)))
+        .find(|&(x, y)| {
+            w.cell(x, y).is_some_and(|c| {
+                c.material != EntropyMaterial::Bedrock && c.water_mu <= 32 && c.lava_mu == 0
+            })
+        })
+        .expect("Three Hearths has suitable land away from the strait");
+    assert_eq!(
+        j.commit(
+            &mut w,
+            Command::MagmaVent {
+                x,
+                y,
+                brush: Brush {
+                    shape: BrushShape::Point,
+                    radius: 0,
+                    intensity: Intensity::Grand
+                },
+            }
+        )
+        .unwrap(),
+        Receipt::MagmaVent(PowerReceipt {
+            changed: 1,
+            blocked: false
+        }),
+    );
+    assert!(w
+        .cell(x, y)
+        .is_some_and(|c| c.lava_mu > 0 && c.temp_d10 >= 1150));
+    assert!(w
+        .civilizations()
+        .voyages()
+        .iter()
+        .any(|v| { v.purpose == VoyagePurpose::Siege && v.passenger == participant }));
+
+    let saved = j.encode();
+    assert_eq!(&saved[..4], b"ABJ8");
+    assert_eq!(saved[15], 1);
+    let (mut cold_j, mut cold_w) = Journal::reopen(&saved).unwrap();
+    assert_eq!(cold_j.encode(), saved);
+    let mut resolved = false;
+    let mut damaged = false;
+    for step in 0..=40 {
+        assert_eq!(cold_j.encode(), j.encode());
+        assert_eq!(
+            cold_w.canonical_bytes().unwrap(),
+            w.canonical_bytes().unwrap()
+        );
+        assert_eq!(
+            cold_w.calamities().state_hash(),
+            w.calamities().state_hash()
+        );
+        assert_eq!(
+            cold_w.civilizations().fort_hp(target),
+            w.civilizations().fort_hp(target)
+        );
+        if [0, 1, 8].contains(&step) {
+            assert_eq!(observatory::chronicle(&cold_w), observatory::chronicle(&w));
+        }
+        resolved |= w.civilizations().maritime_events().any(|e| {
+            e.purpose == VoyagePurpose::Siege
+                && e.passenger == participant
+                && matches!(e.kind, MaritimeKind::Returned | MaritimeKind::Lost)
+        });
+        damaged |= w.civilizations().fort_hp(target) < FORT_MAX_HP
+            || w.civilizations()
+                .maritime_events()
+                .any(|e| e.purpose == VoyagePurpose::Siege && e.kind == MaritimeKind::FortBreached);
+        if step >= 8 && resolved {
+            break;
+        }
+        j.advance(&mut w).unwrap();
+        cold_j.advance(&mut cold_w).unwrap();
+    }
+    assert!(
+        resolved,
+        "mixed tools must preserve genuine terminal siege custody"
+    );
+    assert!(damaged, "the mixed replay must retain real fort damage");
+    // Can be passed directly to the existing Java WorldSlotsTest args.
+    if let Ok(path) = std::env::var("AETHERBOX_EXPORT_MIXED_SAVE") {
+        std::fs::write(path, saved).unwrap();
+    }
 }
 
 #[test]
@@ -420,6 +539,8 @@ fn three_hearths_dispute_war_naval_siege_alliance_and_peace() {
         cold_mid_w.canonical_bytes().unwrap(),
         w.canonical_bytes().unwrap()
     );
+
+    prove_mixed_tools_during_paid_siege(&mid_bytes, participant, ember_id);
 
     // Optional native export hook for WorldSlotsTest.java pass-through.
     if let Ok(path) = std::env::var("AETHERBOX_EXPORT_M3_SIEGE_SAVE") {

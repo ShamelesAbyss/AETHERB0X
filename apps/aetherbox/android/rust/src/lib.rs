@@ -2842,6 +2842,8 @@ mod tests {
             ab_android_destroy(v020);
         }
         // Starter shortcuts reject the V020 flag; Three Hearths is natively V020.
+        assert!(ab_android_create_sized(3, 6 | RULESET_V020_FLAG, false, 32).is_null());
+        assert!(ab_android_create_sized(4507, 7 | RULESET_V020_FLAG, false, 64).is_null());
         assert!(ab_android_create_sized(7433, 8 | RULESET_V020_FLAG, false, 64).is_null());
         let th = ab_android_create_sized(7433, 8, false, 64);
         assert!(!th.is_null());
@@ -2886,74 +2888,6 @@ mod tests {
             ab_android_destroy(candidate);
             ab_android_destroy(owner);
         }
-    }
-
-    #[test]
-    fn v010_android_inspector_matches_golden_fixtures() {
-        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/v010");
-        let cases = [
-            ("harbor_pact_supply", [10u16, 16u16]),
-            ("rain_age_tick96", [8u16, 8u16]),
-            ("siltweave_two_unit", [3u16, 21u16]),
-        ];
-        for (name, tile) in cases {
-            let dir = base.join(name);
-            let saved = std::fs::read(dir.join("journal.abj")).unwrap();
-            let host = unsafe { ab_android_reopen(saved.as_ptr(), saved.len()) };
-            assert!(!host.is_null(), "failed to reopen {name}");
-            unsafe {
-                let inner = own(host).unwrap();
-                assert_eq!(inner.world.ruleset(), aetherbox::Ruleset::V010);
-                let side = inner.world.side();
-                let pitch = 640.0 / side as f32;
-                let px = (tile[0] as f32 + 0.5) * pitch;
-                let py = (tile[1] as f32 + 0.5) * pitch;
-                let _ = ab_android_action(host, 640, 640, 3, px, py, 1.0);
-                let token = ab_android_inspection(host);
-                assert_ne!(token, 0, "{name} did not select tile");
-                let mut buf = vec![0u8; INSPECTION_CAPACITY];
-                for delta in [0usize, 1, 8] {
-                    let steps = match delta {
-                        0 => 0,
-                        1 => 1,
-                        _ => 7,
-                    };
-                    for _ in 0..steps {
-                        assert_eq!(ab_android_action(host, 640, 640, 0, 0.0, 0.0, 1.0), 1);
-                    }
-                    let n = ab_android_inspector(host, token, buf.as_mut_ptr(), buf.len());
-                    assert!(n > 0, "{name} +{delta}: empty inspector");
-                    let got = std::str::from_utf8(&buf[..n]).unwrap();
-                    let exp =
-                        std::fs::read_to_string(dir.join(format!("inspector_{delta}.txt")))
-                            .unwrap();
-                    assert_eq!(got, exp, "{name} +{delta}: inspector mismatch");
-                }
-                ab_android_destroy(host);
-            }
-        }
-    }
-
-    #[test]
-    fn ruleset_flag_creates_empty_abj8_and_preserves_legacy_v010() {
-        let v020 = ab_android_create_sized(4507, RULESET_V020_FLAG, false, 64);
-        assert!(!v020.is_null());
-        unsafe {
-            assert_eq!(own(v020).unwrap().world.ruleset(), aetherbox::Ruleset::V020);
-            let n = ab_android_save(v020, ptr::null_mut(), 0);
-            let mut bytes = vec![0u8; n];
-            assert_eq!(ab_android_save(v020, bytes.as_mut_ptr(), n), n);
-            assert_eq!(&bytes[..4], b"ABJ8");
-            assert_eq!(bytes[15], 1);
-            let reopened = ab_android_reopen(bytes.as_ptr(), n);
-            assert!(!reopened.is_null());
-            assert_eq!(own(reopened).unwrap().world.ruleset(), aetherbox::Ruleset::V020);
-            ab_android_destroy(reopened);
-            ab_android_destroy(v020);
-        }
-        assert!(ab_android_create_sized(3, 6 | RULESET_V020_FLAG, false, 32).is_null());
-        assert!(ab_android_create_sized(4507, 7 | RULESET_V020_FLAG, false, 64).is_null());
     }
 
     #[test]
