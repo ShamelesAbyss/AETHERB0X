@@ -325,6 +325,13 @@ impl Journal {
         self.tick
     }
 
+    pub(crate) fn tornado_casts(&self) -> u32 {
+        self.entries
+            .iter()
+            .filter(|entry| matches!(entry.command, Command::Tornado(_)))
+            .count() as u32
+    }
+
     /// Read-only explicit ceiling of this replay-only save envelope.
     pub fn replay_ticks_remaining(&self) -> u64 {
         let cell_steps = u64::from(self.side).pow(2);

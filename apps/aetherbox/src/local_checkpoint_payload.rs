@@ -49,6 +49,13 @@ pub fn capture_local_payload(
     {
         return Err(LocalPayloadError::Binding);
     }
+    if journal.tornado_casts()
+        != world
+            .tornadoes()
+            .map_or(0, crate::tornadoes::Tornadoes::cast_count)
+    {
+        return Err(LocalPayloadError::Binding);
+    }
     let paid = world.craft_receipts();
     if paid.len() > MAX_PAID {
         return Err(LocalPayloadError::PaidWitness);
@@ -119,6 +126,13 @@ pub fn reopen_local_payload(
         Some(&witness),
     )
     .map_err(LocalPayloadError::Resume)?;
+    if journal.tornado_casts()
+        != world
+            .tornadoes()
+            .map_or(0, crate::tornadoes::Tornadoes::cast_count)
+    {
+        return Err(LocalPayloadError::Binding);
+    }
     if !witnesses.into_inner().is_empty() {
         return Err(LocalPayloadError::PaidWitness);
     }

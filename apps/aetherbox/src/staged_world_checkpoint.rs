@@ -19,6 +19,7 @@ use crate::{
     staged_presentation_cursors::{CursorError as PresentationCursorError, PresentationCursors},
     staged_realm_history::{HistoryError, RealmHistory},
     staged_realm_identity::{IdentityError, RealmIdentity},
+    tornadoes::{StormError, StormReceipt, Tornadoes},
     World,
 };
 use eidolith::{atlas::AtlasStreamer, nexus::NexusEngine};
@@ -33,7 +34,7 @@ pub enum StagedWorldError {
     Calamity(TapeError),
     CalamityTooLarge,
     CalamityClock,
-    TornadoRequiresJournal,
+    Tornado(StormError),
     FootbridgeRequiresJournal,
     GroundCivic(CapsuleError),
     Atlas(ProjectionError),
@@ -64,9 +65,6 @@ impl std::error::Error for StagedWorldError {}
 pub fn capture_staged_world(world: &World) -> Result<Vec<u8>, StagedWorldError> {
     if world.footbridges().is_some() {
         return Err(StagedWorldError::FootbridgeRequiresJournal);
-    }
-    if world.tornadoes().is_some() {
-        return Err(StagedWorldError::TornadoRequiresJournal);
     }
     let binding = Binding {
         side: world.side(),
@@ -151,6 +149,12 @@ pub fn capture_staged_world(world: &World) -> Result<Vec<u8>, StagedWorldError> 
             StagedPopulationReport::capture(world).map_err(StagedWorldError::PopulationReport)?;
         sections.push((SectionTag::PopulationReport, report.encode().to_vec()));
     }
+    if let Some(storms) = world.tornadoes() {
+        let snapshot = storms
+            .checkpoint(world.tornado_receipts().copied())
+            .map_err(StagedWorldError::Tornado)?;
+        sections.push((SectionTag::Tornado, snapshot));
+    }
     let borrowed: Vec<_> = sections
         .iter()
         .map(|(tag, v)| (*tag, v.as_slice()))
@@ -172,6 +176,7 @@ pub struct StagedCore<'a> {
     pub history: Option<RealmHistory>,
     /// Absent only for legacy envelopes from the empty-only producer.
     pub calamity_tape: Option<CalamityTape>,
+    pub(crate) tornado: Option<(Tornadoes, std::collections::VecDeque<StormReceipt>)>,
     sections: Sections<'a>,
 }
 
@@ -190,6 +195,7 @@ impl<'a> StagedCore<'a> {
                     | SectionTag::NexusCursor
                     | SectionTag::RealmHistory
                     | SectionTag::CivicFlight
+                    | SectionTag::Tornado
                     | SectionTag::CalamityTranscript
             )
         })
@@ -292,6 +298,11 @@ pub fn decode_core<'a>(
             Ok(tape)
         })
         .transpose()?;
+    let tornado = sections
+        .get(SectionTag::Tornado)
+        .map(|bytes| Tornadoes::restore_checkpoint(bytes, binding.side, binding.tick))
+        .transpose()
+        .map_err(StagedWorldError::Tornado)?;
     let atlas = atlas_projection
         .restore(binding.seed, binding.side)
         .map_err(StagedWorldError::Atlas)?;
@@ -305,6 +316,7 @@ pub fn decode_core<'a>(
         nexus,
         history,
         calamity_tape,
+        tornado,
         sections,
     })
 }

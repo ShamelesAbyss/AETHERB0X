@@ -110,6 +110,10 @@ impl Tornadoes {
     pub fn active(&self) -> &[Storm] {
         &self.active
     }
+    pub(crate) fn cast_count(&self) -> u32 {
+        self.next - 1
+    }
+
     pub fn has_history(&self) -> bool {
         self.next != 1
     }
@@ -307,6 +311,218 @@ impl Tornadoes {
     }
 }
 
+pub(crate) const RECEIPT_LIMIT: usize = 32;
+pub(crate) const MIN_SNAPSHOT_BYTES: usize = 7 + HEADER + CRC;
+pub(crate) const MAX_SNAPSHOT_BYTES: usize = 7 + MAX_BYTES + RECEIPT_LIMIT * 32;
+
+impl Tornadoes {
+    pub(crate) fn checkpoint(
+        &self,
+        history: impl Iterator<Item = StormReceipt>,
+    ) -> Result<Vec<u8>, StormError> {
+        let rows: Vec<_> = history.take(RECEIPT_LIMIT + 1).collect();
+        if !self.history_valid(&rows) {
+            return Err(StormError::Encoding);
+        }
+        let owner = self.encode();
+        let mut out = Vec::with_capacity(7 + owner.len() + 32 * rows.len());
+        out.extend_from_slice(b"ATR1");
+        out.extend_from_slice(&(owner.len() as u16).to_le_bytes());
+        out.push(rows.len() as u8);
+        out.extend(owner);
+        for r in rows {
+            out.extend(r.tick.to_le_bytes());
+            out.extend(r.pulse.id.to_le_bytes());
+            out.extend(r.pulse.center.0.to_le_bytes());
+            out.extend(r.pulse.center.1.to_le_bytes());
+            out.push(r.pulse.spin as u8);
+            out.push(r.pulse.radius);
+            out.push(match r.pulse.end {
+                None => 0,
+                Some(EndReason::Spent) => 1,
+                Some(EndReason::Boundary) => 2,
+            });
+            out.extend(r.impact.moved.to_le_bytes());
+            out.extend(r.impact.stopped.to_le_bytes());
+            out.push(r.impact.damaged_cells);
+            out.extend(r.impact.vegetation_lost.to_le_bytes());
+            out.extend(r.impact.fuel_lost.to_le_bytes());
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn restore_checkpoint(
+        bytes: &[u8],
+        side: u16,
+        tick: u64,
+    ) -> Result<(Self, std::collections::VecDeque<StormReceipt>), StormError> {
+        let bad = StormError::Encoding;
+        if !(MIN_SNAPSHOT_BYTES..=MAX_SNAPSHOT_BYTES).contains(&bytes.len())
+            || &bytes[..4] != b"ATR1"
+        {
+            return Err(bad);
+        }
+        let end = 7 + usize::from(u16::from_le_bytes([bytes[4], bytes[5]]));
+        let count = usize::from(bytes[6]);
+        if count > RECEIPT_LIMIT || bytes.len() != end + count * 32 {
+            return Err(bad);
+        }
+        let owner = Self::decode(&bytes[7..end], side, tick)?;
+        let mut rows = Vec::with_capacity(count);
+        for b in bytes[end..].chunks_exact(32) {
+            let read16 = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
+            let read32 =
+                |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().expect("fixed storm row"));
+            let id = read32(8);
+            let pulse = Pulse {
+                id,
+                center: (read16(12), read16(14)),
+                spin: match b[16] {
+                    0 => Spin::Clockwise,
+                    1 => Spin::CounterClockwise,
+                    _ => return Err(bad),
+                },
+                radius: b[17],
+                end: match b[18] {
+                    0 => None,
+                    1 => Some(EndReason::Spent),
+                    2 => Some(EndReason::Boundary),
+                    _ => return Err(bad),
+                },
+            };
+            rows.push(StormReceipt {
+                tick: u64::from_le_bytes(b[..8].try_into().expect("fixed storm row")),
+                pulse,
+                impact: Impact {
+                    id,
+                    moved: read16(19),
+                    stopped: read16(21),
+                    damaged_cells: b[23],
+                    vegetation_lost: read32(24),
+                    fuel_lost: read32(28),
+                },
+            });
+        }
+        if owner.checkpoint(rows.iter().copied())? != bytes {
+            return Err(bad);
+        }
+        Ok((owner, rows.into()))
+    }
+
+    fn history_valid(&self, rows: &[StormReceipt]) -> bool {
+        use std::collections::BTreeMap;
+        type Run<'a> = (&'a StormReceipt, Option<(i32, i32)>, u8);
+        let mut runs = BTreeMap::<u32, Run<'_>>::new();
+        let mut prev = (0, 0);
+        let mut same_tick = 0;
+        if !self.has_history() || rows.len() > RECEIPT_LIMIT {
+            return false;
+        }
+        for r in rows {
+            let p = r.pulse;
+            let key = (r.tick, p.id);
+            if r.tick == 0
+                || r.tick > self.tick
+                || key <= prev
+                || p.id == 0
+                || p.id >= self.next
+                || !self.inside(p.center)
+                || !(MIN_RADIUS..=MAX_RADIUS).contains(&p.radius)
+                || r.impact.id != p.id
+                || !valid_impact(r.impact)
+            {
+                return false;
+            }
+            if p.end == Some(EndReason::Boundary)
+                && p.center.0 != 0
+                && p.center.1 != 0
+                && p.center.0 != self.side - 1
+                && p.center.1 != self.side - 1
+            {
+                return false;
+            }
+            same_tick = if r.tick == prev.0 { same_tick + 1 } else { 1 };
+            if same_tick > MAX_STORMS {
+                return false;
+            }
+            prev = key;
+            let (direction, length) = if let Some((prior, direction, length)) = runs.get(&p.id) {
+                let step = delta(prior.pulse.center, p.center);
+                if prior.tick.checked_add(1) != Some(r.tick)
+                    || prior.pulse.end.is_some()
+                    || prior.pulse.radius != p.radius
+                    || prior.pulse.spin != p.spin
+                    || step.0.abs() + step.1.abs() != 1
+                    || direction.is_some_and(|value| value != step)
+                    || *length >= MAX_STEPS
+                {
+                    return false;
+                }
+                (Some(step), length + 1)
+            } else {
+                (None, 1)
+            };
+            if p.end == Some(EndReason::Boundary)
+                && direction.is_some_and(|(dx, dy)| {
+                    p.center
+                        .0
+                        .checked_add_signed(dx as i16)
+                        .zip(p.center.1.checked_add_signed(dy as i16))
+                        .is_some_and(|tile| self.inside(tile))
+                })
+            {
+                return false;
+            }
+            runs.insert(p.id, (r, direction, length));
+        }
+        // Completed retained runs cannot have pending authority. An active
+        // storm with no retained pulse is a brand new cast (it cannot age
+        // unobserved across a tick), so retain the allocator even at tick 0.
+        for (&id, (last, _, _)) in &runs {
+            if last.pulse.end.is_none() && !self.active.iter().any(|s| s.id == id) {
+                return false;
+            }
+        }
+        if rows.len() < RECEIPT_LIMIT
+            && runs.len()
+                + self
+                    .active
+                    .iter()
+                    .filter(|s| !runs.contains_key(&s.id))
+                    .count()
+                != self.cast_count() as usize
+        {
+            return false;
+        }
+        self.active.iter().all(|s| {
+            let Some((r, direction, length)) = runs.get(&s.id) else {
+                return true;
+            };
+            let step = delta(r.pulse.center, s.center);
+            let expected = match s.direction {
+                Direction::North => (0, -1),
+                Direction::East => (1, 0),
+                Direction::South => (0, 1),
+                Direction::West => (-1, 0),
+            };
+            r.tick == self.tick
+                && r.pulse.end.is_none()
+                && r.pulse.spin == s.spin
+                && r.pulse.radius == s.radius
+                && step == expected
+                && !direction.is_some_and(|value| value != step)
+                && *length + s.remaining <= MAX_STEPS
+        })
+    }
+}
+
+fn delta(from: Tile, to: Tile) -> (i32, i32) {
+    (
+        i32::from(to.0) - i32::from(from.0),
+        i32::from(to.1) - i32::from(from.1),
+    )
+}
+
 /// Current app ENTROPY uses bounded foliage/fuel stock of at most 1000 units
 /// per cell. Claims of damage with no stock loss (or reverse) are rejected.
 fn valid_impact(i: Impact) -> bool {
@@ -487,6 +703,49 @@ mod world_proofs {
     }
 
     #[test]
+    fn private_cache_preserves_bounded_ring_fresh_cast_and_retired_owner() {
+        use crate::local_checkpoint_payload::{capture_local_payload, reopen_local_payload};
+        let mut world = World::new(4507, Preset::BoxWorld, 16).unwrap();
+        let mut journal = Journal::new(4507, Preset::BoxWorld, 16).unwrap();
+        let saved = |world: &World, journal: &Journal| {
+            let abj = journal.encode();
+            let compact = capture_local_payload(world, journal).unwrap();
+            let (_, staged) =
+                reopen_local_payload(&abj, &compact, |a, b| a == abj && b == compact).unwrap();
+            let (_, replay) = Journal::reopen(&abj).unwrap();
+            assert_eq!(
+                staged.canonical_bytes().unwrap(),
+                replay.canonical_bytes().unwrap()
+            );
+            assert_eq!(compact, capture_local_payload(&staged, journal).unwrap());
+        };
+        saved(&world, &journal); // old no-tornado producers have no tag
+        let small = StormSpec {
+            steps: 1,
+            ..spec((7, 7))
+        };
+        journal.commit(&mut world, Command::Tornado(small)).unwrap();
+        saved(&world, &journal); // cast at tick zero, no receipts yet
+        journal.advance(&mut world).unwrap();
+        for _ in 0..35 {
+            journal.commit(&mut world, Command::Tornado(small)).unwrap();
+            journal.advance(&mut world).unwrap();
+        }
+        for _ in 0..3 {
+            journal.advance(&mut world).unwrap();
+        }
+        assert_eq!(world.tornado_receipts().len(), RECEIPT_LIMIT);
+        assert_eq!(world.tornado_receipts().next().unwrap().pulse.id, 5);
+        assert!(world.tornadoes().unwrap().active().is_empty());
+        saved(&world, &journal);
+        let owner = world.tornadoes().unwrap();
+        let mut raw = owner.checkpoint(world.tornado_receipts().copied()).unwrap();
+        let first_row = 7 + owner.encode().len();
+        raw[first_row + 23] = MAX_DAMAGED_CELLS + 1;
+        assert!(Tornadoes::restore_checkpoint(&raw, world.side(), world.tick()).is_err());
+    }
+
+    #[test]
     fn tornado_journal_reopens_midflight_and_repeats_real_terminal_receipts() {
         let mut journal = Journal::new(4507, Preset::BoxWorld, 32).unwrap();
         let mut world = World::new(4507, Preset::BoxWorld, 32).unwrap();
@@ -510,11 +769,50 @@ mod world_proofs {
         for _ in 0..2 {
             journal.advance(&mut world).unwrap();
         }
-        assert!(matches!(
-            crate::staged_world_checkpoint::capture_staged_world(&world),
-            Err(crate::staged_world_checkpoint::StagedWorldError::TornadoRequiresJournal)
-        ));
+        let snapshot =
+            crate::local_checkpoint_payload::capture_local_payload(&world, &journal).unwrap();
         let save = journal.encode();
+        let (mut fast_journal, mut fast) =
+            crate::local_checkpoint_payload::reopen_local_payload(&save, &snapshot, |abj, acp| {
+                abj == save && acp == snapshot
+            })
+            .unwrap();
+        let mut corrupt = snapshot.clone();
+        let last = corrupt.len() - 1;
+        corrupt[last] ^= 1;
+        assert!(
+            crate::local_checkpoint_payload::reopen_local_payload(&save, &corrupt, |_, _| true)
+                .is_err()
+        );
+        let mut no_storm_world = World::new(4507, Preset::BoxWorld, 32).unwrap();
+        let mut no_storm_journal = Journal::new(4507, Preset::BoxWorld, 32).unwrap();
+        for _ in 0..world.tick() {
+            no_storm_journal.advance(&mut no_storm_world).unwrap();
+        }
+        let no_storm_payload = crate::local_checkpoint_payload::capture_local_payload(
+            &no_storm_world,
+            &no_storm_journal,
+        )
+        .unwrap();
+        assert!(matches!(
+            crate::local_checkpoint_payload::reopen_local_payload(
+                &save,
+                &no_storm_payload,
+                |_, _| true
+            ),
+            Err(crate::local_checkpoint_payload::LocalPayloadError::Binding),
+        ));
+        let other_journal = Journal::new(15, Preset::BoxWorld, 32).unwrap().encode();
+        assert!(crate::local_checkpoint_payload::reopen_local_payload(
+            &other_journal,
+            &snapshot,
+            |_, _| true
+        )
+        .is_err());
+        assert_eq!(
+            fast.canonical_bytes().unwrap(),
+            world.canonical_bytes().unwrap()
+        );
         let (mut replay, mut cold) = Journal::reopen(&save).unwrap();
         assert_eq!(
             cold.canonical_bytes().unwrap(),
@@ -527,6 +825,11 @@ mod world_proofs {
         for _ in 0..8 {
             journal.advance(&mut world).unwrap();
             replay.advance(&mut cold).unwrap();
+            fast_journal.advance(&mut fast).unwrap();
+            assert_eq!(
+                fast.canonical_bytes().unwrap(),
+                cold.canonical_bytes().unwrap()
+            );
             assert_eq!(
                 cold.canonical_bytes().unwrap(),
                 world.canonical_bytes().unwrap()

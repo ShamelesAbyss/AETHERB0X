@@ -964,7 +964,7 @@ impl World {
             .finish(tick, &impacts)
             .map_err(WorldError::TornadoRejected)?;
         for r in receipts {
-            if self.tornado_receipts.len() == 32 {
+            if self.tornado_receipts.len() == tornadoes::RECEIPT_LIMIT {
                 self.tornado_receipts.pop_front();
             }
             self.tornado_receipts.push_back(r);

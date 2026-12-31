@@ -120,6 +120,10 @@ pub fn reopen_world(
     let calm = core
         .calamity_tape
         .ok_or(InstallError::Missing(SectionTag::CalamityTranscript))?;
+    let (tornadoes, tornado_receipts) = core.tornado.map_or_else(
+        || (None, Default::default()),
+        |(owner, receipts)| (Some(owner), receipts),
+    );
     Ok(World {
         seed: binding.seed,
         preset: identity.preset(),
@@ -159,8 +163,8 @@ pub fn reopen_world(
         trails: None,
         bridges: None,
         bridged_caravans: Default::default(),
-        tornadoes: None,
-        tornado_receipts: Default::default(),
+        tornadoes,
+        tornado_receipts,
         skyfronts: land.skyfronts,
         skyfront_receipts: history.skyfronts().iter().copied().collect(),
         field: life.field,
