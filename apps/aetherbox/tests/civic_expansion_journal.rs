@@ -1,8 +1,9 @@
 //! The council obtains no new resident or treasury authority. A native town
 //! qualifies by actually growing and working, and the existing migrant walks.
 use aetherbox::{
-    civilizations::{Culture, EventKind, MIGRATION_FOOD, MIGRATION_WOOD},
+    civilizations::{CivicCheckpointError, Culture, EventKind, MIGRATION_FOOD, MIGRATION_WOOD},
     journal::{Command, Journal, Receipt},
+    staged_world_checkpoint::{capture_staged_world, StagedWorldError},
 };
 
 #[path = "support/civic_fixture.rs"]
@@ -14,7 +15,6 @@ fn opt_in_council_funds_one_native_migrant_then_replays_exactly() {
     let mut diagnostics = Vec::new();
     let mut launched = None;
     for (seed, founding_tick, pattern) in CASES {
-
         let (mut j, mut w) = late_founder(seed, founding_tick, pattern);
         assert!(!w.civic_expansion());
         let snapshot = j.encode();
@@ -131,10 +131,38 @@ fn opt_in_council_funds_one_native_migrant_then_replays_exactly() {
                 (Culture::Stonekin, 1)
             );
             assert_eq!(actor.town, daughter.id);
+            // Completed paid custody does not become a legacy-safe world
+            // when its live lease clears and the player turns the council off.
+            for (log, world) in [(&mut j, &mut w), (&mut cold_j, &mut cold)] {
+                assert!(world.migration_status().is_none());
+                assert_eq!(
+                    log.commit(world, Command::SetCivicExpansion(false))
+                        .unwrap(),
+                    Receipt::CivicExpansionSet(false)
+                );
+                assert!(!world.civic_expansion());
+                assert!(matches!(
+                    world.civilizations().encode_civic_checkpoint(),
+                    Err(CivicCheckpointError::UnsupportedHistory)
+                ));
+                assert!(matches!(
+                    capture_staged_world(world),
+                    Err(StagedWorldError::CivicExpansionRequiresJournal)
+                ));
+            }
             let terminal = j.encode();
+            assert_eq!(&terminal[..4], b"ABJ6");
             assert_no_manual_launch(&terminal);
             assert_eq!(cold_j.encode(), terminal);
             let (_, reopened) = Journal::reopen(&terminal).unwrap();
+            assert!(!reopened.civic_expansion());
+            assert!(reopened.migration_status().is_none());
+            let reopened_civic = reopened.civilizations();
+            assert_eq!(reopened_civic.towns()[1], daughter);
+            assert_eq!(
+                reopened_civic.leader(daughter.id).unwrap().worker_id,
+                first.worker_id
+            );
             assert_eq!(
                 reopened.canonical_bytes().unwrap(),
                 w.canonical_bytes().unwrap()

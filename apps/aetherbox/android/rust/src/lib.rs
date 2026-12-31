@@ -23,6 +23,8 @@ use std::{
 
 mod paint_gesture;
 mod survey_worker;
+#[cfg(test)]
+mod siltweave_abi;
 
 const MAX_QUADS: usize = 16_384;
 const MAX_ATLAS_EDGE: usize = 1024;
