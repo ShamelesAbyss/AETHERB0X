@@ -39,10 +39,12 @@ pub enum SectionTag {
     NexusCursor = 16,
     RealmHistory = 17,
     CivicFlight = 18,
+    Identity = 19,
+    PresentationCursor = 20,
 }
 
 impl SectionTag {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 20] = [
         Self::GroundCivicAge,
         Self::BiomeSubstrate,
         Self::AtlasOverrides,
@@ -61,6 +63,8 @@ impl SectionTag {
         Self::NexusCursor,
         Self::RealmHistory,
         Self::CivicFlight,
+        Self::Identity,
+        Self::PresentationCursor,
     ];
     pub const REQUIRED: [Self; 3] = [
         Self::GroundCivicAge,
@@ -102,6 +106,8 @@ impl SectionTag {
             ),
             Self::RealmHistory => (30, crate::staged_realm_history::MAX_BYTES),
             Self::CivicFlight => (36, crate::civilizations::MAX_CIVIC_HISTORY_BYTES),
+            Self::Identity => (28, crate::staged_realm_identity::MAX_BYTES),
+            Self::PresentationCursor => (28, crate::staged_presentation_cursors::MAX_BYTES),
         };
         (min..=max).contains(&len)
             && match self {

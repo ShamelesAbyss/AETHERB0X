@@ -14,7 +14,9 @@ use crate::{
     industry::{CraftReceipt, Industry, IndustryCheckpointError},
     nexus_cursor::{CursorError, NexusCursor},
     realm_capsule::{decode_realm_capsule, encode_realm_capsule, CapsuleError, RealmCapsule},
+    staged_presentation_cursors::{CursorError as PresentationCursorError, PresentationCursors},
     staged_realm_history::{HistoryError, RealmHistory},
+    staged_realm_identity::{IdentityError, RealmIdentity},
     World,
 };
 use eidolith::{atlas::AtlasStreamer, nexus::NexusEngine};
@@ -36,6 +38,8 @@ pub enum StagedWorldError {
     Nexus(CursorError),
     History(HistoryError),
     CivicFlight(CivicHistoryError),
+    Identity(IdentityError),
+    Presentation(PresentationCursorError),
 }
 impl fmt::Display for StagedWorldError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -115,6 +119,11 @@ pub fn capture_staged_world(world: &World) -> Result<Vec<u8>, StagedWorldError> 
         .encode_civic_flight_history()
         .map_err(StagedWorldError::CivicFlight)?;
     sections.push((SectionTag::CivicFlight, civic_flight));
+    let identity = RealmIdentity::capture(world).map_err(StagedWorldError::Identity)?;
+    sections.push((SectionTag::Identity, identity.encode()));
+    let presentation =
+        PresentationCursors::capture(world).map_err(StagedWorldError::Presentation)?;
+    sections.push((SectionTag::PresentationCursor, presentation.encode()));
     let borrowed: Vec<_> = sections
         .iter()
         .map(|(tag, v)| (*tag, v.as_slice()))
@@ -386,7 +395,13 @@ mod tests {
         let tags: Vec<_> = core.unrestored_sections().map(|(k, _)| k).collect();
         assert_eq!(
             tags,
-            [SectionTag::Bestiary, SectionTag::Mire, SectionTag::Rune]
+            [
+                SectionTag::Bestiary,
+                SectionTag::Mire,
+                SectionTag::Rune,
+                SectionTag::Identity,
+                SectionTag::PresentationCursor
+            ]
         );
 
         // Only the selected native owners are replayed here; world FX,
@@ -617,5 +632,22 @@ mod tests {
             world.industry().tier(town)
         );
         assert_eq!(good.capsule.civic.towns(), world.civilizations().towns());
+        use crate::staged_world_install::{reopen_world, InstallError};
+        assert!(matches!(
+            reopen_world(&staged, binding, Preset::BoxWorld, None),
+            Err(InstallError::Core(StagedWorldError::NeedDebitVerifier))
+        ));
+        let resumed = reopen_world(
+            &staged,
+            binding,
+            Preset::BoxWorld,
+            Some(&|receipt| world.craft_receipts().contains(receipt)),
+        )
+        .unwrap();
+        assert_eq!(
+            resumed.canonical_bytes().unwrap(),
+            world.canonical_bytes().unwrap()
+        );
+        assert_eq!(resumed.craft_receipts(), world.craft_receipts());
     }
 }

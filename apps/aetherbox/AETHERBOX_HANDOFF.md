@@ -197,3 +197,21 @@ An integrated live rain capture restored its actual receipts and matched
 the native NEXUS and civic observation records. Strict all-target Clippy,
 12 focused staged tests and the two civic flight tests passed. These
 sections are still not wired to public Android save slots.
+
+The first restricted cold World installation is now verified, not merely
+owner decoding. A real 32×32 world with a settlement, a stag, terrain edits,
+active rain, and a scheduled age cycle closed and reconstructed without
+replaying past gameplay. Canonical game bytes and complete staged capture
+bytes matched at restore and through the next 12 native ticks. A separate
+paid-workshop case checks the original authoritative debit, restores the
+world with its exact receipt, and refuses an absent witness. The staged
+presentation cursor retains real queued sound IDs and extinction receipts
+without consuming or replaying sound while decoding.
+
+This internal path intentionally rejects mass mode and calamity histories
+and requires a separately established world preset. Transient render
+interpolation, one-shot visual marks and host governor telemetry start
+fresh. No public ABJ format, Android save slot, or APK behavior is changed
+by this proof. The last complete frozen host qualification was `e980dce`
+with 229 app tests and 15 attempted gates passing; the newer cold path has
+18 focused staged tests, not a new hardware qualification.

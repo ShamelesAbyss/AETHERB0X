@@ -87,6 +87,10 @@ impl NexusCursor {
         Ok(())
     }
 
+    pub(crate) fn consumed_digest(self) -> Option<u64> {
+        (self.tick > 0).then_some(self.last_consumed_digest)
+    }
+
     pub fn encode(self) -> [u8; CURSOR_BYTES] {
         let mut out = [0; CURSOR_BYTES];
         out[0..4].copy_from_slice(MAGIC);
