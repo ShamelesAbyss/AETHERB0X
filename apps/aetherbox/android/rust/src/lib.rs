@@ -1879,6 +1879,126 @@ mod tests {
     }
 
     #[test]
+    fn native_parented_eth1_v2_keeps_lineage_across_android_local_id_collision() {
+        use aetherbox::{bestiary::Kind, civilizations::Culture};
+
+        let source = ab_android_create(9181, 0, false);
+        let target = ab_android_create(9182, 0, false);
+        assert!(!source.is_null() && !target.is_null());
+        let kind = Kind::AetherDrift;
+        let mut portable = [0; CARD_BYTES];
+        unsafe {
+            // The same established Continents64 nursery used by the native
+            // hatchling rendering proof. Both actors and child are ABJ actions.
+            let host = own(source).unwrap();
+            let mut spawn = |x,y| {
+                let Receipt::Spawn(id) = host.journal.commit(
+                    &mut host.world, Command::Spawn { x, y, kind }
+                ).unwrap() else { panic!("native parent"); };
+                id
+            };
+            let (a,b) = (spawn(22,22),spawn(23,22));
+            let Receipt::Breed(child) = host.journal.commit(
+                &mut host.world, Command::Breed { x:22,y:23,parent_a:a,parent_b:b }
+            ).unwrap() else { panic!("native hatchling"); };
+            let genome = |id| &host.world.bestiary().get(id).unwrap().organism().blueprint.genome;
+            let lineage = genome(child).lineage_id;
+            let stage = |id| host.world.bestiary().get(id).unwrap().organism().blueprint.stage;
+            let child_stage = stage(child);
+            assert_ne!(child_stage, stage(a));
+            assert_ne!(child_stage, stage(b));
+            let parents = [Some(genome(a).lineage_id), Some(genome(b).lineage_id)];
+            assert_ne!(parents[0], parents[1]);
+            assert_eq!([genome(child).parent_a,genome(child).parent_b],parents);
+            set_inspection(host,22,23);
+            assert_eq!(host.selected_creature,Some(child));
+            assert_eq!(ab_android_prepare_export(source,2),CARD_BYTES);
+            assert_eq!(ab_android_take_export(source,portable.as_mut_ptr(),CARD_BYTES),CARD_BYTES);
+            assert_eq!(&portable[..6],b"ETH1\x02\x00");
+            let card = TraitCard::import_eth1(&portable).unwrap();
+            let blueprint = card.blueprint();
+            assert_eq!(blueprint.stage,child_stage);
+            assert_eq!(blueprint.key.world_seed,9181);
+            assert_eq!(blueprint.key.individual_ordinal,child);
+            assert_eq!(blueprint.genome.lineage_id,lineage);
+            assert_eq!([blueprint.genome.parent_a,blueprint.genome.parent_b],parents);
+            assert_eq!(blueprint.genome.generation,1);
+            let optimum = (card.express().thermal_optimum_c * 10.0).round() as i32;
+
+            let host = own(target).unwrap();
+            let side = host.world.side();
+            let cells = || (1..side-1).flat_map(move |y|(1..side-1).map(move |x|(x,y)));
+            // Keep real civic state in the receiving realm to demonstrate that
+            // card import does not add, remove, or rewrite civic/social state.
+            cells().find(|&(x,y)| host.journal.commit(
+                &mut host.world, Command::Found { x,y,culture:Culture::Dawnfolk }
+            ).is_ok()).expect("local town");
+            let mut tiles = cells().filter(|&(x,y)| (x,y)!=(22,23) &&
+                host.world.cell(x,y).is_some_and(|c| kind.suitable(c) &&
+                    i32::from(c.temp_d10).abs_diff(optimum) < 230)).take(4).collect::<Vec<_>>();
+            assert_eq!(tiles.len(),4);
+            let (nursery_x,nursery_y) = tiles.pop().unwrap();
+            for (x,y) in tiles {
+                assert!(matches!(host.journal.commit(
+                    &mut host.world,Command::Spawn { x,y,kind }
+                ).unwrap(),Receipt::Spawn(_)));
+            }
+            let local = host.world.bestiary().get(child).unwrap();
+            assert_ne!(local.organism().blueprint.genome.lineage_id,lineage);
+            let prior:Vec<_> = host.world.bestiary().individuals().cloned().collect();
+            let civic = host.world.civilizations().state_hash();
+            assert_eq!(host.world.civilizations().towns().len(),1);
+            set_inspection(host,nursery_x,nursery_y);
+            assert_eq!(host.selected_creature,None);
+            let token=ab_android_inspection(target);
+            assert!(ab_android_import_eth1(target,token,portable.as_ptr(),CARD_BYTES));
+
+            let host=own(target).unwrap();
+            let imported=host.selected_creature.unwrap();
+            assert_ne!(imported,child);
+            assert_eq!(host.world.bestiary().individuals().len(),prior.len()+1);
+            assert_eq!(host.world.civilizations().state_hash(),civic);
+            for existing in &prior {
+                assert_eq!(host.world.bestiary().get(existing.id),Some(existing));
+            }
+            let actor=host.world.bestiary().get(imported).unwrap();
+            assert_eq!((actor.x,actor.y),(nursery_x,nursery_y));
+            assert_eq!(&actor.organism().blueprint,blueprint);
+            assert!(!host.world.bestiary().individuals().any(|a|
+                parents.contains(&Some(a.organism().blueprint.genome.lineage_id))));
+            let expected_state=host.world.canonical_bytes().unwrap();
+            let reexport = |owner| {
+                let mut bytes=[0; CARD_BYTES];
+                assert_eq!(ab_android_prepare_export(owner,2),CARD_BYTES);
+                assert_eq!(ab_android_take_export(owner,bytes.as_mut_ptr(),CARD_BYTES),CARD_BYTES);
+                bytes
+            };
+            // The card contains the blueprint at its current stage, not
+            // local coordinates, IDs, state-machine timers, or live vitals.
+            // No ticks or edits intervene in this exact-byte comparison.
+            assert_eq!(reexport(target),portable);
+            assert!(!ab_android_import_eth1(target,token,portable.as_ptr(),CARD_BYTES));
+
+            let n=ab_android_save(target,ptr::null_mut(),0);
+            let mut bytes=vec![0;n];
+            assert_eq!(ab_android_save(target,bytes.as_mut_ptr(),n),n);
+            assert_eq!(&bytes[..4],b"ABJ2");
+            let reopened=ab_android_reopen(bytes.as_ptr(),n);
+            assert!(!reopened.is_null());
+            let cold=own(reopened).unwrap();
+            assert_eq!(cold.world.canonical_bytes().unwrap(),expected_state);
+            assert_eq!(cold.world.civilizations().state_hash(),civic);
+            set_inspection(cold,nursery_x,nursery_y);
+            assert_eq!(cold.selected_creature,Some(imported));
+            assert_eq!(reexport(reopened),portable);
+
+            ab_android_destroy(source);
+            ab_android_destroy(target);
+            ab_android_destroy(reopened);
+        }
+    }
+
+    #[test]
     fn rehearsal_is_exact_and_does_not_touch_the_running_world() {
         let owner = ab_android_create(3505, 1, false);
         assert!(!owner.is_null());
