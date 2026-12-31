@@ -2282,6 +2282,216 @@ mod tests {
         }
     }
 
+    // Mirror the public migrant_journal fixture's authored corridor and
+    // bounded natural worker search without adding an engine dependency here.
+    fn migrant_ffi_fixture() -> (Journal, World, u32) {
+        use aetherbox::{
+            biome_brush::{transform, Profile},
+            civilizations::{Culture, EventKind},
+            Tool,
+        };
+
+        const SIDE: u16 = 32;
+        const HOME: (u16, u16) = (10, 16);
+        const SITE: (u16, u16) = (16, 16);
+        const STOCK_DEADLINE: u64 = 72;
+
+        fn edit(j: &mut Journal, w: &mut World, x: u16, y: u16, tool: Tool) {
+            assert_eq!(
+                j.commit(w, Command::Terrain { x, y, tool }).unwrap(),
+                Receipt::Terrain
+            );
+        }
+
+        fn prepare_corridor(j: &mut Journal, w: &mut World, soil: Tool) {
+            // Put the official forestry fixture on a high walkable bench. Changes
+            // are ordinary player powers; never assign resident positions or stocks.
+            for x in HOME.0..=SITE.0 {
+                edit(j, w, x, HOME.1, soil);
+                while w.cell(x, HOME.1).unwrap().elevation_cm < 600 {
+                    edit(j, w, x, HOME.1, Tool::Raise);
+                }
+                while w.cell(x, HOME.1).unwrap().elevation_cm >= 720 {
+                    edit(j, w, x, HOME.1, Tool::Lower);
+                }
+            }
+        }
+
+        fn renew_worksites(j: &mut Journal, w: &mut World, timber: Tool) {
+            for y in 13u16..=19 {
+                for x in 7u16..=13 {
+                    if x.abs_diff(HOME.0) + y.abs_diff(HOME.1) <= 3 {
+                        edit(j, w, x, y, timber);
+                    }
+                }
+            }
+        }
+
+        fn at_home_candidate(w: &World) -> Option<u32> {
+            let civ = w.civilizations();
+            let t = civ.towns().first()?;
+            if t.residents < 4 || t.hungry_ticks != 0 || t.food < 32 || t.wood < 4 {
+                return None;
+            }
+            let leader = civ.leader(t.id)?;
+            civ.workers()
+                .iter()
+                .filter(|a| a.town == t.id && a.hp >= 70 && (a.x, a.y) == HOME && a.id != leader.worker_id)
+                .map(|a| a.id)
+                .min()
+        }
+
+        for seed in [2, 3, 4507] {
+            let mut w = World::new(seed, Preset::BoxWorld, SIDE).unwrap();
+            let mut j = Journal::new(seed, Preset::BoxWorld, SIDE).unwrap();
+            // Derive engine material values from the public palette; retain
+            // the exact original Journal Paint operations and no live fixture writes.
+            let (soil, timber) = (0..SIDE).flat_map(|y| (0..SIDE).map(move |x| (x, y)))
+                .find_map(|(x, y)| {
+                    let c = w.cell(x, y)?;
+                    let soil = transform(Profile::Hearthmeadow, c).ok()?.after.material;
+                    let timber = transform(Profile::CanopyHollow, c).ok()?.after.material;
+                    Some((Tool::Paint(soil), Tool::Paint(timber)))
+                })
+                .expect("public palette material probes");
+            prepare_corridor(&mut j, &mut w, soil);
+            renew_worksites(&mut j, &mut w, timber);
+            if j.commit(
+                &mut w,
+                Command::Found {
+                    culture: Culture::Stonekin,
+                    x: HOME.0,
+                    y: HOME.1,
+                },
+            )
+            .ok()
+                != Some(Receipt::Found(1))
+            {
+                continue;
+            }
+            while w.tick() < STOCK_DEADLINE {
+                if let Some(worker) = at_home_candidate(&w) {
+                    let bench_still_dry = (HOME.0..=SITE.0).all(|x| {
+                        w.cell(x, HOME.1).is_some_and(|cell| {
+                            cell.water_mu <= 32 && cell.ice_mu == 0 && cell.lava_mu == 0
+                        })
+                    });
+                    if bench_still_dry {
+                        assert!(w
+                            .civilizations()
+                            .events()
+                            .any(|e| e.kind == EventKind::Birth));
+                        return (j, w, worker);
+                    }
+                }
+                if w.tick() % 2 == 0 {
+                    renew_worksites(&mut j, &mut w, timber);
+                }
+                j.advance(&mut w).unwrap();
+            }
+        }
+        panic!("no eligible born-and-fed town sent a live nonleader to its center");
+    }
+
+    #[test]
+    fn migrant_abj5_ffi_preserves_named_walk_through_arrival_and_full_replay() {
+        let (mut journal, mut world, worker) = migrant_ffi_fixture();
+        let legacy = journal.encode();
+        let Receipt::MigrantLaunched(_) = journal.commit(
+            &mut world, Command::LaunchMigrant { source: 1, worker, x: 16, y: 16 }
+        ).unwrap() else { panic!("real travel did not launch"); };
+        assert_eq!(world.civilizations().towns().len(), 1);
+        let active = journal.encode();
+        assert_eq!(&active[..4], b"ABJ5");
+
+        unsafe {
+            let incumbent = ab_android_reopen(legacy.as_ptr(), legacy.len());
+            let candidate = ab_android_reopen(active.as_ptr(), active.len());
+            assert!(!incumbent.is_null() && !candidate.is_null());
+
+            let save = |host| {
+                let len = ab_android_save(host, ptr::null_mut(), 0);
+                assert!(len > 0);
+                let mut bytes = vec![0; len];
+                assert_eq!(ab_android_save(host, bytes.as_mut_ptr(), len), len);
+                bytes
+            };
+            let state = |host| own(host).unwrap().world.canonical_bytes().unwrap();
+            let legacy_state = state(incumbent);
+            assert_eq!(save(candidate), active);
+            assert_eq!(state(candidate), world.canonical_bytes().unwrap());
+
+            let n = ab_android_prepare_checkpoint(incumbent);
+            assert!(n > 0);
+            let mut cache = vec![0; n];
+            assert_eq!(ab_android_take_checkpoint(incumbent, cache.as_mut_ptr(), n), n);
+            let cached = ab_android_reopen_local(legacy.as_ptr(), legacy.len(), cache.as_ptr(), n);
+            assert!(!cached.is_null());
+            assert_eq!(state(cached), legacy_state);
+            ab_android_destroy(cached);
+            assert_eq!(ab_android_prepare_checkpoint(candidate), 0);
+            assert!(ab_android_reopen_local(active.as_ptr(), active.len(), cache.as_ptr(), n).is_null());
+
+            let mut corrupt = active.clone();
+            *corrupt.last_mut().unwrap() ^= 1;
+            let mut downgraded = active.clone();
+            downgraded[3] = b'4';
+            // Repair the outer checksum so canonical feature-version validation,
+            // not merely checksum rejection, must fail.
+            let end = downgraded.len() - 4;
+            let mut crc = u32::MAX;
+            for byte in &downgraded[..end] {
+                crc ^= u32::from(*byte);
+                for _ in 0..8 {
+                    let polynomial = if crc & 1 != 0 { 0xedb8_8320 } else { 0 };
+                    crc = (crc >> 1) ^ polynomial;
+                }
+            }
+            downgraded[end..].copy_from_slice(&(!crc).to_le_bytes());
+            for invalid in [&corrupt[..], &downgraded[..], &active[..active.len() - 1]] {
+                assert!(ab_android_reopen(invalid.as_ptr(), invalid.len()).is_null());
+                assert_eq!(save(incumbent), legacy);
+                assert_eq!(state(incumbent), legacy_state);
+                assert_eq!(save(candidate), active);
+                assert_eq!(state(candidate), world.canonical_bytes().unwrap());
+            }
+
+            let mut prior = (10u16, 16u16);
+            let mut moves = 0;
+            for _ in 0..20 {
+                journal.advance(&mut world).unwrap();
+                assert_eq!(ab_android_action(candidate, 320, 480, 0, 0., 0., 1.), 1);
+                assert_eq!(state(candidate), world.canonical_bytes().unwrap());
+                let civ = own(candidate).unwrap().world.civilizations();
+                let named = civ.workers().iter().find(|w| w.id == worker).unwrap();
+                let tile = (named.x, named.y);
+                let distance = prior.0.abs_diff(tile.0) + prior.1.abs_diff(tile.1);
+                assert!(distance <= 1);
+                moves += distance;
+                prior = tile;
+                if civ.towns().len() == 2 {
+                    let daughter = civ.towns()[1];
+                    assert_eq!((daughter.x, daughter.y), (16, 16));
+                    assert!(moves >= 6);
+                    assert_eq!(named.town, daughter.id);
+                    assert_eq!(civ.leader(daughter.id).unwrap().worker_id, worker);
+                    break;
+                }
+                assert_eq!(named.town, 1);
+            }
+            assert_eq!(own(candidate).unwrap().world.civilizations().towns().len(), 2);
+            let terminal = save(candidate);
+            assert_eq!(terminal, journal.encode());
+            let reopened = ab_android_reopen(terminal.as_ptr(), terminal.len());
+            assert!(!reopened.is_null());
+            assert_eq!(save(reopened), terminal);
+            assert_eq!(state(reopened), state(candidate));
+            ab_android_destroy(reopened);
+            ab_android_destroy(candidate);
+            ab_android_destroy(incumbent);
+        }
+    }
+
     #[test]
     fn save_reopen_candidate_matches_bytes_and_preserves_original_on_reject() {
         let owner = ab_android_create(4507, 0, false);

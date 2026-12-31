@@ -508,6 +508,7 @@ pub struct Civilizations {
     flight_history: civic_history_checkpoint::FlightHistory,
     voyages: Vec<Voyage>,
     land_caravans: LandCaravans,
+    migration: migrant_custody::MigrationCustody,
     maritime_events: VecDeque<MaritimeEvent>,
 }
 
@@ -738,6 +739,7 @@ impl Civilizations {
             flight_history: civic_history_checkpoint::FlightHistory::default(),
             voyages: Vec::new(),
             land_caravans: LandCaravans::default(),
+            migration: Default::default(),
             maritime_events: VecDeque::new(),
         }
     }
@@ -1395,7 +1397,8 @@ impl Civilizations {
             return Err(VoyageError::NotAllied);
         }
         let cargo_food = purpose.cargo_food();
-        if self.land_caravans.ports_busy(origin_town, destination_town)
+        if self.migration_port_busy(origin_town, destination_town)
+            || self.land_caravans.ports_busy(origin_town, destination_town)
             || self.voyages.len() >= MAX_VOYAGES
             || self.voyages.iter().any(|v| {
                 [v.origin, v.destination].contains(&origin_town)
@@ -1433,7 +1436,12 @@ impl Civilizations {
         let worker = self
             .workers
             .iter()
-            .position(|w| w.town == origin_town && (w.x, w.y) == start && w.hp >= 70)
+            .position(|w| {
+                w.town == origin_town
+                    && (w.x, w.y) == start
+                    && w.hp >= 70
+                    && !self.worker_away(w.id)
+            })
             .ok_or(VoyageError::NoPassenger)?;
         Ok(VoyagePlan {
             from,
@@ -1484,8 +1492,77 @@ impl Civilizations {
         &self.voyages
     }
 
-    fn worker_away(&self, id: u32) -> bool {
-        self.voyages.iter().any(|v| v.passenger == id) || self.land_caravans.crew_is_away(id)
+    pub(crate) fn worker_migrating(&self, id: u32) -> bool {
+        self.migration.worker_away(id)
+    }
+
+    pub(crate) fn worker_away(&self, id: u32) -> bool {
+        self.voyages.iter().any(|v| v.passenger == id)
+            || self.land_caravans.crew_is_away(id)
+            || self.migration.worker_away(id)
+    }
+
+    fn migration_charter(
+        &self,
+        town: u32,
+        worker: u32,
+        destination: Tile,
+    ) -> Result<crate::migrant_route::Charter, MigrationError> {
+        let source = self
+            .index(town)
+            .map(|index| self.towns[index])
+            .ok_or(MigrationError::Sponsor)?;
+        Ok(crate::migrant_route::Charter {
+            source: town,
+            worker,
+            origin: (source.x, source.y),
+            destination,
+        })
+    }
+
+    pub(crate) fn can_launch_migration(
+        &self,
+        town: u32,
+        worker: u32,
+        destination: Tile,
+        terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
+    ) -> Result<(), MigrationError> {
+        let charter = self.migration_charter(town, worker, destination)?;
+        self.migration.preflight(self, charter, terrain).map(|_| ())
+    }
+
+    pub(crate) fn launch_migration(
+        &mut self,
+        town: u32,
+        worker: u32,
+        destination: Tile,
+        terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
+    ) -> Result<u32, MigrationError> {
+        let charter = self.migration_charter(town, worker, destination)?;
+        let mut owner = std::mem::take(&mut self.migration);
+        let result = owner.admit(self, charter, terrain);
+        self.migration = owner;
+        result
+    }
+
+    pub fn migration_status(&self) -> Option<MigrationStatus> {
+        self.migration.status(self)
+    }
+
+    pub(crate) fn recall_migration(&mut self, id: u32) -> Result<(), MigrationError> {
+        self.migration.recall(id)
+    }
+
+    fn migration_port_busy(&self, a: u32, b: u32) -> bool {
+        self.migration.away_from(a).is_some() || self.migration.away_from(b).is_some()
+    }
+
+    pub(crate) fn has_migration_history(&self) -> bool {
+        self.migration.has_history()
+    }
+
+    pub(crate) fn canonical_migration(&self) -> Option<Vec<u8>> {
+        self.migration.canonical()
     }
 
     pub(crate) fn bridge_bank_ok(&self, town: u32, cell: &EntropyCell) -> bool {
@@ -2052,6 +2129,13 @@ impl Civilizations {
             self.fight(&terrain);
         }
         self.remove_lost();
+        // Other native work, ports, combat and feeding saw the occupied lease.
+        // Temporarily detach only for its one checked native movement or handoff.
+        if self.migration.active().is_some() {
+            let mut owner = std::mem::take(&mut self.migration);
+            owner.step_total(self, &terrain);
+            self.migration = owner;
+        }
         for index in 0..self.towns.len() {
             self.update_leader(index);
         }
@@ -2156,7 +2240,8 @@ impl Civilizations {
                 .iter()
                 .find(|v| v.origin == t.id)
                 .map(|v| v.passenger)
-                .or_else(|| self.land_caravans.away_from(t.id));
+                .or_else(|| self.land_caravans.away_from(t.id))
+                .or_else(|| self.migration.away_from(t.id));
             let population = u16::from(t.residents);
             let mouths = population - u16::from(away.is_some());
             if t.food < mouths {
@@ -2422,7 +2507,12 @@ impl Civilizations {
                 mix(n);
             }
         }
-        self.land_caravans.hash_into(mix);
+        self.land_caravans.hash_into(&mut mix);
+        if let Some(bytes) = self.canonical_migration() {
+            for byte in bytes {
+                mix(u64::from(byte));
+            }
+        }
         h
     }
 }
@@ -3583,3 +3673,9 @@ pub use civic_history_checkpoint::{CivicHistoryError, MAX_CIVIC_HISTORY_BYTES};
 mod land_caravans;
 use land_caravans::LandCaravans;
 pub use land_caravans::{Caravan, CaravanError, CaravanEvent, CaravanEventKind, Cargo};
+
+#[path = "civilizations_migrant_custody.rs"]
+mod migrant_custody;
+pub use migrant_custody::{
+    MigrationError, MigrationPhase, MigrationStatus, MIGRATION_FOOD, MIGRATION_WOOD,
+};

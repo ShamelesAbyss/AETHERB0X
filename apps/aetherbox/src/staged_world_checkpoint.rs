@@ -37,6 +37,7 @@ pub enum StagedWorldError {
     CalamityClock,
     UnsupportedFarmhandHistory,
     Tornado(StormError),
+    MigrationRequiresJournal,
     Footbridge(BridgeError),
     FootbridgeSponsor,
     GroundCivic(CapsuleError),
@@ -68,6 +69,9 @@ impl std::error::Error for StagedWorldError {}
 pub fn capture_staged_world(world: &World) -> Result<Vec<u8>, StagedWorldError> {
     // The private snapshot has no farmhand section or replay witness yet.
     // Fail closed even after clearing an order: it may have changed prior work.
+    if world.civilizations().has_migration_history() {
+        return Err(StagedWorldError::MigrationRequiresJournal);
+    }
     if world.farmhand_history {
         return Err(StagedWorldError::UnsupportedFarmhandHistory);
     }

@@ -29,6 +29,7 @@ pub mod industry;
 pub mod journal;
 pub mod living_ambience;
 pub mod local_checkpoint_payload;
+mod migrant_route;
 pub mod motion;
 pub mod nexus_cursor;
 pub mod observatory;
@@ -115,6 +116,7 @@ pub enum WorldError {
     VoyageRejected(civilizations::VoyageError),
     CaravanRejected(civilizations::CaravanError),
     CaravanNotCancellable,
+    MigrationRejected(civilizations::MigrationError),
     WardglintRejected(wardglint::Reject),
     TraitRejected(bestiary::BestiaryError),
     CalamityRejected(calamities::CalamityError),
@@ -568,12 +570,7 @@ impl World {
                     && w.hp > 0
                     && w.x.abs_diff(home.x) <= 6
                     && w.y.abs_diff(home.y) <= 6
-                    && !self
-                        .civilizations
-                        .voyages()
-                        .iter()
-                        .any(|v| v.passenger == w.id)
-                    && !self.civilizations.caravans().iter().any(|c| c.crew == w.id)
+                    && !self.civilizations.worker_away(w.id)
             })
             .min_by_key(|w| {
                 (
@@ -670,6 +667,7 @@ impl World {
                 p.is_mature()
                     && self.civilizations.workers().iter().any(|w| {
                         w.town == p.town()
+                            && !self.civilizations.worker_migrating(w.id)
                             && (w.x, w.y) == p.tile()
                             && w.job == civilizations::Job::Forage
                     })
@@ -686,6 +684,77 @@ impl World {
             }
         }
         Ok(())
+    }
+
+    fn migration_site_precheck(&self, worker: u32, x: u16, y: u16) -> Result<(), WorldError> {
+        use civilizations::MigrationError;
+        let error = WorldError::MigrationRejected;
+        if x >= self.side || y >= self.side {
+            return Err(error(MigrationError::Site));
+        }
+        if self.farmhands.values().any(|order| order.worker == worker) {
+            return Err(error(MigrationError::Farmhand));
+        }
+        // Existing actors are authoritative; checking only the candidate
+        // site avoids treating rendered sprites as ownership or obstacles.
+        if self.exotic_occupies(x, y)
+            || self.field_occupies(x, y)
+            || self.bestiary.individuals().any(|a| (a.x, a.y) == (x, y))
+            || self.population.as_ref().is_some_and(|population| {
+                population
+                    .region_actors((x / 16) as u8, (y / 16) as u8)
+                    .is_some_and(|mut actors| actors.any(|a| a.health > 0 && (a.x, a.y) == (x, y)))
+            })
+            || self
+                .settlers
+                .as_ref()
+                .is_some_and(|owner| owner.parties().iter().any(|party| party.tile() == (x, y)))
+        {
+            return Err(error(MigrationError::Occupied));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn can_launch_migration(
+        &self,
+        town: u32,
+        worker: u32,
+        x: u16,
+        y: u16,
+    ) -> Result<(), WorldError> {
+        self.migration_site_precheck(worker, x, y)?;
+        self.civilizations
+            .can_launch_migration(town, worker, (x, y), |xx, yy| self.cell(xx, yy))
+            .map_err(WorldError::MigrationRejected)
+    }
+
+    pub fn migration_status(&self) -> Option<civilizations::MigrationStatus> {
+        self.civilizations.migration_status()
+    }
+
+    /// Journal-owned explicit charter. No default/autonomous caller.
+    pub(crate) fn launch_migration(
+        &mut self,
+        town: u32,
+        worker: u32,
+        x: u16,
+        y: u16,
+    ) -> Result<u32, WorldError> {
+        self.migration_site_precheck(worker, x, y)?;
+        let surface = &self.surface;
+        self.civilizations
+            .launch_migration(town, worker, (x, y), |tx, ty| {
+                surface.get_cell(i32::from(tx), i32::from(ty))
+            })
+            .map_err(WorldError::MigrationRejected)
+    }
+
+    /// Record recall intent. The existing worker traverses the legal return
+    /// route during later native ticks; absolutely no immediate refund.
+    pub(crate) fn recall_migration(&mut self, id: u32) -> Result<(), WorldError> {
+        self.civilizations
+            .recall_migration(id)
+            .map_err(WorldError::MigrationRejected)
     }
 
     pub fn settlers(&self) -> Option<&settlers::Settlers> {
@@ -2185,6 +2254,9 @@ impl World {
                 out.extend_from_slice(&caravan.to_le_bytes());
                 out.extend_from_slice(&bridge.to_le_bytes());
             }
+        }
+        if let Some(migration) = self.civilizations.canonical_migration() {
+            out.extend_from_slice(&migration);
         }
         if self.farmhand_history {
             out.extend_from_slice(b"FARM");

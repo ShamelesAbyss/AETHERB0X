@@ -232,6 +232,8 @@ pub enum Action {
     HarvestCrop,
     AssignFarmhand,
     ClearFarmhand,
+    MigrateWorker,
+    RecallMigrant,
     Naval(VoyagePurpose),
     Caravan,
     BuildFootbridge(BridgeAxis),
@@ -255,6 +257,10 @@ pub enum HudCommand {
     TogglePause,
     ConfirmWardglint,
     CancelWardglint,
+    NextMigrant,
+    SelectMigrant,
+    ConfirmMigrant,
+    CancelMigrant,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HudHit {
@@ -566,7 +572,11 @@ pub fn run_command(world: &mut World, command: HudCommand) -> Result<bool, World
         HudCommand::TogglePause
         | HudCommand::ToggleAgeCycle
         | HudCommand::ConfirmWardglint
-        | HudCommand::CancelWardglint => Ok(false),
+        | HudCommand::CancelWardglint
+        | HudCommand::NextMigrant
+        | HudCommand::SelectMigrant
+        | HudCommand::ConfirmMigrant
+        | HudCommand::CancelMigrant => Ok(false),
     }
 }
 
@@ -582,6 +592,37 @@ enum WardglintStage {
         tick: u64,
         plan: crate::wardglint::Plan,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MigrantPick {
+    source: u32,
+    worker: u32,
+    origin: (u16, u16),
+    tick: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MigrantStage {
+    Candidate(MigrantPick),
+    Worker(MigrantPick),
+    Ready {
+        pick: MigrantPick,
+        target: (u16, u16),
+    },
+    Recall {
+        lease: u32,
+        worker: u32,
+        tile: (u16, u16),
+        tick: u64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MigrantDisplay {
+    lease: u32,
+    worker: u32,
+    phase: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -605,6 +646,9 @@ pub struct Hud {
     farmhand_town: Option<u32>,
     farmhand_status: Option<FarmhandStatus>,
     farmhand_notice: Option<&'static str>,
+    migrant: Option<MigrantStage>,
+    migrant_notice: Option<&'static str>,
+    migrant_display: Option<MigrantDisplay>,
     breeding_parents: [Option<u64>; 2],
     breeding_notice: Option<&'static str>,
     accessibility_scale_tenths: Option<u8>,
@@ -631,6 +675,9 @@ impl Default for Hud {
             farmhand_town: None,
             farmhand_status: None,
             farmhand_notice: None,
+            migrant: None,
+            migrant_notice: None,
+            migrant_display: None,
             breeding_parents: [None; 2],
             breeding_notice: None,
             accessibility_scale_tenths: None,
@@ -889,6 +936,8 @@ fn entries(category: Category, paused: bool, scene_page_ready: bool) -> Vec<Entr
                 (Select(Action::BridgeCaravan), "Bridge caravan"),
                 (Select(Action::AssignFarmhand), "Assign farmhand"),
                 (Select(Action::ClearFarmhand), "Clear farmhand"),
+                (Select(Action::MigrateWorker), "Migrate worker"),
+                (Select(Action::RecallMigrant), "Recall migrant"),
             ])
             .collect(),
         Category::Ages => Age::ALL
@@ -1013,6 +1062,7 @@ impl Hud {
     }
     pub fn set_paused(&mut self, paused: bool) {
         self.cancel_wardglint();
+        self.cancel_migrant();
         self.paused = paused
     }
     pub fn direction(self) -> Direction {
@@ -1231,6 +1281,7 @@ impl Hud {
     /// tenths in 1.0..=2.8; None restores automatic sizing. Compact surfaces
     /// may constrain the effective scale to retain working controls.
     pub fn set_accessibility_scale(&mut self, scale: Option<f32>) {
+        self.cancel_migrant();
         match scale {
             None => self.accessibility_scale_tenths = None,
             Some(v) if v.is_finite() => {
@@ -1322,6 +1373,273 @@ impl Hud {
     #[cfg(test)]
     pub(crate) fn farmhand_test_heading(self) -> String {
         self.active_heading()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn migrant_test_control(self, pane: [u16; 2], action: u8) -> ([f32; 2], bool) {
+        let layout = self.layout(pane).unwrap();
+        let wanted = layout.buttons.iter().find(|b| {
+            matches!(
+                (action, b.target),
+                (0, Target::Category(Category::Towns))
+                    | (1, Target::Select(Action::MigrateWorker))
+                    | (2, Target::Command(HudCommand::NextMigrant))
+                    | (3, Target::Command(HudCommand::SelectMigrant))
+                    | (4, Target::Command(HudCommand::CancelMigrant))
+                    | (5, Target::Select(Action::RecallMigrant))
+            )
+        });
+        let found = wanted
+            .or_else(|| {
+                layout
+                    .buttons
+                    .iter()
+                    .find(|b| matches!(b.target, Target::Next))
+            })
+            .expect("migrant control or actual pager");
+        (
+            [f32::from(found.rect.x) + 1.0, f32::from(found.rect.y) + 1.0],
+            wanted.is_some(),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn migrant_test_pick(self) -> Option<(u32, bool)> {
+        match self.migrant {
+            Some(MigrantStage::Candidate(p)) => Some((p.worker, false)),
+            Some(MigrantStage::Worker(p) | MigrantStage::Ready { pick: p, .. }) => {
+                Some((p.worker, true))
+            }
+            _ => None,
+        }
+    }
+
+    fn migrant_mode(self) -> bool {
+        matches!(self.selected, Action::MigrateWorker | Action::RecallMigrant)
+    }
+
+    pub(crate) fn cancel_migrant(&mut self) {
+        self.migrant = None;
+        self.migrant_notice = None;
+        self.migrant_display = None;
+    }
+
+    fn migrant_workers(
+        world: &World,
+        source: u32,
+        tile: (u16, u16),
+    ) -> impl Iterator<Item = &crate::civilizations::Worker> {
+        let civ = world.civilizations();
+        let leader = civ.leader(source).map(|l| l.worker_id);
+        civ.workers().iter().filter(move |w| {
+            w.town == source
+                && (w.x, w.y) == tile
+                && w.hp >= 70
+                && leader.is_some_and(|id| id != w.id)
+                && !civ.worker_away(w.id)
+        })
+    }
+
+    fn exact_migrant_source(world: &World, origin: (u16, u16)) -> Option<u32> {
+        let mut at = world
+            .civilizations()
+            .towns()
+            .iter()
+            .filter(|t| t.residents > 0 && (t.x, t.y) == origin);
+        match (at.next(), at.next()) {
+            (Some(t), None) => Some(t.id),
+            _ => None,
+        }
+    }
+
+    fn current_migrant(world: &World, pick: MigrantPick) -> bool {
+        world.tick() == pick.tick
+            && Self::exact_migrant_source(world, pick.origin) == Some(pick.source)
+            && Self::migrant_workers(world, pick.source, pick.origin).any(|w| w.id == pick.worker)
+    }
+
+    pub(crate) fn migrant_tile(&mut self, world: &World, x: u16, y: u16) {
+        use MigrantStage::*;
+        self.migrant_notice = None;
+        if !self.paused {
+            self.cancel_migrant();
+            self.migrant_notice = Some("Pause to place a migrant order.");
+            return;
+        }
+        let tile = (x, y);
+        if self.selected == Action::RecallMigrant {
+            use crate::civilizations::MigrationPhase;
+            self.migrant = None;
+            if let Some(status) = world
+                .migration_status()
+                .filter(|m| m.position == Some(tile) && m.phase == MigrationPhase::Outbound)
+            {
+                self.migrant = Some(Recall {
+                    lease: status.lease_id,
+                    worker: status.worker_id,
+                    tile,
+                    tick: world.tick(),
+                });
+            } else {
+                self.migrant_notice = Some("Tap the exact traveling migrant.");
+            }
+            return;
+        }
+        match self.migrant {
+            None => {
+                let Some(source) = Self::exact_migrant_source(world, tile) else {
+                    self.migrant_notice = Some("Tap the exact source town center.");
+                    return;
+                };
+                let Some(first) = Self::migrant_workers(world, source, tile).min_by_key(|w| w.id)
+                else {
+                    self.migrant_notice = Some("No eligible nonleader at town center.");
+                    return;
+                };
+                // No actor is locked yet: this is merely the first candidate
+                // displayed for explicit Next / Choose by ID.
+                self.migrant = Some(Candidate(MigrantPick {
+                    source,
+                    worker: first.id,
+                    origin: tile,
+                    tick: world.tick(),
+                }));
+            }
+            Some(Candidate(_)) => self.migrant_notice = Some("Choose the displayed worker by ID."),
+            Some(Worker(pick)) | Some(Ready { pick, .. }) => {
+                self.migrant = Some(Worker(pick));
+                if !Self::current_migrant(world, pick) {
+                    self.cancel_migrant();
+                    self.migrant_notice = Some("Worker or source changed. Start again.");
+                } else if world.cell(x, y).is_none()
+                    || world.civilizations().owner_at(x, y).is_some()
+                {
+                    self.migrant_notice = Some("Tap an unclaimed destination.");
+                } else if world
+                    .can_launch_migration(pick.source, pick.worker, x, y)
+                    .is_ok()
+                {
+                    self.migrant = Some(Ready { pick, target: tile });
+                } else {
+                    self.migrant_notice = Some("Native town, worker or route not ready.");
+                }
+            }
+            Some(Recall { .. }) => self.cancel_migrant(),
+        }
+    }
+
+    pub(crate) fn choose_migrant(&mut self, world: &World, next: bool) {
+        let Some(MigrantStage::Candidate(pick)) = self.migrant else {
+            return;
+        };
+        self.migrant_notice = None;
+        if !self.paused
+            || self.selected != Action::MigrateWorker
+            || !Self::current_migrant(world, pick)
+        {
+            self.cancel_migrant();
+            self.migrant_notice = Some("Candidate changed. Select source again.");
+            return;
+        }
+        if next {
+            let ids = || Self::migrant_workers(world, pick.source, pick.origin).map(|w| w.id);
+            let worker = ids()
+                .filter(|&id| id > pick.worker)
+                .min()
+                .or_else(|| ids().min())
+                .unwrap_or(pick.worker);
+            self.migrant = Some(MigrantStage::Candidate(MigrantPick { worker, ..pick }));
+        } else {
+            self.migrant = Some(MigrantStage::Worker(pick));
+        }
+    }
+
+    pub(crate) fn confirm_migrant(&mut self, world: &World) -> Option<crate::journal::Command> {
+        use crate::{civilizations::MigrationPhase, journal::Command};
+        let pending = self.migrant;
+        self.cancel_migrant();
+        if !self.paused {
+            return None;
+        }
+        match pending {
+            Some(MigrantStage::Ready {
+                pick,
+                target: (x, y),
+            }) if self.selected == Action::MigrateWorker
+                && Self::current_migrant(world, pick)
+                && world.civilizations().owner_at(x, y).is_none()
+                && world
+                    .can_launch_migration(pick.source, pick.worker, x, y)
+                    .is_ok() =>
+            {
+                Some(Command::LaunchMigrant {
+                    source: pick.source,
+                    worker: pick.worker,
+                    x,
+                    y,
+                })
+            }
+            Some(MigrantStage::Recall {
+                lease,
+                worker,
+                tile,
+                tick,
+            }) if self.selected == Action::RecallMigrant
+                && world.tick() == tick
+                && world.migration_status().is_some_and(|m| {
+                    m.lease_id == lease
+                        && m.worker_id == worker
+                        && m.position == Some(tile)
+                        && m.phase == MigrationPhase::Outbound
+                }) =>
+            {
+                Some(Command::RecallMigrant(lease))
+            }
+            _ => {
+                self.migrant_notice = Some("Migrant order changed or no longer ready.");
+                None
+            }
+        }
+    }
+
+    pub(crate) fn refresh_migrant_status(&mut self, world: &World) {
+        use crate::civilizations::MigrationPhase::*;
+        self.migrant_display = world.migration_status().map(|m| MigrantDisplay {
+            lease: m.lease_id,
+            worker: m.worker_id,
+            phase: match m.phase {
+                Outbound => "Traveling",
+                RecallRequested => "Recall requested",
+                Returning => "Returning",
+                Held => "Held",
+            },
+        });
+    }
+
+    fn visible_entries(self) -> Vec<Entry> {
+        let mut items = entries(self.category, self.paused, self.scene_page_ready);
+        if self.category == Category::Towns && self.migrant_mode() && self.paused {
+            use HudCommand::*;
+            match self.migrant {
+                Some(MigrantStage::Candidate(_)) => items.extend([
+                    (Target::Command(NextMigrant), "Next worker"),
+                    (Target::Command(SelectMigrant), "Choose worker"),
+                ]),
+                Some(MigrantStage::Ready { .. } | MigrantStage::Recall { .. }) => {
+                    items.push((Target::Command(ConfirmMigrant), "Confirm"))
+                }
+                _ => (),
+            }
+            if self.migrant.is_some() {
+                items.push((Target::Command(CancelMigrant), "Cancel migrant"));
+            }
+        }
+        if self.category == Category::Towns && self.migrant_mode() {
+            // Status text mirrors a render-time read-only copy; its slot is
+            // unconditional in this mode so painted and touch layouts agree.
+            items.push((Target::Status, "Migrant status"));
+        }
+        items
     }
 
     pub(crate) fn cancel_wardglint(&mut self) {
@@ -1579,6 +1897,8 @@ impl Hud {
             HarvestCrop => "Harvest crop",
             AssignFarmhand => "Assign farmhand",
             ClearFarmhand => "Clear farmhand",
+            MigrateWorker => "Migrate worker",
+            RecallMigrant => "Recall migrant",
             Naval(VoyagePurpose::Migration) => "Migration",
             Naval(VoyagePurpose::Raid) => "Raid",
             Naval(VoyagePurpose::Supply) => "Supply voyage",
@@ -1656,6 +1976,33 @@ impl Hud {
                 return format!("Town #{town}: No active farmhand");
             }
         }
+        if self.migrant_mode() {
+            if let Some(notice) = self.migrant_notice {
+                return notice.into();
+            }
+            if !self.paused {
+                return "Migrant orders: Pause to select".into();
+            }
+            if let Some(stage) = self.migrant {
+                return match stage {
+                    MigrantStage::Candidate(pick) => {
+                        format!("Town #{} · Choose worker #{}", pick.source, pick.worker)
+                    }
+                    MigrantStage::Worker(pick) => {
+                        format!("Worker #{} · Tap unclaimed site", pick.worker)
+                    }
+                    MigrantStage::Ready { pick, .. } => {
+                        format!("Send #{} · kit: 8 food / 4 wood", pick.worker)
+                    }
+                    MigrantStage::Recall { lease, worker, .. } => {
+                        format!("Recall #{} · worker #{}", lease, worker)
+                    }
+                };
+            }
+            if let Some(m) = self.migrant_display {
+                return format!("Migrant #{} · worker #{} · {}", m.lease, m.worker, m.phase);
+            }
+        }
         let hint = match self.selected {
             Naval(_) | Caravan if self.naval_origin.is_some() => "Tap destination town",
             Caravan => "Tap trade origin",
@@ -1681,6 +2028,8 @@ impl Hud {
             HarvestCrop => "Tap a mature plot",
             AssignFarmhand => "Tap one owned plot",
             ClearFarmhand => "Tap town center with an order",
+            MigrateWorker => "Tap exact source center",
+            RecallMigrant => "Tap exact traveling migrant",
             _ => "Tap world",
         };
         format!("{name} / {hint}")
@@ -1699,7 +2048,7 @@ impl Hud {
         let tab_h = 26;
         let line = 29;
         let columns = columns(width);
-        let all = entries(self.category, self.paused, self.scene_page_ready);
+        let all = self.visible_entries();
         let count = page_capacity(pane);
         let pages = (all.len().saturating_sub(1) / count) + 1;
         let page = self.page.min(pages - 1);
@@ -1816,6 +2165,23 @@ impl Hud {
                         "Auto ages Off"
                     }
                     .into(),
+                    Target::Command(HudCommand::SelectMigrant) => match self.migrant {
+                        Some(MigrantStage::Candidate(pick)) => format!("Choose #{}", pick.worker),
+                        _ => label.into(),
+                    },
+                    Target::Command(HudCommand::ConfirmMigrant) => match self.migrant {
+                        Some(MigrantStage::Ready { pick, .. }) => {
+                            format!("Send #{} 8F/4W", pick.worker)
+                        }
+                        Some(MigrantStage::Recall { lease, .. }) => format!("Recall #{}", lease),
+                        _ => label.into(),
+                    },
+                    Target::Status if label == "Migrant status" => {
+                        self.migrant_display.map_or_else(
+                            || "No active migrant".into(),
+                            |m| format!("{} #{}", m.phase, m.worker),
+                        )
+                    }
                     Target::TraitValue => format!("Trait {}%", self.trait_value_permille / 10),
                     _ => label.into(),
                 };
@@ -1919,6 +2285,10 @@ impl Hud {
         };
         match b.target {
             Target::Category(cat) => {
+                if self.migrant_mode() {
+                    self.cancel_migrant();
+                    self.selected = Action::Inspect;
+                }
                 if matches!(
                     self.selected,
                     Action::AssignFarmhand | Action::ClearFarmhand
@@ -1945,6 +2315,7 @@ impl Hud {
                 self.page = 0;
             }
             Target::Select(action) => {
+                self.cancel_migrant();
                 self.farmhand_feedback(None, None);
                 self.cancel_wardglint();
                 // Retapping Pair wildlife is an explicit cancel/restart.
@@ -2025,20 +2396,12 @@ impl Hud {
             }
             Target::Next => {
                 let count = page_capacity(self.transform(pane).expect("visible layout").logical);
-                let pages = (entries(self.category, self.paused, self.scene_page_ready)
-                    .len()
-                    .saturating_sub(1)
-                    / count)
-                    + 1;
+                let pages = (self.visible_entries().len().saturating_sub(1) / count) + 1;
                 self.page = (self.page.min(pages - 1) + 1) % pages;
             }
             Target::Prev => {
                 let count = page_capacity(self.transform(pane).expect("visible layout").logical);
-                let pages = (entries(self.category, self.paused, self.scene_page_ready)
-                    .len()
-                    .saturating_sub(1)
-                    / count)
-                    + 1;
+                let pages = (self.visible_entries().len().saturating_sub(1) / count) + 1;
                 self.page = (self.page.min(pages - 1) + pages - 1) % pages;
             }
             Target::Status => (),
@@ -2148,9 +2511,11 @@ impl Hud {
                 ActionResult::Settlers(world.send_settlers(culture, x, y)?)
             }
             // This explicit command is journal-only, never raw HUD dispatch.
-            Action::Wardglint | Action::AssignFarmhand | Action::ClearFarmhand => {
-                ActionResult::Rejected
-            }
+            Action::Wardglint
+            | Action::AssignFarmhand
+            | Action::ClearFarmhand
+            | Action::MigrateWorker
+            | Action::RecallMigrant => ActionResult::Rejected,
             Action::Fortify => {
                 let Some(town) = town_target(world, x, y) else {
                     return Ok(ActionResult::Rejected);
@@ -4478,9 +4843,9 @@ mod tests {
             ..Default::default()
         };
         let listed = entries(Category::Towns, true, false);
-        // New optional orders are appended; the three existing bridges must
-        // stay consecutive and immediately before the new controls.
-        let tail = &listed[listed.len() - 5..];
+        // Pin the bridge and Farmhand slots. Later additions must not push
+        // these controls to a different page on compact screens.
+        let tail = &listed[20..25];
         assert!(matches!(
             tail[0].0,
             Target::Select(Action::BuildFootbridge(BridgeAxis::EastWest))

@@ -234,6 +234,7 @@ impl LandCaravans {
         if self.active.len() == MAX_ACTIVE
             || self.next == u32::MAX
             || self.ports_busy(origin, destination)
+            || civ.migration_port_busy(origin, destination)
             || civ.voyages.iter().any(
                 |Voyage {
                      origin: o,
@@ -261,10 +262,15 @@ impl LandCaravans {
             .ok_or(CaravanError::NoRoute)?;
         let actor = civ
             .workers
-            .iter_mut()
-            .filter(|w| w.town == origin && (w.x, w.y) == start && w.hp >= 70)
-            .min_by_key(|w| w.id)
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| {
+                w.town == origin && (w.x, w.y) == start && w.hp >= 70 && !civ.worker_away(w.id)
+            })
+            .min_by_key(|(_, w)| w.id)
+            .map(|(index, _)| index)
             .ok_or(CaravanError::NoCrew)?;
+        let actor = &mut civ.workers[actor];
         let crew = actor.id;
         actor.job = Job::Rest;
         civ.towns[a].wood -= PARCEL;

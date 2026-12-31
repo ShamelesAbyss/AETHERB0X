@@ -47,7 +47,21 @@ public final class WorldSlotsTest {
             assert !WorldSlots.canUseLocalCache(fixture);
             assert Arrays.equals(Files.readAllBytes(reopened.path(beta).toPath()),fixture);
         }
-        byte[] unsupported=v3.clone();unsupported[3]='5';
+        // Shape-only fixtures; Rust remains authoritative for CRC and replay.
+        byte[] v5=v4.clone();v5[3]='5';v5[28+8]=47;
+        byte[] v5WithCard=mixed.clone();v5WithCard[3]='5';v5WithCard[28+8]=48;
+        for (byte[] fixture : new byte[][] {v5,v5WithCard}) {
+            Files.write(reopened.path(beta).toPath(),fixture);
+            assert reopened.list().stream().anyMatch(e->e.id.equals(beta)&&!e.recover);
+            assert !WorldSlots.canUseLocalCache(fixture);
+            assert Arrays.equals(Files.readAllBytes(reopened.path(beta).toPath()),fixture);
+        }
+        assert WorldSlots.checkpointStatus(v5WithCard,v5WithCard.length-1)
+                ==WorldSlots.CheckpointStatus.RECOVERY;
+        byte[] emptyV5=header(11L,3);emptyV5[3]='5';
+        assert WorldSlots.checkpointStatus(emptyV5,emptyV5.length)
+                ==WorldSlots.CheckpointStatus.RECOVERY;
+        byte[] unsupported=v5.clone();unsupported[3]='6';
         Files.write(reopened.path(beta).toPath(),unsupported);
         assert reopened.list().stream().anyMatch(e->e.id.equals(beta)
                 &&e.status==WorldSlots.CheckpointStatus.NEWER_FORMAT&&e.recover);
@@ -66,7 +80,7 @@ public final class WorldSlotsTest {
         for(String arg:args){
             Path nativeOutput=Path.of(arg);
             byte[] fromNative=Files.readAllBytes(nativeOutput);
-            assert fromNative[3]=='3'||fromNative[3]=='4';
+            assert fromNative[3]=='3'||fromNative[3]=='4'||fromNative[3]=='5';
             Files.write(reopened.path(beta).toPath(),fromNative);
             assert reopened.list().stream().anyMatch(e->e.id.equals(beta)&&!e.recover);
             byte[] retained=Files.readAllBytes(reopened.path(beta).toPath());

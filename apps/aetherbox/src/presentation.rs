@@ -1079,6 +1079,9 @@ impl WorldUi {
     /// UI gesture/lifecycle cancellation only; no authoritative change.
     pub fn cancel_wardglint(&mut self) {
         self.hud.cancel_wardglint();
+        // This existing Android pan/zoom/step cancellation also covers
+        // the transient migrant selection, without changing the FFI.
+        self.hud.cancel_migrant();
         self.wardglint_cue = None;
     }
 
@@ -1208,6 +1211,7 @@ impl WorldUi {
         let mut hud = self.hud;
         hud.set_age_cycle_enabled(state.age_cycle().is_some());
         hud.refresh_farmhand_status(state);
+        hud.refresh_migrant_status(state);
         hud.build(pane, state.age(), &mut quads);
         quads.truncate(crate::view::MAX_FRAME_QUADS);
         quads
@@ -1227,6 +1231,24 @@ impl WorldUi {
         };
         match self.hud.tap(pane, point[0], point[1]) {
             HudHit::Consumed => return Ok(Tap::Consumed),
+            HudHit::Command(HudCommand::NextMigrant) => {
+                self.hud.choose_migrant(state, true);
+                return Ok(Tap::Consumed);
+            }
+            HudHit::Command(HudCommand::SelectMigrant) => {
+                self.hud.choose_migrant(state, false);
+                return Ok(Tap::Consumed);
+            }
+            HudHit::Command(HudCommand::CancelMigrant) => {
+                self.hud.cancel_migrant();
+                return Ok(Tap::Consumed);
+            }
+            HudHit::Command(HudCommand::ConfirmMigrant) => {
+                return match self.hud.confirm_migrant(state) {
+                    Some(command) => journal.commit(state, command).map(Tap::Action),
+                    None => Ok(Tap::Consumed),
+                };
+            }
             HudHit::Command(HudCommand::CancelWardglint) => {
                 self.cancel_wardglint();
                 return Ok(Tap::Consumed);
@@ -1493,6 +1515,10 @@ impl WorldUi {
                     return Ok(Tap::Outside);
                 };
                 Command::PlantCrop { town, x, y }
+            }
+            Action::MigrateWorker | Action::RecallMigrant => {
+                self.hud.migrant_tile(state, x, y);
+                return Ok(Tap::Consumed);
             }
             Action::AssignFarmhand => {
                 let Some((town, plot)) = crate::hud::farmhand_plot_pick(state, x, y) else {
@@ -2324,5 +2350,100 @@ mod farmhand_hud_tests {
             cold.canonical_bytes().unwrap(),
             world.canonical_bytes().unwrap()
         );
+    }
+}
+
+#[cfg(test)]
+mod migrate_hud_tests {
+    use super::*;
+    use crate::{
+        civilizations::Culture,
+        journal::{Command, Journal, Receipt},
+        Preset,
+    };
+
+    #[test]
+    fn exact_migrant_picker_cycles_real_nonleaders_and_cancels_without_spending() {
+        let (seed, preset, side) = (4507, Preset::BoxWorld, 64);
+        let mut journal = Journal::new(seed, preset, side).unwrap();
+        let mut world = World::new(seed, preset, side).unwrap();
+        let Receipt::Found(source) = journal
+            .commit(
+                &mut world,
+                Command::Found {
+                    x: 27,
+                    y: 30,
+                    culture: Culture::Dawnfolk,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("public native town");
+        };
+        let leader = world.civilizations().leader(source).unwrap().worker_id;
+        let before = journal.encode();
+        let canonical = world.canonical_bytes().unwrap();
+        let pane = [320, 440];
+        let camera = Camera::fit(side, pane);
+        let [ox, oy] = camera.origin(pane);
+        let tile = |x: f32, y: f32| {
+            [
+                ox + (x + 0.5) * camera.pitch(),
+                oy + (y + 0.5) * camera.pitch(),
+            ]
+        };
+        let mut ui = WorldUi::default();
+        let click = |ui: &mut WorldUi, world: &mut World, journal: &mut Journal, p| {
+            assert_eq!(
+                ui.tap(world, journal, camera, pane, p).unwrap(),
+                Tap::Consumed
+            );
+        };
+        let menu = |ui: &mut WorldUi, world: &mut World, journal: &mut Journal, id| {
+            for _ in 0..24 {
+                let (p, wanted) = ui.hud.migrant_test_control(pane, id);
+                click(ui, world, journal, p);
+                if wanted {
+                    return;
+                }
+            }
+            panic!("migrant control not reachable on compact pane");
+        };
+        for id in [0, 1] {
+            menu(&mut ui, &mut world, &mut journal, id);
+        }
+        // A neighboring claimed tile is not a source selection.
+        click(&mut ui, &mut world, &mut journal, tile(28.0, 30.0));
+        assert_eq!(ui.hud.migrant_test_pick(), None);
+        click(&mut ui, &mut world, &mut journal, tile(27.0, 30.0));
+        let (first, false) = ui.hud.migrant_test_pick().unwrap() else {
+            panic!("explicit pick required");
+        };
+        assert_ne!(first, leader);
+        menu(&mut ui, &mut world, &mut journal, 2);
+        let (second, false) = ui.hud.migrant_test_pick().unwrap() else {
+            panic!("cycled but unlocked");
+        };
+        assert_ne!(first, second);
+        assert_ne!(second, leader);
+        menu(&mut ui, &mut world, &mut journal, 3);
+        assert_eq!(ui.hud.migrant_test_pick(), Some((second, true)));
+        // No capacity/route is inferred for this still-claimed site.
+        click(&mut ui, &mut world, &mut journal, tile(28.0, 30.0));
+        assert_eq!(ui.hud.migrant_test_pick(), Some((second, true)));
+        menu(&mut ui, &mut world, &mut journal, 4);
+        assert_eq!(ui.hud.migrant_test_pick(), None);
+        click(&mut ui, &mut world, &mut journal, tile(27.0, 30.0));
+        assert!(ui.hud.migrant_test_pick().is_some());
+        ui.set_paused(false);
+        assert_eq!(ui.hud.migrant_test_pick(), None);
+        click(&mut ui, &mut world, &mut journal, tile(27.0, 30.0)); // refuses while playing
+        assert_eq!(ui.hud.migrant_test_pick(), None);
+        ui.set_paused(true);
+        menu(&mut ui, &mut world, &mut journal, 5);
+        click(&mut ui, &mut world, &mut journal, tile(27.0, 30.0)); // no active lease to recall
+        assert!(world.migration_status().is_none());
+        assert_eq!(journal.encode(), before);
+        assert_eq!(world.canonical_bytes().unwrap(), canonical);
     }
 }

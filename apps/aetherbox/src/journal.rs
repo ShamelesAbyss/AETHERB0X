@@ -1,4 +1,4 @@
-//! ABJ1/ABJ2/ABJ3/ABJ4 bounded replay saves. Serialization contains world-space accepted
+//! ABJ1/ABJ2/ABJ3/ABJ4/ABJ5 bounded replay saves. Serialization contains world-space accepted
 //! commands, not view state, engine pointers, queued audio or widget actions.
 use crate::{
     bestiary::{BestiaryError, Kind},
@@ -33,6 +33,13 @@ pub struct Brush {
 pub enum Command {
     AssignFarmhand(u64),
     ClearFarmhand(u32),
+    LaunchMigrant {
+        source: u32,
+        worker: u32,
+        x: u16,
+        y: u16,
+    },
+    RecallMigrant(u32),
     Wardglint(crate::wardglint::Request),
     Tornado(crate::tornadoes::StormSpec),
     StarfallScatter {
@@ -217,6 +224,8 @@ pub enum Receipt {
         order: crate::FarmhandOrder,
     },
     FarmhandCleared(u32),
+    MigrantLaunched(u32),
+    MigrantRecallRequested(u32),
     Wardglint(crate::wardglint::Plan),
     Tornado(u32),
     StarfallScattered(crate::StarfallScatterReceipt),
@@ -432,7 +441,7 @@ impl Journal {
         out
     }
 
-    /// Reads a complete bounded ABJ1/ABJ2/ABJ3/ABJ4 history through the existing
+    /// Reads a complete bounded ABJ1/ABJ2/ABJ3/ABJ4/ABJ5 history through the existing
     /// canonical decoder. Does not start a World, execute a tick, authorize
     /// snapshot activation, or substitute for behavioral replay validation.
     pub(crate) fn describe(bytes: &[u8]) -> Result<JournalDescriptor, JournalError> {
@@ -476,7 +485,7 @@ impl Journal {
 
     fn decode(bytes: &[u8]) -> Result<Self, JournalError> {
         if !(HEADER + CHECKSUM..=MAX_BYTES).contains(&bytes.len())
-            || !matches!(&bytes[..4], b"ABJ1" | b"ABJ2" | b"ABJ3" | b"ABJ4")
+            || !matches!(&bytes[..4], b"ABJ1" | b"ABJ2" | b"ABJ3" | b"ABJ4" | b"ABJ5")
             || bytes[15] != 0
         {
             return Err(JournalError::Envelope);
@@ -566,6 +575,10 @@ impl Journal {
 // order later in a realm cannot downgrade its accepted command history.
 fn journal_magic(entries: &[Entry], imports: usize) -> &'static [u8; 4] {
     if entries.iter().any(|e| {
+        matches!(e.command, Command::LaunchMigrant { .. } | Command::RecallMigrant(_))
+    }) {
+        b"ABJ5"
+    } else if entries.iter().any(|e| {
         matches!(
             e.command,
             Command::AssignFarmhand(_) | Command::ClearFarmhand(_)
@@ -600,6 +613,15 @@ fn check_budget(side: u16, tick: u64) -> Result<(), JournalError> {
 
 fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
     let (x, y) = match c {
+        Command::LaunchMigrant { source, worker, x, y } => {
+            if source == 0 || worker == 0 {
+                return Err(JournalError::InvalidRecord);
+            }
+            (x, y)
+        }
+        Command::RecallMigrant(id) => {
+            return if id > 0 { Ok(()) } else { Err(JournalError::InvalidRecord) };
+        }
         Command::AssignFarmhand(plot) => {
             return if plot > 0 {
                 Ok(())
@@ -880,6 +902,13 @@ fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
 fn apply(w: &mut World, e: Entry) -> Result<Receipt, JournalError> {
     let tick = e.tick;
     Ok(match e.command {
+        Command::LaunchMigrant { source, worker, x, y } => {
+            Receipt::MigrantLaunched(w.launch_migration(source, worker, x, y)?)
+        }
+        Command::RecallMigrant(id) => {
+            w.recall_migration(id)?;
+            Receipt::MigrantRecallRequested(id)
+        }
         Command::AssignFarmhand(plot) => {
             let (town, order) = w.assign_farmhand(plot)?;
             Receipt::FarmhandAssigned { town, order }
@@ -1150,6 +1179,15 @@ fn encode_entry(e: Entry) -> [u8; RECORD] {
     let mut out = [0u8; RECORD];
     out[..8].copy_from_slice(&e.tick.to_le_bytes());
     let (kind, x, y) = match e.command {
+        Command::LaunchMigrant { source, worker, x, y } => {
+            out[16..20].copy_from_slice(&source.to_le_bytes());
+            out[20..24].copy_from_slice(&worker.to_le_bytes());
+            (47, x, y)
+        }
+        Command::RecallMigrant(id) => {
+            out[16..20].copy_from_slice(&id.to_le_bytes());
+            (48, 0, 0)
+        }
         Command::AssignFarmhand(plot) => {
             out[16..24].copy_from_slice(&plot.to_le_bytes());
             (45, 0, 0)
@@ -1512,6 +1550,13 @@ fn decode_entry(bytes: &[u8]) -> Result<Entry, JournalError> {
         }),
         45 => Command::AssignFarmhand(u64_at(bytes, 16)),
         46 => Command::ClearFarmhand(u32_at(bytes, 16)),
+        47 => Command::LaunchMigrant {
+            source: u32_at(bytes, 16),
+            worker: u32_at(bytes, 20),
+            x,
+            y,
+        },
+        48 => Command::RecallMigrant(u32_at(bytes, 16)),
         44 => Command::Wardglint(crate::wardglint::Request {
             town: u32_at(bytes, 16),
             defender: u32_at(bytes, 20),
@@ -2530,6 +2575,68 @@ mod tests {
         let mixed = j.encode();
         assert_eq!(&mixed[..4], b"ABJ4");
         assert_eq!(Journal::decode(&mixed).unwrap().encode(), mixed);
+
+        // Wire-only: combines real ETH1 encoding with prior feature rows.
+        // Authorization is exercised separately by native replay.
+        j.entries.push(Entry {
+            tick: 0,
+            command: Command::LaunchMigrant { source: 1, worker: 2, x: 9, y: 10 },
+        });
+        j.entries.push(Entry { tick: 0, command: Command::RecallMigrant(1) });
+        let v5 = j.encode();
+        assert_eq!(&v5[..4], b"ABJ5");
+        assert_eq!(&v5[HEADER..mixed.len() - 4], &mixed[HEADER..mixed.len() - 4]);
+        assert_eq!(Journal::decode(&v5).unwrap().encode(), v5);
+        assert!(Journal::reopen(&v5).is_err(), "wire cannot authorize native orders");
+        for version in *b"12346" {
+            let mut wrong_version = v5.clone();
+            wrong_version[3] = version;
+            repair_crc(&mut wrong_version);
+            assert!(Journal::decode(&wrong_version).is_err());
+        }
+        let mut spurious = mixed;
+        spurious[3] = b'5';
+        repair_crc(&mut spurious);
+        assert!(Journal::decode(&spurious).is_err());
+
+        let launch = v5.len() - CHECKSUM - 2 * RECORD;
+        let recall = launch + RECORD;
+        for (offset, value) in [
+            (launch + 8, 255), // unknown tag
+            (launch + 9, 32), // out-of-world x
+            (launch + 16, 0), // zero source
+            (launch + 20, 0), // zero worker
+            (launch + 24, 1), // reserved bytes
+            (recall + 9, 1), // recall has no coordinates
+            (recall + 16, 0), // zero lease
+        ] {
+            let mut bad = v5.clone();
+            bad[offset] = value;
+            repair_crc(&mut bad);
+            assert!(Journal::decode(&bad).is_err(), "offset {offset}");
+        }
+        assert!(Journal::decode(&v5[..v5.len() - 1]).is_err());
+        let mut bad_crc = v5;
+        *bad_crc.last_mut().unwrap() ^= 1;
+        assert!(Journal::decode(&bad_crc).is_err());
+    }
+
+    #[test]
+    fn migrant_rejection_never_changes_legacy_history_or_state() {
+        let (mut journal, mut world) = (
+            Journal::new(4507, Preset::BoxWorld, 32).unwrap(),
+            World::new(4507, Preset::BoxWorld, 32).unwrap(),
+        );
+        let original = journal.encode();
+        let state = world.canonical_bytes().unwrap();
+        for command in [
+            Command::LaunchMigrant { source: 1, worker: 2, x: 9, y: 10 },
+            Command::RecallMigrant(1),
+        ] {
+            assert!(journal.commit(&mut world, command).is_err());
+            assert_eq!(journal.encode(), original);
+            assert_eq!(world.canonical_bytes().unwrap(), state);
+        }
     }
 }
 

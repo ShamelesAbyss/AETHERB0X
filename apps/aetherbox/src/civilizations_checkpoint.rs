@@ -182,6 +182,11 @@ impl Civilizations {
     // A trusted CVC1 proof can bind the preexisting civic substrate without
     // letting the old public standalone codec omit the active trade owner.
     pub(super) fn encode_civic_substrate(&self) -> Result<Vec<u8>> {
+        // There is no staged typed migrant owner/witness. Even the detached
+        // caravan substrate path must not hide a paid civic migration.
+        if self.has_migration_history() {
+            return Err(UnsupportedHistory);
+        }
         let dense = self.checkpoint_dense();
         if !self.slot_history.consistent || self.next_id.saturating_sub(1) > MAX_RESTORE_WORK {
             return Err(UnsupportedHistory);

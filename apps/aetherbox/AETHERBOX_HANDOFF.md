@@ -501,3 +501,26 @@ foam layer changed: 696 offscreen pixels fell entirely within affected
 wave quads, with identical terrain, atlas, draw count and saved world.
 This improves the contact animation at close zoom; it does not smooth
 terrain outlines or imply fluid-velocity modeling or phone frame pacing.
+
+## Named resident migration
+
+In the paused Towns menu, choose the exact town center, explicitly lock a
+resident ID, inspect an unclaimed destination, then confirm the native
+preview. This is a player-initiated order, not autonomous expansion. It
+reserves eight food and four wood from the actual town. The same resident
+walks the bounded cardinal route; no town is founded early, and no extra
+person or supply is created on arrival. The resident keeps their existing
+identity and native brain when their new settlement opens.
+
+Recall requests a return; it does not refund immediately. An unsafe
+return edge can hold the resident and the kit. The game releases the
+whole kit only when the resident returns to the dry origin and the
+town has room for it. An invalid or lost resident can leave the charter
+held; this checkpoint does not invent a replacement or a loss payout.
+
+ABJ5 is selected only after a real accepted migration action. Prior
+ABJ1–4 world histories retain their previous envelopes. Migration saves
+use full portable replay, not the local accelerator. A real native
+Stonekin fixture with a bounded seed list was checked through departure, six physical edges, original resident
+founding, exact cold replay, and a software Vulkan mid-stride render.
+Native Android host validation is not proof of physical device touch.
