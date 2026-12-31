@@ -1485,6 +1485,9 @@ impl WorldUi {
         quads
     }
 
+    const LEGACY_POWER_GUIDANCE: &'static str =
+        "This world uses legacy rules. Start a new world or Three Hearths to use this power.";
+
     pub fn tap(
         &mut self,
         state: &mut World,
@@ -1497,6 +1500,14 @@ impl WorldUi {
             hud::{Action, HudCommand, HudHit},
             journal::Command,
         };
+        // This specific explanation should not be announced again when the
+        // next tap merely opens a drawer or chooses a different tool.
+        if self
+            .last_outcome()
+            .is_some_and(|outcome| outcome.summary == Self::LEGACY_POWER_GUIDANCE)
+        {
+            self.last_outcome = None;
+        }
         match self.hud.tap(pane, point[0], point[1]) {
             HudHit::Consumed => return Ok(Tap::Consumed),
             HudHit::Command(HudCommand::NextMigrant) => {
@@ -1591,7 +1602,29 @@ impl WorldUi {
             self.cancel_wardglint();
             return Ok(Tap::Outside);
         };
-        let action = match self.hud.selected() {
+        let selected = self.hud.selected();
+        if state.ruleset() == crate::Ruleset::V010
+            && (matches!(
+                selected,
+                Action::MagmaVent
+                    | Action::CalamityBurst
+                    | Action::Naval(crate::civilizations::VoyagePurpose::Siege)
+            ) || (matches!(selected, Action::Drive | Action::ReleaseControl)
+                && crate::hud::drive_target(state, x, y).is_none()
+                && crate::hud::ward_target(state, x, y).is_some_and(|id| {
+                    state.calamities().encounters().iter().any(|encounter| {
+                        encounter.boss.id == id
+                            && encounter.kind == crate::calamities::CalamityKind::Cindercoil
+                    })
+                })
+                && (selected != Action::ReleaseControl || self.selected_boss.is_none())))
+        {
+            self.record_outcome(false, Self::LEGACY_POWER_GUIDANCE);
+            // The Android tap path only exports an outcome for a consumed
+            // response; returning Outside or Err would hide the explanation.
+            return Ok(Tap::Consumed);
+        }
+        let action = match selected {
             Action::Inspect => {
                 self.selected_boss = crate::hud::drive_target(state, x, y);
                 self.selected_town = crate::political::select_town(
@@ -3303,5 +3336,106 @@ mod close_wildlife_tests {
         let released = ui.tap(&mut w, &mut j, camera, pane, tile_screen(24, 20)).unwrap();
         assert_eq!(released, Tap::Action(Receipt::Released));
         assert!(w.calamities().encounters().iter().all(|e| e.boss.id != cinder || e.drive_intent().is_none()));
+    }
+
+    #[test]
+    fn legacy_power_taps_announce_new_rules_without_touching_world_or_journal() {
+        use crate::{
+            calamities::CalamityKind,
+            civilizations::VoyagePurpose,
+            hud::{Action, Category},
+            journal::{Command, Journal, Receipt},
+            Preset, Tool,
+        };
+        let pane = [540, 720];
+        let mut w = World::new(404, Preset::BoxWorld, 48).unwrap();
+        let mut j = Journal::new(404, Preset::BoxWorld, 48).unwrap();
+        for (x, y) in [(24, 20), (11, 20)] {
+            j.commit(
+                &mut w,
+                Command::Terrain {
+                    x,
+                    y,
+                    tool: Tool::Paint(eidolith::entropy::EntropyMaterial::Soil),
+                },
+            )
+            .unwrap();
+            for _ in 0..8 {
+                if w.cell(x, y).unwrap().water_mu <= 32 {
+                    break;
+                }
+                j.commit(
+                    &mut w,
+                    Command::Power {
+                        x,
+                        y,
+                        power: crate::powers::Power::Dryspell,
+                        direction: crate::powers::Direction::North,
+                        brush: None,
+                    },
+                )
+                .unwrap();
+            }
+        }
+        for (kind, x) in [
+            (CalamityKind::Cindercoil, 24),
+            (CalamityKind::Flintskitter, 11),
+        ] {
+            assert!(matches!(
+                j.commit(&mut w, Command::Summon { kind, x, y: 20 })
+                    .unwrap(),
+                Receipt::Summoned(_)
+            ));
+        }
+        let camera = Camera::fit(w.side(), pane);
+        let tile = |x: f32, y: f32| {
+            let origin = camera.origin(pane);
+            let p = camera.pitch();
+            [origin[0] + (x + 0.5) * p, origin[1] + (y + 0.5) * p]
+        };
+        let bytes = j.encode();
+        let canon = w.canonical_bytes().unwrap();
+        let mut ui = WorldUi::default();
+        let select = |ui: &mut WorldUi, w: &mut World, j: &mut Journal, cat, action| {
+            ui.hud.set_dock_expanded(false);
+            let button = ui.hud.category_center(pane, cat).unwrap();
+            assert_eq!(ui.tap(w, j, camera, pane, button).unwrap(), Tap::Consumed);
+            for _ in 0..8 {
+                if let Some(button) = ui.hud.action_center(pane, action) {
+                    assert_eq!(ui.tap(w, j, camera, pane, button).unwrap(), Tap::Consumed);
+                    return;
+                }
+                let next = ui.hud.next_page_center(pane).unwrap();
+                assert_eq!(ui.tap(w, j, camera, pane, next).unwrap(), Tap::Consumed);
+            }
+            panic!("tool {action:?} not found in drawer");
+        };
+        for (category, action) in [
+            (Category::Weather, Action::MagmaVent),
+            (Category::Inspect, Action::CalamityBurst),
+            (Category::Towns, Action::Naval(VoyagePurpose::Siege)),
+            (Category::Inspect, Action::Drive),
+            (Category::Inspect, Action::ReleaseControl),
+        ] {
+            select(&mut ui, &mut w, &mut j, category, action);
+            assert!(ui.last_outcome().is_none());
+            assert_eq!(
+                ui.tap(&mut w, &mut j, camera, pane, tile(24., 20.))
+                    .unwrap(),
+                Tap::Consumed,
+            );
+            let outcome = ui.last_outcome().unwrap();
+            assert!(!outcome.accepted);
+            assert_eq!(outcome.summary, WorldUi::LEGACY_POWER_GUIDANCE);
+            assert_eq!(j.encode(), bytes);
+            assert_eq!(w.canonical_bytes().unwrap(), canon);
+        }
+        select(&mut ui, &mut w, &mut j, Category::Inspect, Action::Drive);
+        assert_eq!(
+            ui.tap(&mut w, &mut j, camera, pane, tile(11., 20.))
+                .unwrap(),
+            Tap::Action(Receipt::Driven),
+        );
+        assert_ne!(j.encode(), bytes);
     }
 }
