@@ -362,7 +362,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         work.post(()->{
             if(destroyed)return;
             choreographer=Choreographer.getInstance();
-            nativeHost=create(4507,0);
+            nativeHost=create(4507,0|0x100);
             try {
                 slots=new WorldSlots(getFilesDir());
                 announce(nativeHost==0?"Rust world or procedural atlas unavailable":
@@ -1201,6 +1201,10 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         final TextView ecologyNote=new TextView(this);
         ecologyNote.setText("Requests up to 10,000 agents. Map size and habitat set the admitted count. Standard Bestiary spawning is disabled in this mode.");
         form.addView(ecologyNote);
+        final CheckBox legacyRules=new CheckBox(this);
+        legacyRules.setText("Legacy v0.1.0 rules (official compatibility mode)");
+        legacyRules.setChecked(false);
+        form.addView(legacyRules);
         final android.widget.ScrollView scroll=new android.widget.ScrollView(this);
         scroll.addView(form);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("New world")
@@ -1214,13 +1218,14 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             try{value=WorldSlots.parseSeed(seed.getText().toString());}
             catch(NumberFormatException invalid){seed.setError("Enter an unsigned 64-bit seed.");return;}
             final int preset=presets.getSelectedItemPosition();
+            final int encodedPreset=legacyRules.isChecked()?preset:(preset|0x100);
             final boolean mass=ecology.isChecked();
             final int choice=sizes.getSelectedItemPosition();
             final int side=choice<=0?(mass?96:64):sides[choice];
             dialog.dismiss();
             queueStorage(()->{
                 announce("Creating "+WorldSlots.PRESETS[preset]+"…");
-                final int admitted=newWorld(nativeHost,value,preset,mass,side);
+                final int admitted=newWorld(nativeHost,value,encodedPreset,mass,side);
                 if(admitted<0)throw new IOException("New world rejected");
                 activeSlot=null;
                 ++worldRevision;

@@ -127,6 +127,26 @@ pub enum FarmhandError {
     Unchanged,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Ruleset {
+    /// Official v0.1.0 simulation rules (ABJ1–ABJ7, header byte 15 = 0).
+    #[default]
+    V010 = 0,
+    /// Milestone 3/4 Living Civilizations & God Tools rules (ABJ8, header byte 15 = 1).
+    V020 = 1,
+}
+
+impl Ruleset {
+    pub fn from_byte(b: u8) -> Option<Self> {
+        match b {
+            0 => Some(Self::V010),
+            1 => Some(Self::V020),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum WorldError {
     CivicExpansionUnchanged,
@@ -161,6 +181,7 @@ pub enum WorldError {
     FarmhandRejected(FarmhandError),
     FortRejected(civilizations::FortError),
     MagmaRejected,
+    RulesetMismatch,
     StudioRejected(specimen_studio::StudioError),
     Atlas(AtlasError),
     Entropy(EntropyError),
@@ -252,6 +273,7 @@ pub struct World {
     seed: u64,
     preset: Preset,
     side: u16,
+    ruleset: Ruleset,
     nexus: NexusEngine,
     last_nexus_digest: Option<u64>,
     clock: ChronosWorld,
@@ -309,15 +331,42 @@ pub const FOOTBRIDGE_WOOD: u16 = 2;
 
 impl World {
     pub fn new(seed: u64, preset: Preset, side: u16) -> Result<Self, WorldError> {
+        Self::new_with_ruleset(seed, preset, side, Ruleset::V010)
+    }
+
+    pub fn new_with_ruleset(
+        seed: u64,
+        preset: Preset,
+        side: u16,
+        ruleset: Ruleset,
+    ) -> Result<Self, WorldError> {
         if !(16..=128).contains(&side) {
             return Err(WorldError::InvalidSide);
         }
-        Self::new_native_realm(seed, preset, side)
+        Self::new_native_realm_with_ruleset(seed, preset, side, ruleset)
+    }
+
+    pub fn ruleset(&self) -> Ruleset {
+        self.ruleset
+    }
+
+    pub fn encode_calamity_checkpoint(&self) -> Result<Vec<u8>, calamity_tape::TapeError> {
+        self.calamities.encode()
     }
 
     // The private qualification path can enter the stock exact-256 profile.
     // Public World/ABJ/Android construction retains the existing limits.
+    #[cfg(test)]
     fn new_native_realm(seed: u64, preset: Preset, side: u16) -> Result<Self, WorldError> {
+        Self::new_native_realm_with_ruleset(seed, preset, side, Ruleset::V010)
+    }
+
+    fn new_native_realm_with_ruleset(
+        seed: u64,
+        preset: Preset,
+        side: u16,
+        ruleset: Ruleset,
+    ) -> Result<Self, WorldError> {
         if !checkpoint_sections::supports_stage_side(side) {
             return Err(WorldError::InvalidSide);
         }
@@ -356,6 +405,7 @@ impl World {
             seed,
             preset,
             side,
+            ruleset,
             nexus,
             last_nexus_digest: None,
             clock,
@@ -374,7 +424,7 @@ impl World {
             previous_exotics: BTreeMap::new(),
             previous_boats: BTreeMap::new(),
             previous_workers: BTreeMap::new(),
-            calamities: calamity_tape::CalamityTape::new(side)
+            calamities: calamity_tape::CalamityTape::new_with_ruleset(side, ruleset)
                 .map_err(|_| WorldError::InvalidSide)?,
             extinctions: VecDeque::new(),
             charters: BTreeMap::new(),
@@ -1666,6 +1716,9 @@ impl World {
     }
 
     pub fn calamity_burst(&mut self, id: u32, dx: i8, dy: i8) -> Result<u16, WorldError> {
+        if self.ruleset != Ruleset::V020 {
+            return Err(WorldError::RulesetMismatch);
+        }
         let count = self
             .calamities
             .burst(id, dx, dy)
@@ -1682,6 +1735,9 @@ impl World {
         radius: u8,
         intensity: powers::Intensity,
     ) -> Result<powers::PowerReceipt, WorldError> {
+        if self.ruleset != Ruleset::V020 {
+            return Err(WorldError::RulesetMismatch);
+        }
         powers::apply_magma_vent(self, x, y, shape, radius, intensity)
     }
 
@@ -2126,7 +2182,9 @@ impl World {
         self.mire = plan.next;
         self.step_skyfronts(next_tick)?;
         self.surface.step_tick(None)?;
-        let _ = powers::step_magma_reactions(self)?;
+        if self.ruleset == Ruleset::V020 {
+            let _ = powers::step_magma_reactions(self)?;
+        }
         self.clock.step_tick(None)?;
         let tick = self.tick();
         if self.age_cycle.is_some_and(|due| tick >= due) {
@@ -2539,6 +2597,10 @@ impl World {
             out.extend_from_slice(&ticket.source.to_le_bytes());
             out.extend_from_slice(&ticket.worker.to_le_bytes());
             out.extend_from_slice(&ticket.last_tick.to_le_bytes());
+        }
+        if self.ruleset != Ruleset::V010 {
+            out.extend_from_slice(b"RULE");
+            out.push(self.ruleset as u8);
         }
         Ok(out)
     }

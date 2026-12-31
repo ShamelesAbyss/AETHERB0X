@@ -42,7 +42,15 @@ final class WorldSlots {
         if(head==null||head.length<28||length<32||length>MAX_JOURNAL||
                 head[0]!='A'||head[1]!='B'||head[2]!='J')return CheckpointStatus.RECOVERY;
         final int version=head[3]&255;
-        if(version>='8'&&version<='9')return CheckpointStatus.NEWER_FORMAT;
+        if(version=='9')return CheckpointStatus.NEWER_FORMAT;
+        if(version=='8'){
+            if((head[14]&255)>=PRESETS.length||head[15]!=1)return CheckpointStatus.RECOVERY;
+            long count=0;
+            for(int i=0;i<4;i++)count|=((long)head[24+i]&255)<<(8*i);
+            final long extra=length-32-count*32;
+            if(count>8192||extra<0||extra%228!=0||extra/228>count)return CheckpointStatus.RECOVERY;
+            return CheckpointStatus.READY;
+        }
         if(version!='1'&&version!='2'&&version!='3'&&version!='4'&&version!='5'&&version!='6'&&version!='7')return CheckpointStatus.RECOVERY;
         if((head[14]&255)>=PRESETS.length||head[15]!=0)return CheckpointStatus.RECOVERY;
         long count=0;
@@ -58,7 +66,7 @@ final class WorldSlots {
     static boolean canUseLocalCache(byte[] journal) {
         // ABJ3 and later deliberately use full native replay until cache equivalence
         // has separately been established. Existing ABJ1/2 policy is unchanged.
-        return journal!=null&&journal.length>=32&&(journal[3]=='1'||journal[3]=='2');
+        return journal!=null&&journal.length>=32&&(journal[3]=='1'||journal[3]=='2')&&journal[15]==0;
     }
 
     static final class Entry {

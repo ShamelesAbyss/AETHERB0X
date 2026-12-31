@@ -1,0 +1,8 @@
+tick 66 | maritime | supply_launched | town 1 → 2 | passenger 2
+tick 66 | diplomacy | alliance_decreed | towns 1 and 2 | value 0
+tick 64 | civilization | war | town 1 | other 2 | value 0
+tick 8 | civilization | birth | town 1 | other 0 | value 7
+tick 0 | civilization | founded | town 2 | other 0 | value 3
+tick 0 | civilization | founded | town 1 | other 0 | value 3
+tick 0 | leadership | leader_appointed | town 2 | previous None | next Some(4)
+tick 0 | leadership | leader_appointed | town 1 | previous None | next Some(1)

@@ -1,0 +1,27 @@
+Tile 10, 16 · Snapshot tick 76
+
+Town Verdant #1
+Residents: 4  ·  Houses: 1
+Reserves: food 50, wood 506, stone 3
+Workshop: Living Loom  ·  Hunger: 0 ticks
+Gathering multiplier: food 110%, wood 129%, stone 102% · Carry +1
+Next workshop: Rootglass Chisels · Check at tick 80
+Cost: food 6, wood 15, stone 12 · Food kept back: 8
+Still needed: food 0, wood 0, stone 9
+Now: Needs an exposed mineral face
+Voyage check to nearest town #2
+Migration: Settlements cannot make this voyage
+Raid: Towns are not at war
+Supply: Port or voyage capacity busy
+
+Worker #1 · Town #1
+Health: 100  ·  Actual job: Rest
+CORTEX proposed intent: Rest
+Memory records: 5
+Latest remembered incident: flood at 8, 17 (tick 66)
+
+Terrain · Timber
+Elevation: 439 cm
+Water: 0  ·  Lava: 0  ·  Ice: 0
+Temperature (simulation tenths): 195
+Soil moisture: 580  ·  Vegetation: 210

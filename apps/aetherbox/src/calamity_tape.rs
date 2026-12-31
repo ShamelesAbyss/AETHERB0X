@@ -22,6 +22,7 @@ pub enum TapeError {
 
 pub struct CalamityTape {
     side: u16,
+    ruleset: crate::Ruleset,
     tick: u64,
     baseline: u64,
     frames: u32,
@@ -77,17 +78,22 @@ impl Capture {
 
 impl CalamityTape {
     pub fn new(side: u16) -> Result<Self, TapeError> {
+        Self::new_with_ruleset(side, crate::Ruleset::V010)
+    }
+
+    pub fn new_with_ruleset(side: u16, ruleset: crate::Ruleset) -> Result<Self, TapeError> {
         if !(16..=128).contains(&side) && side != 256 {
             return Err(TapeError::Invalid);
         }
         Ok(Self {
             side,
+            ruleset,
             tick: 0,
             baseline: 0,
             frames: 0,
             log: Vec::new(),
-            scene: Calamities::new(side),
-            valid: true,
+            scene: Calamities::new_with_ruleset(side, ruleset),
+            valid: ruleset == crate::Ruleset::V010,
         })
     }
     pub fn scene(&self) -> &Calamities {
@@ -208,7 +214,7 @@ impl CalamityTape {
         }
     }
     pub fn encode(&self) -> Result<Vec<u8>, TapeError> {
-        if !self.valid {
+        if !self.valid || self.ruleset != crate::Ruleset::V010 {
             return Err(TapeError::UnsupportedHistory);
         }
         let mut bytes = b"CAL1".to_vec();
