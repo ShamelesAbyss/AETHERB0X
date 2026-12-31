@@ -21,6 +21,8 @@ use std::{
 
 const MAX_QUADS: usize = 16_384;
 const MAX_ATLAS_EDGE: usize = 1024;
+const STEP_REPLAY_CEILING: i32 = -1;
+const STEP_REFUSED: i32 = -2;
 const CHRONICLE_BYTES: usize = 32 * 1024;
 const CHRONICLE_TEXT: u32 = 4;
 const HISTORY_CSV: u32 = 5;
@@ -267,8 +269,8 @@ pub unsafe extern "C" fn ab_android_prepare_export(p: *mut Host, kind: u32) -> u
             CHRONICLE_TEXT => {
                 let history = observatory::chronicle(&host.world);
                 let body = if history.is_empty() { "No events recorded yet." } else { &history };
-                let text = format!("Seed {}  |  Snapshot tick {}\n\n{}",
-                    host.world.seed(), host.world.tick(), body);
+                let text = format!("Seed {}  |  Snapshot tick {}\nReplay ticks remaining: {}\n\n{}",
+                    host.world.seed(), host.world.tick(), host.journal.replay_ticks_remaining(), body);
                 (text.len() <= CHRONICLE_BYTES).then(|| text.into_bytes())
             }
             HISTORY_CSV => observatory::chronicle_csv(&host.world, CHRONICLE_BYTES)
@@ -569,6 +571,14 @@ pub unsafe extern "C" fn ab_android_frame(
 }
 
 // Return 0 on rejection/outside, 1 on accepted input, 2/3 on HUD pause/run, 4 on a gameplay receipt.
+// Stop before the simulation or journal is touched when the replay envelope
+// cannot truthfully record another tick. Non-budget failures stay distinct.
+fn step_status(remaining: u64, advance: impl FnOnce() -> bool) -> i32 {
+    if remaining == 0 { STEP_REPLAY_CEILING }
+    else if advance() { 1 }
+    else { STEP_REFUSED }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn ab_android_action(
     p: *mut Host,
@@ -589,7 +599,8 @@ pub unsafe extern "C" fn ab_android_action(
             return 0;
         }
         match action {
-            0 => i32::from(host.journal.advance(&mut host.world).is_ok()),
+            0 => step_status(host.journal.replay_ticks_remaining(), ||
+                host.journal.advance(&mut host.world).is_ok()),
             1 => {
                 host.camera(pane).pan(side, pane, [x, y]);
                 1
@@ -607,6 +618,7 @@ pub unsafe extern "C" fn ab_android_action(
                     .ui
                     .tap(&mut host.world, &mut host.journal, camera, pane, [x, y])
                 {
+                    Ok(Tap::ReplayCapped) => STEP_REPLAY_CEILING,
                     Ok(Tap::Paused(true)) => 2,
                     Ok(Tap::Paused(false)) => 3,
                     Ok(Tap::Outside) | Err(_) => 0,
@@ -631,6 +643,31 @@ pub unsafe extern "C" fn ab_android_action(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_replay_ceiling_does_not_step_or_change_a_populated_session() {
+        let owner=ab_android_create(4507,0,true);
+        assert!(!owner.is_null());
+        unsafe {
+            let host=own(owner).unwrap();
+            assert!(host.world.population().is_some());
+            let before=host.world.canonical_bytes().unwrap();
+            let journal=host.journal.encode();
+            // Inject the zero remaining budget into the very same gate used by
+            // op 0; no 16k-step fixture and no test-only mutation of either model.
+            let mut called=false;
+            assert_eq!(step_status(0,|| {
+                called=true;
+                host.journal.advance(&mut host.world).is_ok()
+            }),STEP_REPLAY_CEILING);
+            assert!(!called);
+            assert_eq!(host.world.canonical_bytes().unwrap(),before);
+            assert_eq!(host.journal.encode(),journal);
+            assert_eq!(step_status(1,||false),STEP_REFUSED);
+            assert_eq!(step_status(1,||true),1);
+            ab_android_destroy(owner);
+        }
+    }
 
     #[test]
     fn android_chronicle_and_history_export_real_receipts_read_only() {
@@ -659,6 +696,7 @@ mod tests {
                 if kind==CHRONICLE_TEXT {
                     assert!(text.starts_with("Seed 4507  |  Snapshot tick 1"));
                     assert!(text.contains("founded | town 1"));
+                    assert!(text.contains("Replay ticks remaining: 16383"));
                 } else {
                     assert!(text.starts_with("tick,source,kind,receipt\n"));
                     assert!(text.contains(",founded,"));

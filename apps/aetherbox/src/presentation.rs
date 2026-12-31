@@ -978,6 +978,7 @@ pub enum Tap {
     Action(crate::journal::Receipt),
     Paused(bool),
     Stepped,
+    ReplayCapped,
 }
 
 impl WorldUi {
@@ -1109,6 +1110,9 @@ impl WorldUi {
         match self.hud.tap(pane, point[0], point[1]) {
             HudHit::Consumed => return Ok(Tap::Consumed),
             HudHit::Command(HudCommand::Step) => {
+                if journal.replay_ticks_remaining() == 0 {
+                    return Ok(Tap::ReplayCapped);
+                }
                 journal.advance(state)?;
                 return Ok(Tap::Stepped);
             }

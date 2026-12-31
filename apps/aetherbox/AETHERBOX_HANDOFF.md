@@ -95,3 +95,35 @@ and package checks but no device/SAF-provider validation. Full native
 snapshots for long-running large worlds remain a durability requirement:
 stock 256×256 terrain fits, but the current bounded replay envelope is not
 a production-quality 256×256 game.
+
+The exact combined live test adds two functioning cultures and a real moving
+rain front to a 10,000-actor world, keeps all 10,000 through seven ticks, and
+checks the next three ticks after cold restoration. The budget advances a
+subset of actors per tick; it is not 10,000 actor updates per render or FPS.
+
+The replay-only journal deliberately exposes its remaining tick budget in
+the developer host. A normal 64² world can record 16,384 ticks; a proposed
+256² world would record only 1,024 at the same safe command-replay bound.
+Do not promote a large-world selector as unlimited play until whole-world
+versioned checkpoints and exact continuation tests exist.
+
+Long-world checkpoint work is experimental and not connected to normal
+world restore. The AGC1 ground checkpoint binds canonical native ENT1 and
+CHR1 and has exact wet-world continuation tests plus a codec-only 256²
+round trip. It does not preserve stock buffers, custom observers, or game
+authorities on its own. CIV1 preserves a bounded dense native worker pool,
+brain and memory snapshots, civic resources and a mid-voyage state. It
+rejects recycled native controller slots rather than claiming exact
+general restoration. The public ABJ1/ABJ2 save UI remains unchanged.
+
+The staged CIV2 experiment additionally mirrors native Cortex slot
+allocation. A test loses two real workers to a flood, reloads the free-slot
+order, and verifies that later real births reuse the same indices and
+generations with equal checkpoint bytes and state hashes. This qualifies
+the enabled frozen controller continuation, not arbitrary native training
+or full historical telemetry. CIV1/CIV2 remain separate from ABJ.
+
+The Android host now shows the actual remaining replay budget and stops
+play and either Step control at the boundary without advancing or
+discarding the world. Inspection, saving, and local exports remain
+available. The budget was not silently increased.

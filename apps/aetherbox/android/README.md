@@ -156,3 +156,8 @@ scrollable snapshot with world seed and tick. Reading it does not pause or advan
 the simulation. More → Export history CSV captures those receipt rows as a separate
 bounded CSV and writes only through the Android destination chooser. Neither is a
 save or a telemetry/performance report.
+
+The Chronicle also shows exactly how many replay-recordable ticks remain.
+At the current finite replay boundary, Play and manual Step stop without
+recording another tick. The same world remains available for inspection,
+saving, and exports; other step failures are not reported as replay exhaustion.

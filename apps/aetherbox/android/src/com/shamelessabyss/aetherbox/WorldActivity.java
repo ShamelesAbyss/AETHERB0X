@@ -80,6 +80,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private WorldSlots slots;
     private String activeSlot;
     private volatile long worldRevision=1;
+    private static final int STEP_REPLAY_CEILING=-1;
     private static final int CHRONICLE_TEXT=4,HISTORY_CSV=5,MAX_CHRONICLE_BYTES=32*1024;
     private long pulseAttempts, vsyncCallbacks, frameRequests, gameplayReceipts, audioQueueAccepts;
     private Choreographer choreographer;
@@ -93,11 +94,9 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             if (!active()) return;
             long now=SystemClock.uptimeMillis();
             if (!studioOpen && playing && now>=nextStepMs) {
-                if (action(nativeHost,0,0,0,1)!=0) { dirty=true; maybeCue(); }
-                else {
-                    stopSimulation();
-                    announce("Simulation reached a limit");
-                }
+                final int response=action(nativeHost,0,0,0,1);
+                if(response==1){dirty=true;maybeCue();}
+                else reportStepRefusal(response);
                 // Never catch up after an expensive step or an activity pause.
                 // Also cap CPU duty for the 20× target when real ticks are expensive.
                 final long finish=SystemClock.uptimeMillis();
@@ -295,12 +294,20 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private float px(float logical){return logical*width/Math.max(1,board.getWidth());}
     private float py(float logical){return logical*height/Math.max(1,board.getHeight());}
 
+    private void reportStepRefusal(int response) {
+        stopSimulation();
+        announce(response==STEP_REPLAY_CEILING
+                ?"Replay limit reached · this world can still be inspected, saved or exported"
+                :"Simulation step refused · no new tick recorded");
+    }
+
     private void postInput(int op,float x,float y,float value) {
         if(storagePending||studioOpen) return;
         final int generation=requestedGeneration;
         work.post(()->{
             if(!active()||studioOpen||generation!=requestedGeneration)return;
             int response=action(nativeHost,op,x,y,value);
+            if((op==0&&response!=1)||response==STEP_REPLAY_CEILING){reportStepRefusal(response);return;}
             if(response==2||response==3) {
                 playing=response==3;nextStepMs=0;updatePlay();
             }

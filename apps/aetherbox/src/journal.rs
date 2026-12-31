@@ -292,6 +292,14 @@ impl Journal {
         self.tick
     }
 
+    /// Read-only explicit ceiling of this replay-only save envelope.
+    pub fn replay_ticks_remaining(&self) -> u64 {
+        let cell_steps = u64::from(self.side).pow(2);
+        MAX_TICK
+            .min(MAX_CELL_STEPS / cell_steps)
+            .saturating_sub(self.tick)
+    }
+
     fn same_session(&self, world: &World) -> Result<(), JournalError> {
         if (world.seed(), world.preset, world.side(), world.tick())
             != (self.seed, self.preset, self.side, self.tick)
@@ -1410,6 +1418,18 @@ mod tests {
         let end = b.len() - 4;
         let crc = crc32_ieee(&b[..end]);
         b[end..].copy_from_slice(&crc.to_le_bytes());
+    }
+
+    #[test]
+    fn replay_limit_is_reported_without_mutating_or_promoting_a_larger_world() {
+        let a = Journal::new(1, Preset::BoxWorld, 64).unwrap();
+        let b = Journal::new(1, Preset::BoxWorld, 128).unwrap();
+        assert_eq!(a.replay_ticks_remaining(), 16_384);
+        assert_eq!(b.replay_ticks_remaining(), 4_096);
+        assert!(Journal::new(1, Preset::BoxWorld, 256).is_err());
+        let raw = a.encode();
+        let (_, reopened) = Journal::reopen(&raw).unwrap();
+        assert_eq!(reopened.tick(), 0);
     }
 
     #[test]

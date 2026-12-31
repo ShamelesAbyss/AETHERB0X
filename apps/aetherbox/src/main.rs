@@ -519,6 +519,10 @@ fn command(
                     watch.record(state, None);
                     Ok(b"OK stepped\n".to_vec())
                 }
+                Tap::ReplayCapped => Ok(
+                    b"ERR safe replay ceiling reached; inspect and export still available\n"
+                        .to_vec(),
+                ),
                 Tap::Outside => Ok(b"ERR outside world\n".to_vec()),
                 _ => Ok(b"OK\n".to_vec()),
             };
@@ -1094,7 +1098,15 @@ fn command(
         }
         ["ORACLE_CSV"] => return Ok(file_packet(b"ABCV", watch.csv(262_144)?.as_bytes())),
         ["ORACLE"] => return Ok(format!("OK {}\n", watch.json(state, 262_144)?).into_bytes()),
-        ["STATUS"] => return Ok(format!("OK tick={} side={}\n", state.tick(), side).into_bytes()),
+        ["STATUS"] => {
+            return Ok(format!(
+                "OK tick={} side={} replay_ticks_left={}\n",
+                state.tick(),
+                side,
+                journal.replay_ticks_remaining()
+            )
+            .into_bytes())
+        }
         _ => return Err("unknown command".into()),
     }
     Ok(b"OK\n".to_vec())

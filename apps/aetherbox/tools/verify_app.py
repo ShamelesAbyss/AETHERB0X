@@ -95,6 +95,9 @@ def main(binary):
         assert b"seeded=" in g.line("RUNES 512 512 196 240 8 life blinker")
         g.line("CAST 512 512 220 250 rain-halo e disk 2 gentle")
         g.line("AGE Veilrain")
+        g.line("AUTO_AGES on")
+        assert b"next=Some(96)" in g.line("AGE_STATUS")
+        g.line("SKYFRONT rain 24 27 e 1 3")
         g.line("STEP 12")
         g.write("SOUND 360")
         magic, rate, channels, count = struct.unpack("<4sIII", g.read(16))
@@ -106,12 +109,12 @@ def main(binary):
         assert (magic, rate, channels) == (b"ABS1",48000,2) and count == 30720
         assert max(map(abs, struct.unpack(f"<{count}f", g.read(count * 4)))) > 0
         oracle = json.loads(g.line("ORACLE")[3:])
-        assert oracle and b"tick=12" in g.line("STATUS")
+        assert oracle and b"tick=12 side=64 replay_ticks_left=16372" in g.line("STATUS")
         assert g.asset("MAP_PNG 96", b"ABPN").startswith(b"\x89PNG\r\n\x1a\n")
         assert g.asset("PORTRAIT_PNG 1 64", b"ABPN").startswith(b"\x89PNG\r\n\x1a\n")
         assert len(g.asset("ORACLE_CSV", b"ABCV").splitlines()) > 2
         history = g.asset("HISTORY_CSV", b"ABCV")
-        assert all(ev in history for ev in (b"age_changed", b"leader_appointed", b"alliance_decreed"))
+        assert all(ev in history for ev in (b"age_changed", b"leader_appointed", b"alliance_decreed", b"rain_front_pulse"))
         sealed = g.save()
         last = g.frame("FRAME 512 512")  # authoritative terrain; AEGIS presentation may adapt
         damaged = sealed[:-1] + bytes([sealed[-1] ^ 1])

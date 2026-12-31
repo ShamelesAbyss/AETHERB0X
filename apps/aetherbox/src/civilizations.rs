@@ -392,6 +392,42 @@ pub struct LeadershipEvent {
     pub next: Option<u32>,
 }
 
+#[derive(Default)]
+struct SlotHistory {
+    generations: Vec<u32>,
+    free: Vec<u32>,
+    consistent: bool,
+}
+
+impl SlotHistory {
+    fn acquired(&mut self, h: AgentHandle) {
+        if self.consistent {
+            let expect = self.free.pop().unwrap_or(self.generations.len() as u32);
+            let generation = self
+                .generations
+                .get(expect as usize)
+                .map_or(1, |g| g.wrapping_add(1).max(1));
+            self.consistent = (h.index, h.generation) == (expect, generation);
+            if self.consistent {
+                if expect as usize == self.generations.len() {
+                    self.generations.push(generation);
+                } else {
+                    self.generations[expect as usize] = generation;
+                }
+            }
+        }
+    }
+    fn released(&mut self, h: AgentHandle) {
+        if self.consistent {
+            self.consistent = self.generations.get(h.index as usize) == Some(&h.generation)
+                && !self.free.contains(&h.index);
+            if self.consistent {
+                self.free.push(h.index);
+            }
+        }
+    }
+}
+
 pub struct Civilizations {
     seed: u64,
     side: u16,
@@ -410,6 +446,7 @@ pub struct Civilizations {
     accord_events: VecDeque<AccordEvent>,
     templates: [Option<TemplateHandle>; 5],
     cortex: CortexRuntime,
+    slot_history: SlotHistory,
     memory: MemoryStore,
     flight: FlightRecorder,
     voyages: Vec<Voyage>,
@@ -582,6 +619,10 @@ impl Civilizations {
             accord_events: VecDeque::new(),
             templates,
             cortex,
+            slot_history: SlotHistory {
+                consistent: true,
+                ..SlotHistory::default()
+            },
             memory: MemoryStore::new(MemoryBudgetConfig::compact()),
             flight: FlightRecorder::new(128),
             voyages: Vec::new(),
@@ -633,6 +674,7 @@ impl Civilizations {
             )
             .ok()?;
         self.next_id += 1;
+        self.slot_history.acquired(brain);
         self.workers.push(Worker {
             id,
             town,
@@ -669,7 +711,9 @@ impl Civilizations {
         for _ in 0..3 {
             if self.add_worker(id, culture, (x, y)).is_none() {
                 for worker in self.workers.drain(first..) {
-                    let _ = self.cortex.destroy_agent(worker.brain);
+                    if self.cortex.destroy_agent(worker.brain).is_ok() {
+                        self.slot_history.released(worker.brain);
+                    }
                 }
                 return None;
             }
@@ -1766,7 +1810,9 @@ impl Civilizations {
         for w in lost {
             self.towns[w.town as usize - 1].residents =
                 self.towns[w.town as usize - 1].residents.saturating_sub(1);
-            let _ = self.cortex.destroy_agent(w.brain);
+            if self.cortex.destroy_agent(w.brain).is_ok() {
+                self.slot_history.released(w.brain);
+            }
             self.remember(w.town, 0, EventKind::Lost, w.id);
         }
     }
@@ -2911,3 +2957,7 @@ mod tests {
         assert_eq!(wall_inactive.workers[3].hp, open.workers[3].hp);
     }
 }
+
+#[path = "civilizations_checkpoint.rs"]
+mod checkpoint;
+pub use checkpoint::CivicCheckpointError;

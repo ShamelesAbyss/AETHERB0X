@@ -11,6 +11,7 @@ pub mod exotics;
 pub mod field_specimens;
 pub mod gales;
 pub mod godcraft;
+pub mod ground_checkpoint;
 pub mod hud;
 pub mod industry;
 pub mod journal;
