@@ -117,7 +117,7 @@ loosen the separate exact-one-creature requirement for a portrait/card selection
 
 The inspector does not advance, observe by training, save, request audio, or
 change the world. A stale Surface hit is not delivered. The build script checks
-21 app JNI exports, including the bounded UTF-8 inspector and ambience bridges.
+23 app JNI exports, including the bounded UTF-8 inspector and ambience bridges.
 
 ### Optional Specimen Studio
 More → Specimen Studio prepares the actual 51 representative Ethelia archetypes
@@ -161,3 +161,12 @@ The Chronicle also shows exactly how many replay-recordable ticks remain.
 At the current finite replay boundary, Play and manual Step stop without
 recording another tick. The same world remains available for inspection,
 saving, and exports; other step failures are not reported as replay exhaustion.
+
+### Live world score (opt in)
+With Sound enabled, More → Start live world score streams the original EIDOLITH
+choir score from the current world. The app updates its value-only musical
+snapshot after game activity at most four times per second. Audio synthesis
+runs in fixed 48 kHz stereo blocks on AetherAudio, not on frame callbacks.
+The score replaces event sounds while selected. Stop it in More, or use Sound
+Off; focus loss, app pause, surface transitions, Studio, and world switching
+stop it without automatic restart. Device playback remains unverified.

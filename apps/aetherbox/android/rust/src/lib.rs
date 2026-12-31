@@ -4,6 +4,7 @@ use aetherbox::{
     journal::{Command, Journal, Receipt},
     presentation::{Tap, WorldUi},
     living_ambience::{self, AmbienceObservation, LivingAmbience},
+    choir_stream::{self, ChoirFrame, ChoirStream},
     observatory, snapshots, soundscape, specimen_gallery,
     studio_species_page::{SpeciesPose, PAGE_SIDE, TEX_SELECTOR},
     trait_cards::{TraitCard, CARD_BYTES},
@@ -12,6 +13,7 @@ use aetherbox::{
     Preset, World,
 };
 use std::{
+    cell::RefCell,
     fmt::Write as _,
     panic::{catch_unwind, AssertUnwindSafe},
     ptr, slice,
@@ -73,6 +75,49 @@ pub unsafe extern "C" fn ab_android_ambience_pcm(ticket:u64, out:*mut f32, cap:u
             pair[1] *= gain;
         }
         cap
+    })
+}
+
+const SCORE_SAMPLES: usize = choir_stream::MAX_FRAMES * 2;
+const _: () = assert!(choir_stream::SAMPLE_RATE == 48_000 && SCORE_SAMPLES == 8192);
+static SCORE_OBSERVATION: Mutex<Option<(u64, u64, ChoirFrame)>> = Mutex::new(None);
+thread_local! {
+    static SCORE_SYNTH: RefCell<Option<(u64, ChoirStream)>> = const { RefCell::new(None) };
+}
+
+/// Owner-thread publication; no world data is accessed by the mixer worker.
+#[no_mangle]
+pub unsafe extern "C" fn ab_android_score_observe(p:*mut Host, ticket:u64) -> bool {
+    boundary(false, || {
+        if ticket==0 { return false; }
+        let Some(host)=(unsafe { own(p) }) else { return false };
+        let observation=choir_stream::observe(&host.world);
+        let Ok(mut latest)=SCORE_OBSERVATION.lock() else { return false };
+        *latest=Some((ticket,host.world.seed(),observation));
+        true
+    })
+}
+
+/// The audio worker copies one observation, releases the lock, then synthesizes.
+#[no_mangle]
+pub unsafe extern "C" fn ab_android_score_pcm(ticket:u64, out:*mut f32, cap:usize) -> bool {
+    boundary(false, || {
+        if ticket==0||out.is_null()||cap!=SCORE_SAMPLES { return false; }
+        let (seed,frame)={
+            let Ok(latest)=SCORE_OBSERVATION.lock() else { return false };
+            let Some((id,seed,frame))=latest.as_ref() else { return false };
+            if *id!=ticket { return false; }
+            (*seed,*frame)
+        };
+        SCORE_SYNTH.with(|slot| {
+            let mut state=slot.borrow_mut();
+            if !matches!(state.as_ref(),Some((id,_)) if *id==ticket) {
+                *state=Some((ticket,ChoirStream::new(seed)));
+            }
+            let Some((_,synth))=state.as_mut() else { return false };
+            let buffer=unsafe { slice::from_raw_parts_mut(out,cap) };
+            synth.render(&frame,buffer,true).is_ok()
+        })
     })
 }
 
@@ -643,6 +688,38 @@ pub unsafe extern "C" fn ab_android_action(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_score_worker_matches_continuous_engine_and_does_not_touch_world() {
+        let owner=ab_android_create(4507,0,false);
+        assert!(!owner.is_null());
+        let (before,journal,frame)=unsafe {
+            let host=own(owner).unwrap();
+            (host.world.canonical_bytes().unwrap(),host.journal.encode(),choir_stream::observe(&host.world))
+        };
+        unsafe { assert!(ab_android_score_observe(owner,17)); }
+        std::thread::spawn(move || {
+            let mut direct=ChoirStream::new(4507);
+            let mut actual=[0.;SCORE_SAMPLES];
+            let mut expected=actual;
+            unsafe {
+                assert!(!ab_android_score_pcm(16,actual.as_mut_ptr(),actual.len()));
+                assert!(!ab_android_score_pcm(17,actual.as_mut_ptr(),actual.len()-2));
+                for _ in 0..2 {
+                    assert!(ab_android_score_pcm(17,actual.as_mut_ptr(),actual.len()));
+                    direct.render(&frame,&mut expected,true).unwrap();
+                    assert_eq!(actual,expected);
+                    assert!(actual.iter().any(|v| v.abs()>0.001));
+                }
+            }
+        }).join().unwrap();
+        unsafe {
+            let host=own(owner).unwrap();
+            assert_eq!(host.world.canonical_bytes().unwrap(),before);
+            assert_eq!(host.journal.encode(),journal);
+            ab_android_destroy(owner);
+        }
+    }
 
     #[test]
     fn android_replay_ceiling_does_not_step_or_change_a_populated_session() {

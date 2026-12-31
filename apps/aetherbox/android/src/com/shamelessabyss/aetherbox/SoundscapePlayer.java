@@ -27,6 +27,7 @@ final class SoundscapePlayer implements AutoCloseable {
     private final AudioManager manager;
     private final Handler focusHandler = new Handler(Looper.getMainLooper());
     private final ArrayDeque<Supplier<float[]>> queue = new ArrayDeque<>(MAX_PENDING);
+    private Supplier<float[]> score;
     private boolean closed;
     private boolean resumed;
     private boolean enabled = true;
@@ -75,11 +76,31 @@ final class SoundscapePlayer implements AutoCloseable {
     boolean submitGenerated(Supplier<float[]> job) {
         if (manager == null || job == null) return false;
         synchronized (lock) {
-            if (!readyLocked() || queue.size() >= MAX_PENDING) return false;
+            if (!readyLocked() || score!=null || queue.size() >= MAX_PENDING) return false;
             queue.addLast(job);
             lock.notifyAll();
             return true;
         }
+    }
+
+    /** Score and event clips deliberately don't share a playback session. */
+    boolean startScore(Supplier<float[]> job) {
+        if(manager==null||job==null)return false;
+        synchronized(lock) {
+            if(!readyLocked()||score!=null)return false;
+            cancelLocked();
+            score=job;
+            lock.notifyAll();
+            return true;
+        }
+    }
+
+    boolean scoreActive() {
+        synchronized(lock){return score!=null&&readyLocked();}
+    }
+
+    void stopScore() {
+        synchronized(lock){if(score!=null)cancelLocked();}
     }
 
     private static boolean valid(float[] pcm) {
@@ -105,6 +126,7 @@ final class SoundscapePlayer implements AutoCloseable {
     private void cancelLocked() {
         ++epoch;
         queue.clear();
+        score=null;
         lock.notifyAll();
     }
 
@@ -126,8 +148,9 @@ final class SoundscapePlayer implements AutoCloseable {
             final Supplier<float[]> first;
             final long generation;
             final long token;
+            final boolean streaming;
             synchronized (lock) {
-                while (!closed && queue.isEmpty()) {
+                while (!closed && queue.isEmpty() && score==null) {
                     try {
                         lock.wait();
                     } catch (InterruptedException interrupted) {
@@ -136,15 +159,16 @@ final class SoundscapePlayer implements AutoCloseable {
                     }
                 }
                 if (closed) return;
-                first = queue.removeFirst();
+                streaming=score!=null;
+                first=streaming?score:queue.removeFirst();
                 generation = epoch;
                 token = ++focusToken;
             }
-            playBatch(first, generation, token);
+            playBatch(first, generation, token, streaming);
         }
     }
 
-    private void playBatch(Supplier<float[]> first, long generation, long token) {
+    private void playBatch(Supplier<float[]> first, long generation, long token, boolean streaming) {
         AudioFocusRequest request = null;
         AudioTrack track = null;
         boolean granted = false;
@@ -179,6 +203,16 @@ final class SoundscapePlayer implements AutoCloseable {
                 return;
             }
             if (!usable(generation)) return;
+            if(streaming){
+                boolean started=false;
+                while(usable(generation)){
+                    final float[] block=first.get();
+                    if(!usable(generation)||!valid(block))return;
+                    if(!started){track.play();started=true;}
+                    if(!writeClip(track,block,block.length,generation))return;
+                }
+                return;
+            }
             long totalFrames = 0;
             // One focus session cannot grow forever under an always-producing caller.
             for (int clips = 0; clips <= MAX_PENDING; ++clips) {
@@ -219,6 +253,7 @@ final class SoundscapePlayer implements AutoCloseable {
         } catch (RuntimeException unusableDevice) {
             dropFailedBatch(generation);
         } finally {
+            if(streaming)dropFailedBatch(generation);
             synchronized (lock) {
                 if (focusToken == token) ++focusToken;
             }

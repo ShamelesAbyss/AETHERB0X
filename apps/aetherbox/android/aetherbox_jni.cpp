@@ -12,6 +12,8 @@
 extern "C" {
 struct AppWorld;
 AppWorld* ab_android_create(uint64_t seed,uint32_t preset,bool ecology);
+bool ab_android_score_observe(AppWorld*,uint64_t);
+bool ab_android_score_pcm(uint64_t,float*,size_t);
 uint64_t ab_android_ambience_ticket(AppWorld*);
 size_t ab_android_ambience_pcm(uint64_t,float*,size_t);
 size_t ab_android_cue(AppWorld*,float*,size_t);
@@ -375,4 +377,19 @@ extern "C" JNIEXPORT jfloatArray JNICALL APP(ambiencePcm)(JNIEnv* env,jclass,jlo
         env->SetFloatArrayRegion(out,0,static_cast<jsize>(count),pcm.data());
         return env->ExceptionCheck()?nullptr:out;
     }catch(...){return nullptr;}
+}
+
+extern "C" JNIEXPORT jboolean JNICALL APP(scoreObserve)(JNIEnv*,jclass,jlong key,jlong ticket) {
+    auto* h=host(key);
+    return h&&h->playing&&h->surface&&h->gallery_pose<0&&!h->fallback_renderer&&ticket&&
+        ab_android_score_observe(h->world,static_cast<uint64_t>(ticket));
+}
+
+extern "C" JNIEXPORT jboolean JNICALL APP(scorePcm)(JNIEnv* env,jclass,jlong ticket,jfloatArray output) {
+    constexpr jsize count=8192;
+    if(!ticket||!output||env->GetArrayLength(output)!=count)return JNI_FALSE;
+    float pcm[count];
+    if(!ab_android_score_pcm(static_cast<uint64_t>(ticket),pcm,count))return JNI_FALSE;
+    env->SetFloatArrayRegion(output,0,count,pcm);
+    return !env->ExceptionCheck();
 }

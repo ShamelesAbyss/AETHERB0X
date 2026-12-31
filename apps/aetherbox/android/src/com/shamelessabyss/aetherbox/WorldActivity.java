@@ -86,7 +86,8 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private Choreographer choreographer;
     private boolean drawPending;
     private volatile long surfaceChanges, surfaceDestroys;
-    private long nextStepMs, nextDrawMs, nextCueMs;
+    private long nextStepMs, nextDrawMs, nextCueMs, nextScoreObserveMs, scoreTicket;
+    private static final java.util.concurrent.atomic.AtomicLong SCORE_TICKETS=new java.util.concurrent.atomic.AtomicLong();
     private String baseNote="Starting native Vulkan host";
     private final Runnable pulse = new Runnable() {
         @Override public void run() {
@@ -142,6 +143,8 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private static native int newWorld(long host,long seed,int preset,boolean ecology);
     private static native int populationCount(long host);
     private static native float[] cue(long host,boolean allow);
+    private static native boolean scoreObserve(long host,long ticket);
+    private static native boolean scorePcm(long ticket,float[] output);
     private static native long ambienceTicket(long host);
     private static native float[] ambiencePcm(long ticket);
     private static native long[] rendererDiagnostics(long host);
@@ -166,8 +169,57 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         else cancelDraw();
     }
     private void changed() {dirty=true;kick();}
+    private void toggleScore() {
+        work.post(()->{
+            if(!active()||studioOpen)return;
+            if(audio.scoreActive()){
+                audio.stopScore();
+                work.removeCallbacks(refreshScore);
+                scoreTicket=0;
+                cue(nativeHost,false);
+                announce("Live world score stopped");
+                return;
+            }
+            if(!requestedAudio||!audioOptIn||!audio.hasService()){
+                announce("Turn on Sound to start the live world score");
+                return;
+            }
+            final long ticket=SCORE_TICKETS.incrementAndGet();
+            if(!scoreObserve(nativeHost,ticket)){
+                announce("Live world score unavailable");
+                return;
+            }
+            final float[] block=new float[8192];
+            if(audio.startScore(()->scorePcm(ticket,block)?block:null)){
+                work.removeCallbacks(refreshScore);
+                scoreTicket=ticket;
+                nextScoreObserveMs=SystemClock.uptimeMillis()+250;
+                cue(nativeHost,false);
+                announce("Live world score requested · event sounds suspended");
+            }else announce("Live world score unavailable");
+        });
+    }
+
+    private final Runnable refreshScore=()->{
+        if(scoreTicket==0||!active()||studioOpen||!audio.scoreActive())return;
+        if(!scoreObserve(nativeHost,scoreTicket))audio.stopScore();
+        nextScoreObserveMs=SystemClock.uptimeMillis()+250;
+    };
+
     private void maybeCue() {
         if(!requestedAudio||!audioOptIn||!active())return;
+        if(scoreTicket!=0){
+            if(audio.scoreActive()){
+                final long now=SystemClock.uptimeMillis();
+                work.removeCallbacks(refreshScore);
+                if(now>=nextScoreObserveMs) refreshScore.run();
+                else work.postAtTime(refreshScore,nextScoreObserveMs);
+                return;
+            }
+            scoreTicket=0;
+            cue(nativeHost,false); // Do not replay old event clips after the score has ended.
+            return;
+        }
         final long now=SystemClock.uptimeMillis();
         if(now<nextCueMs)return;
         final float[] pcm=cue(nativeHost,true);
@@ -369,7 +421,8 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         new AlertDialog.Builder(this).setTitle("World tools")
             .setItems(new String[]{"Renderer & lifecycle report","Run separate rehearsal","Export map PNG",
                 "Export ORACLE diagnostics JSON","Export inspected creature portrait PNG",
-                "Export inspected creature ETH1","Import ETH1 at inspected tile","Specimen Studio","Preview living ambience","World Chronicle","Export history CSV"},(dialog,index)->{
+                "Export inspected creature ETH1","Import ETH1 at inspected tile","Specimen Studio","Preview living ambience","World Chronicle","Export history CSV",
+                audio.scoreActive()?"Stop live world score":"Start live world score"},(dialog,index)->{
                 if(index==0)showDiagnostics();
                 else if(index==1)new AlertDialog.Builder(this).setTitle("Run separate rehearsal?")
                         .setMessage("Runs a six-tick scripted test in a temporary world. Your current world pauses. No checkpoint or live world is modified.")
@@ -384,6 +437,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 else if(index==8)previewAmbience();
                 else if(index==9)worldChronicle(false);
                 else if(index==10)worldChronicle(true);
+                else if(index==11)toggleScore();
             }).setNegativeButton("Close",null).show();
     }
 
@@ -394,6 +448,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 announce("Turn on Sound to hear the living ambience preview");
                 return;
             }
+            if(audio.scoreActive()){announce("Stop the live score before previewing ambience");return;}
             final long ticket=ambienceTicket(nativeHost);
             if(ticket==0){announce("No active life to preview");return;}
             if(audio.submitGenerated(()->ambiencePcm(ticket))){
@@ -854,6 +909,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             if(nativeHost==0||busy||!resumed||destroyed){storagePending=false;return;}
             stopSimulation();
             audio.pause();
+            scoreTicket=0;
             cue(nativeHost,false);
             busy=true;
             try{job.run();}
@@ -914,6 +970,8 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         final Surface screen=holder.getSurface();
         work.post(()->{
             if(destroyed||generation!=requestedGeneration)return;
+            scoreTicket=0;
+            if(nativeHost!=0)cue(nativeHost,false);
             proof=false;retries=FRAME_RETRIES;nextDrawMs=0;
             surfaceGeneration=generation;
             hasSurface=nativeHost!=0&&screen.isValid()&&surface(nativeHost,screen,w,h);
@@ -949,6 +1007,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         down=false;foreground=false;
         audio.pause();
         work.post(()->{
+            scoreTicket=0;
             stopSimulation();resumed=proof=false;kick();
             if(nativeHost!=0){cue(nativeHost,false);pause(nativeHost,true);}
         });
