@@ -122,7 +122,7 @@ fn world_frame(
         }
     }
     if pressure < 3 {
-        append_boat_wakes(state, camera, pane, progress, &mut frame);
+        crate::voyage_wakes::append(state, camera, pane, progress, &mut frame);
     }
     if pressure < 3 {
         crate::caravan_art::append(state, camera, pane, &mut frame);
@@ -242,79 +242,6 @@ fn append_clouds(state: &World, camera: Camera, pane: [u16; 2], out: &mut Vec<Lu
                 bg: g * 0.88,
                 bb: b * 0.88,
                 ba: a * 0.76,
-                flags: 0,
-            });
-        }
-    }
-}
-
-fn append_boat_wakes(
-    state: &World,
-    camera: Camera,
-    pane: [u16; 2],
-    progress: f32,
-    out: &mut Vec<LumenQuadInstance>,
-) {
-    let pitch = camera.pitch();
-    if pitch < 12.0 || pane.contains(&0) {
-        return;
-    }
-    let origin = camera.origin(pane);
-    let [w, h] = pane.map(f32::from);
-    let wet = |(x, y)| {
-        state
-            .cell(x, y)
-            .is_some_and(|c| c.water_mu >= 120 && c.ice_mu == 0 && c.lava_mu == 0)
-    };
-    for boat in state.civilizations().voyages() {
-        let Some((ox, oy)) = state.previous_boat_tile(boat.passenger) else {
-            continue;
-        };
-        let (x, y) = boat.position;
-        if ox.abs_diff(x) + oy.abs_diff(y) != 1 || !wet((ox, oy)) || !wet((x, y)) {
-            continue;
-        }
-        let dx = f32::from(x) - f32::from(ox);
-        let dy = f32::from(y) - f32::from(oy);
-        for n in 0..3 {
-            if out.len() >= crate::view::MAX_FRAME_QUADS {
-                return;
-            }
-            let n = n as f32;
-            let shift = (progress.clamp(0.0, 1.0) - 0.26 - n * 0.16).clamp(-0.15, 0.90);
-            let bx = origin[0] + (f32::from(ox) + 0.50 + dx * shift) * pitch;
-            let by = origin[1] + (f32::from(oy) + 0.65 + dy * shift) * pitch;
-            let spread = (0.07 + n * 0.037) * pitch;
-            let thick = (pitch * 0.033).clamp(1.0, 2.3);
-            let rx = if dy == 0.0 { thick } else { spread };
-            let ry = if dx == 0.0 { thick } else { spread };
-            let (x0, y0, x1, y1) = (
-                (bx - rx).max(0.0),
-                (by - ry).max(0.0),
-                (bx + rx).min(w),
-                (by + ry).min(h),
-            );
-            if x0 >= x1 || y0 >= y1 {
-                continue;
-            }
-            let alpha = 0.33 - 0.07 * n;
-            out.push(LumenQuadInstance {
-                x0,
-                y0,
-                x1,
-                y1,
-                u0: 0.0,
-                v0: 0.0,
-                u1: 0.0,
-                v1: 0.0,
-                tr: 0.48,
-                tg: 0.82,
-                tb: 0.89,
-                ta: alpha,
-                br: 0.30,
-                bg: 0.58,
-                bb: 0.69,
-                ba: alpha * 0.7,
                 flags: 0,
             });
         }
