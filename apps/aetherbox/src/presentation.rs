@@ -60,6 +60,11 @@ fn world_frame(
     append_crops(state, camera, pane, &mut frame);
     append_mire(state, camera, pane, &mut frame);
     append_runes(state, camera, pane, &mut frame);
+    if pressure < 3 {
+        if let Some(fronts) = state.skyfronts() {
+            crate::atmosphere::append(fronts, state.side(), camera, pane, progress, &mut frame);
+        }
+    }
     if pressure < 4 {
         state.fx().append(
             1,

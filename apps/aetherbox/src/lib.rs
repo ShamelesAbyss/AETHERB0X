@@ -2,6 +2,7 @@
 
 pub mod aethermire;
 pub mod atlas_projection;
+pub mod atmosphere;
 pub mod bestiary;
 pub mod biome_brush;
 pub mod biome_creep;

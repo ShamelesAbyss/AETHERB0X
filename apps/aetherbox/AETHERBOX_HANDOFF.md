@@ -179,3 +179,10 @@ cursor reopens NEXUS at the correct owner tick, including when same-tick
 terrain changes occurred after its last consumed digest. It rejects
 unbounded catch-up and mismatched inputs. These readers are not public
 save slots; a complete lossless World install is still a separate gate.
+
+Active native rain/snow fronts now project bounded drifting soft shadows
+even at a world-fit tile pitch below the cloud-body cutoff. Two app tests
+cover edge clipping, bounded whole-front emission, and no simulation
+mutation. At ticks 0 and 4, offscreen software Vulkan shadow-only ablation
+changed 262 pixels each, with no changes outside the projected shadows.
+The compared packets held camera, world state, and all other layers fixed.
