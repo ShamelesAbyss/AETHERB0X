@@ -60,7 +60,7 @@ pub fn plan(
     side: u16,
     read: impl Fn(u16, u16) -> Option<EntropyCell>,
 ) -> Result<TidePlan, TideError> {
-    if !(16..=128).contains(&side) || spec.x >= side || spec.y >= side {
+    if !crate::checkpoint_sections::supports_stage_side(side) || spec.x >= side || spec.y >= side {
         return Err(TideError::Bounds);
     }
     if spec.half_width > MAX_HALF_WIDTH || !(1..=MAX_REACH).contains(&spec.reach) {
@@ -391,5 +391,47 @@ mod tests {
                 blocked_lanes: 1
             }
         );
+    }
+    #[test]
+    fn tide_256_moves_actual_far_edge_water_without_wrap_or_creation() {
+        let mut w = EntropyWorld::new(
+            256,
+            256,
+            EntropyGeometry::TopDownPlanar,
+            EdgePolicy::ClosedReflective,
+            256,
+        )
+        .unwrap();
+        w.set_cell(254, 255, ground(115, 300)).unwrap();
+        w.set_cell(255, 255, ground(105, 0)).unwrap();
+        let original = w.total_h2o_mu();
+        let proof = plan(
+            TideSpec {
+                x: 254,
+                y: 255,
+                direction: Direction::East,
+                half_width: 0,
+                reach: 6,
+                intensity: Intensity::Steady,
+            },
+            256,
+            |x, y| w.get_cell(i32::from(x), i32::from(y)),
+        )
+        .unwrap();
+        assert_eq!(
+            proof.receipt,
+            TideReceipt {
+                moved_mu: 240,
+                changed_tiles: 2,
+                blocked_lanes: 1
+            }
+        );
+        for ((x, y), cell) in proof.edits {
+            assert_eq!(y, 255);
+            assert!(x >= 254);
+            w.set_cell(i32::from(x), i32::from(y), cell).unwrap();
+        }
+        assert_eq!(w.total_h2o_mu(), original);
+        assert_eq!(w.get_cell(255, 255).unwrap().water_mu, 240);
     }
 }

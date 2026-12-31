@@ -10,7 +10,8 @@ use eidolith::{
 
 const MAX_QUADS: usize = 96;
 const MIN_PITCH: f32 = 12.;
-const MAX_SIDE: u16 = 128;
+const LEGACY_SIDE: u16 = 128;
+const MAX_SAMPLES: usize = 128 * 128;
 const FALL_CM: i32 = 10;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ShoreStats {
@@ -99,7 +100,10 @@ pub fn append(
 ) -> ShoreStats {
     let mut out = ShoreStats::default();
     let pitch = camera.pitch();
-    if !(1..=MAX_SIDE).contains(&side) || pane.contains(&0) || !(MIN_PITCH..=96.).contains(&pitch) {
+    if (!(1..=LEGACY_SIDE).contains(&side) && side != 256)
+        || pane.contains(&0)
+        || !(MIN_PITCH..=96.).contains(&pitch)
+    {
         return out;
     }
     let origin = camera.origin(pane);
@@ -118,7 +122,12 @@ pub fn append(
     let rx = right.saturating_add(2).min(side);
     let by = bottom.saturating_add(2).min(side);
     let w = usize::from(rx.saturating_sub(lx));
-    let mut cells = Vec::with_capacity(w * usize::from(by.saturating_sub(ty)));
+    let samples = w * usize::from(by.saturating_sub(ty));
+    if samples > MAX_SAMPLES {
+        out.truncated = true;
+        return out;
+    }
+    let mut cells = Vec::with_capacity(samples);
     for y in ty..by {
         for x in lx..rx {
             cells.push(get(x, y));
@@ -339,5 +348,53 @@ mod tests {
         let mut q = vec![];
         let budget = append(16, camera, pane, 2, site, &mut q);
         assert!(budget.truncated && q.is_empty());
+    }
+    #[test]
+    fn shore_256_draws_far_bank_with_no_fetch_beyond_the_legacy_sample_budget() {
+        let pane = [192, 192];
+        let mut camera = Camera::fit(256, pane);
+        camera.zoom_at(256, pane, [96., 96.], 32.);
+        camera.pan(256, pane, [-6000., -6000.]);
+        let mut out = Vec::new();
+        let stats = append(
+            256,
+            camera,
+            pane,
+            200,
+            |x, y| {
+                assert!(x < 256 && y < 256);
+                if (x, y) == (254, 255) {
+                    Some(EntropyCell {
+                        material: EntropyMaterial::Stone,
+                        elevation_cm: 45,
+                        ..Default::default()
+                    })
+                } else if (x, y) == (255, 255) {
+                    Some(EntropyCell {
+                        material: EntropyMaterial::Soil,
+                        water_mu: 60,
+                        elevation_cm: 35,
+                        ..Default::default()
+                    })
+                } else {
+                    None
+                }
+            },
+            &mut out,
+        );
+        assert_eq!(stats.wet_banks, 1);
+        assert!(out.iter().all(|q| q.x1 <= 192. && q.y1 <= 192.));
+        let large = [2048, 2048];
+        let mut camera = Camera::fit(256, large);
+        camera.zoom_at(256, large, [1024., 1024.], 1.5);
+        let stats = append(
+            256,
+            camera,
+            large,
+            200,
+            |_, _| panic!("over-budget sample"),
+            &mut Vec::new(),
+        );
+        assert!(stats.truncated && stats.quads == 0);
     }
 }
