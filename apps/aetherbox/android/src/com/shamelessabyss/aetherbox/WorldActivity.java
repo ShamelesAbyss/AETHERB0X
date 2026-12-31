@@ -279,6 +279,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC);
         audio=new SoundscapePlayer(this);
         audio.setEnabled(false);
         ownerThread=new HandlerThread("AetherboxWorldOwner");
