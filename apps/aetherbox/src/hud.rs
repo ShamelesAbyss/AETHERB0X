@@ -38,10 +38,13 @@ pub enum FieldChoice {
     VerdantCervid,
     FungalMyceloid,
     VolcanicCarapace,
+    FungalHexapod,
+    CrystalCarapace,
+    VolcanicSerpent,
 }
 
 impl FieldChoice {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 10] = [
         Self::VerdantHexapod,
         Self::RootedBotanical,
         Self::CrystallineOctopod,
@@ -49,6 +52,9 @@ impl FieldChoice {
         Self::VerdantCervid,
         Self::FungalMyceloid,
         Self::VolcanicCarapace,
+        Self::FungalHexapod,
+        Self::CrystalCarapace,
+        Self::VolcanicSerpent,
     ];
     pub const fn entry(self) -> CatalogEntry {
         let (kingdom, plan) = match self {
@@ -59,6 +65,9 @@ impl FieldChoice {
             Self::VerdantCervid => (KingdomId::VerdantWoodlands, BodyPlan::CervidQuadruped),
             Self::FungalMyceloid => (KingdomId::BioluminescentFungal, BodyPlan::MyceloidBiped),
             Self::VolcanicCarapace => (KingdomId::VolcanicExtreme, BodyPlan::ArmoredCarapace),
+            Self::FungalHexapod => (KingdomId::BioluminescentFungal, BodyPlan::HexapodArthropod),
+            Self::CrystalCarapace => (KingdomId::CrystallineCaverns, BodyPlan::ArmoredCarapace),
+            Self::VolcanicSerpent => (KingdomId::VolcanicExtreme, BodyPlan::SerpentineSegmented),
         };
         CatalogEntry { kingdom, plan }
     }
@@ -77,6 +86,9 @@ impl FieldChoice {
             Self::VerdantCervid => 5,
             Self::FungalMyceloid => 6,
             Self::VolcanicCarapace => 7,
+            Self::FungalHexapod => 8,
+            Self::CrystalCarapace => 9,
+            Self::VolcanicSerpent => 10,
         };
         let mut n = world_seed
             ^ tick.rotate_left(27)
@@ -95,7 +107,10 @@ impl FieldChoice {
             Self::OceanicPelagic => "Pelagic",
             Self::VerdantCervid => "Field cervid",
             Self::FungalMyceloid => "Field myceloid",
-            Self::VolcanicCarapace => "Field carapace",
+            Self::VolcanicCarapace => "Cinder shellback",
+            Self::FungalHexapod => "Glow hexapod",
+            Self::CrystalCarapace => "Crystal shellback",
+            Self::VolcanicSerpent => "Ember serpent",
         }
     }
     const fn hint(self) -> &'static str {
@@ -103,10 +118,10 @@ impl FieldChoice {
             Self::VerdantHexapod | Self::RootedBotanical | Self::VerdantCervid => {
                 "Tap temperate canopy"
             }
-            Self::CrystallineOctopod => "Tap mineral shelf",
+            Self::CrystallineOctopod | Self::CrystalCarapace => "Tap mineral shelf",
             Self::OceanicPelagic => "Tap open water",
-            Self::FungalMyceloid => "Tap damp forest floor",
-            Self::VolcanicCarapace => "Tap cooled volcanic ground",
+            Self::FungalMyceloid | Self::FungalHexapod => "Tap damp forest floor",
+            Self::VolcanicCarapace | Self::VolcanicSerpent => "Tap cooled volcanic ground",
         }
     }
 }
@@ -3200,7 +3215,7 @@ mod tests {
                 .iter()
                 .filter(filter)
                 .count(),
-            7
+            10
         );
         let pane = [420, 390];
         for _ in 0..8 {
@@ -3248,6 +3263,88 @@ mod tests {
         assert_eq!(hud.selected(), Action::Inspect);
         assert_eq!(hud.page, 0);
     }
+    #[test]
+    fn new_field_species_are_reachable_and_deploy_only_in_their_real_habitats() {
+        let pane = [420, 390];
+        let grove = EntropyCell {
+            material: EntropyMaterial::Soil,
+            vegetation_mu: 360,
+            temp_d10: 200,
+            ..EntropyCell::default()
+        };
+        let cases = [
+            (
+                FieldChoice::FungalHexapod,
+                EntropyCell {
+                    soil_moisture_mu: 620,
+                    ..grove
+                },
+            ),
+            (
+                FieldChoice::CrystalCarapace,
+                EntropyCell {
+                    material: EntropyMaterial::Stone,
+                    ..grove
+                },
+            ),
+            (
+                FieldChoice::VolcanicSerpent,
+                EntropyCell {
+                    material: EntropyMaterial::Stone,
+                    temp_d10: 340,
+                    ..grove
+                },
+            ),
+        ];
+        for (choice, habitat) in cases {
+            let mut hud = Hud {
+                category: Category::Life,
+                ..Hud::default()
+            };
+            hud.set_scene_page_ready(true);
+            let action = Action::DeployField(choice);
+            let mut tapped = false;
+            for _ in 0..10 {
+                let layout = hud.layout(pane).unwrap();
+                if let Some(b) = layout
+                    .buttons
+                    .iter()
+                    .find(|b| matches!(b.target, Target::Select(a) if a == action))
+                {
+                    assert_eq!(
+                        hud.tap(pane, b.rect.x.into(), b.rect.y.into()),
+                        HudHit::Consumed
+                    );
+                    tapped = true;
+                    break;
+                }
+                hit(
+                    TargetMatching(|t| matches!(t, Target::Next)),
+                    &mut hud,
+                    pane,
+                );
+            }
+            assert!(tapped);
+            assert_eq!(hud.selected(), action);
+            let mut world = World::new(313, Preset::BoxWorld, 32).unwrap();
+            world.surface.set_cell(15, 16, grove).unwrap();
+            world.surface.set_cell(16, 16, habitat).unwrap();
+            assert!(matches!(
+                hud.dispatch(&mut world, 15, 16),
+                Err(WorldError::FieldRejected(_))
+            ));
+            assert!(matches!(
+                hud.dispatch(&mut world, 16, 16),
+                Ok(ActionResult::FieldDeployed(_))
+            ));
+            let field = world.field().unwrap();
+            let actor = field.individuals().next().unwrap();
+            assert_eq!(actor.entry(), choice.entry());
+            assert_eq!(actor.tile(), (16, 16));
+            assert_eq!(field.individuals().count(), 1);
+        }
+    }
+
     #[test]
     fn town_farm_controls_pick_real_ownership_and_exact_plot() {
         use crate::crop_plots::{CropError, CropEvent};

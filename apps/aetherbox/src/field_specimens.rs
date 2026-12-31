@@ -110,6 +110,15 @@ fn policy(
         (VolcanicExtreme, ArmoredCarapace, LocomotionMode::QuadrupedTrot) => {
             (BiomeProfile::CooledVolcanic, FieldMotion::Ground, 4)
         }
+        (BioluminescentFungal, HexapodArthropod, LocomotionMode::HexapodTripod) => {
+            (BiomeProfile::DampForestFloor, FieldMotion::Ground, 3)
+        }
+        (CrystallineCaverns, ArmoredCarapace, LocomotionMode::QuadrupedTrot) => {
+            (BiomeProfile::MineralShelf, FieldMotion::Ground, 4)
+        }
+        (VolcanicExtreme, SerpentineSegmented, LocomotionMode::Slither) => {
+            (BiomeProfile::CooledVolcanic, FieldMotion::Ground, 3)
+        }
         _ => return Err(FieldError::Unsupported),
     };
     Ok(Policy {
@@ -882,6 +891,113 @@ mod tests {
                 assert!(before.0.abs_diff(after.0) <= 1);
                 assert_eq!(actor.health(), HEALTH);
             }
+        }
+    }
+
+    #[test]
+    fn fungal_hexapod_crystal_carapace_and_volcanic_serpent_keep_native_plan_after_reopen() {
+        use BodyPlan::*;
+        use KingdomId::*;
+        let stone = EntropyCell {
+            material: EntropyMaterial::Stone,
+            ..grove()
+        };
+        let warm_rock = EntropyCell {
+            temp_d10: 340,
+            ..stone
+        };
+        let cases = [
+            (
+                entry(BioluminescentFungal, HexapodArthropod),
+                LocomotionMode::HexapodTripod,
+                EntropyCell {
+                    soil_moisture_mu: 620,
+                    ..grove()
+                },
+                EntropyCell {
+                    soil_moisture_mu: 540,
+                    ..grove()
+                },
+            ),
+            (
+                entry(CrystallineCaverns, ArmoredCarapace),
+                LocomotionMode::QuadrupedTrot,
+                stone,
+                grove(),
+            ),
+            (
+                entry(VolcanicExtreme, SerpentineSegmented),
+                LocomotionMode::Slither,
+                warm_rock,
+                EntropyCell {
+                    lava_mu: 5,
+                    ..warm_rock
+                },
+            ),
+        ];
+        for (entry, native_mode, valid, blocked) in cases {
+            let stage = DevelopmentalStage::MatureAdult;
+            let bytes = card(entry, stage);
+            assert_eq!(supported_motion(entry, stage), Some(FieldMotion::Ground));
+            let mut realm = surface();
+            for x in 6..=12 {
+                for y in 6..=12 {
+                    realm.set_cell(x, y, blocked).unwrap();
+                }
+            }
+            realm.set_cell(8, 8, valid).unwrap();
+            realm.set_cell(9, 8, valid).unwrap();
+            let terrain = |x, y| realm.get_cell(i32::from(x), i32::from(y));
+            let mut f = FieldSpecimens::new(32, 0).unwrap();
+            let snapshot = f.encode();
+            let forged = card(fish(), stage);
+            assert_eq!(
+                f.deploy(entry, &forged, 8, 8, terrain, |_, _| false),
+                Err(FieldError::CardMismatch)
+            );
+            let mut damaged = bytes;
+            let last = damaged.len() - 1;
+            damaged[last] ^= 1;
+            assert_eq!(
+                f.deploy(entry, &damaged, 8, 8, terrain, |_, _| false),
+                Err(FieldError::Card)
+            );
+            assert_eq!(
+                f.deploy(entry, &bytes, 8, 7, terrain, |_, _| false),
+                Err(FieldError::Habitat)
+            );
+            assert_eq!(f.encode(), snapshot);
+            let id = f
+                .deploy(entry, &bytes, 8, 8, terrain, |_, _| false)
+                .unwrap();
+            for tick in 1..=4 {
+                f.step(tick, terrain, |_, _| false).unwrap();
+            }
+            let mut cold = FieldSpecimens::decode(&f.encode(), 32, 4).unwrap();
+            let mut moved = false;
+            for tick in 5..=16 {
+                let next = f.step(tick, terrain, |_, _| false).unwrap();
+                assert_eq!(cold.step(tick, terrain, |_, _| false).unwrap(), next);
+                assert_eq!(cold.encode(), f.encode());
+                let actor = cold.get(id).unwrap();
+                assert_eq!(actor.card(), &bytes);
+                assert_eq!(actor.organism().locomotion, native_mode);
+                assert!(matches!(actor.tile(), (8, 8) | (9, 8)));
+                assert_eq!(actor.health(), HEALTH);
+                if actor.moved_last() {
+                    moved = true;
+                    let pose = cold.pose(id).unwrap();
+                    let clip = CreatureClip::Walk;
+                    let native = evaluate_creature_pose(
+                        actor.organism(),
+                        clip,
+                        tick as usize % clip.frame_count(),
+                    );
+                    assert_eq!(pose.bone_segments, native.bone_segments);
+                    assert_eq!(pose.root_world_x.to_bits(), native.root_world_x.to_bits());
+                }
+            }
+            assert!(moved);
         }
     }
 }
