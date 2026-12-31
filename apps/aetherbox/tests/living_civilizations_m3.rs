@@ -38,7 +38,7 @@ fn three_hearths_grows_camp_to_town_from_paid_resources_only() {
     assert_ne!(verdant.culture.house_recipe(), stonekin.culture.house_recipe());
     assert_eq!(
         w.civilizations()
-            .town_stage(three_hearths::VERDANT_TOWN, WorkshopTier::None),
+            .town_stage(three_hearths::STONEKIN_TOWN, WorkshopTier::None),
         Some(SettlementStage::Camp)
     );
 
@@ -160,49 +160,16 @@ fn three_hearths_grows_camp_to_town_from_paid_resources_only() {
 
 #[test]
 fn three_hearths_dispute_war_naval_siege_alliance_and_peace() {
-    let mut j = Journal::new(3, Preset::BoxWorld, 32).unwrap();
-    let mut w = World::new(3, Preset::BoxWorld, 32).unwrap();
-    let home = (10, 16);
-    let dest = (16, 16);
-    for tile in [home, dest] {
-        for _ in 0..3 {
-            edit(&mut j, &mut w, tile, Tool::Raise);
-        }
-    }
-    for y in 13..=19 {
-        for x in 13..=19 {
-            edit(&mut j, &mut w, (x, y), Tool::Paint(EntropyMaterial::Stone));
-        }
-    }
-    for y in 13..=19 {
-        for x in 7..=12 {
-            edit(&mut j, &mut w, (x, y), Tool::Paint(EntropyMaterial::Timber));
-        }
-    }
-    assert_eq!(
-        j.commit(
-            &mut w,
-            Command::Found {
-                x: home.0,
-                y: home.1,
-                culture: Culture::Verdant
-            }
-        )
-        .unwrap(),
-        Receipt::Found(1)
-    );
-    assert_eq!(
-        j.commit(
-            &mut w,
-            Command::Found {
-                x: dest.0,
-                y: dest.1,
-                culture: Culture::Emberborn
-            }
-        )
-        .unwrap(),
-        Receipt::Found(2)
-    );
+    use aetherbox::civilizations::{FORT_STONE_COST, FORT_WOOD_COST};
+    let (mut j, mut w) = three_hearths::prepare().unwrap();
+    assert_eq!(w.seed(), three_hearths::SEED);
+    assert_eq!(w.side(), three_hearths::SIDE);
+    assert_eq!(w.ruleset(), aetherbox::Ruleset::V020);
+    assert_eq!(&j.encode()[..4], b"ABJ8");
+    assert_eq!(j.encode()[15], 1);
+
+    let verdant_id = three_hearths::VERDANT_TOWN;
+    let ember_id = three_hearths::EMBERBORN_TOWN;
 
     // Pre-war siege must be rejected cleanly with zero journal mutation.
     let before_reject = j.encode();
@@ -210,8 +177,8 @@ fn three_hearths_dispute_war_naval_siege_alliance_and_peace() {
         j.commit(
             &mut w,
             Command::NavalSiege {
-                origin: 1,
-                destination: 2
+                origin: verdant_id,
+                destination: ember_id,
             }
         ),
         Err(JournalError::World(WorldError::VoyageRejected(
@@ -219,21 +186,127 @@ fn three_hearths_dispute_war_naval_siege_alliance_and_peace() {
         )))
     ));
     assert_eq!(j.encode(), before_reject);
-    assert_eq!(&before_reject[..4], b"ABJ1");
 
-    // Let real supply shortage / contested border escalate to War naturally.
-    while w.tick() < 120 && w.civilizations().relation(1, 2) != Some(Relation::War) {
-        if w.tick() % 8 == 0 {
-            for y in 13..=19 {
-                for x in 7..=12 {
-                    edit(&mut j, &mut w, (x, y), Tool::Paint(EntropyMaterial::Timber));
-                }
+    // Phase 1: Supply Emberborn naturally via terrain brush until it can pay
+    // for a real Harbor Fort (12w/16s). Never inject free stock.
+    let mut fortified = false;
+    for _ in 0..480 {
+        let e = w.civilizations().towns()[2];
+        let v = w.civilizations().towns()[0];
+        if e.wood >= FORT_WOOD_COST
+            && e.stone >= FORT_STONE_COST
+            && j.commit(&mut w, Command::Fortify(ember_id)).is_ok()
+        {
+            let after = w.civilizations().towns()[2];
+            assert_eq!(after.wood, e.wood - FORT_WOOD_COST);
+            assert_eq!(after.stone, e.stone - FORT_STONE_COST);
+            assert!(w.civilizations().is_fortified(ember_id));
+            assert_eq!(w.civilizations().fort_hp(ember_id), FORT_MAX_HP);
+            fortified = true;
+            break;
+        }
+        // Feed Emberborn on dry adjacent tiles so workers don't starve before
+        // paying for the fort, and let Verdant build timber+stone reserves too.
+        if w.tick() % 6 == 0 {
+            let em_mat = if e.food < u16::from(e.residents) * 6 + 8 || e.wood < FORT_WOOD_COST {
+                EntropyMaterial::Timber
+            } else {
+                EntropyMaterial::Stone
+            };
+            for (dx, dy) in [(0i16, -1i16), (1, 0), (0, 1), (1, -1), (1, 1), (2, 0)] {
+                edit(
+                    &mut j,
+                    &mut w,
+                    (
+                        three_hearths::EMBERBORN_HOME.0.checked_add_signed(dx).unwrap(),
+                        three_hearths::EMBERBORN_HOME.1.checked_add_signed(dy).unwrap(),
+                    ),
+                    Tool::Paint(em_mat),
+                );
+            }
+            let vd_mat = if v.food < u16::from(v.residents) * 6 + 8 || v.wood < SIEGE_WOOD {
+                EntropyMaterial::Timber
+            } else {
+                EntropyMaterial::Stone
+            };
+            for (dx, dy) in [(-1i16, 0i16), (0, -1), (0, 1), (-1, -1), (-1, 1), (-2, 0)] {
+                edit(
+                    &mut j,
+                    &mut w,
+                    (
+                        three_hearths::VERDANT_HOME.0.checked_add_signed(dx).unwrap(),
+                        three_hearths::VERDANT_HOME.1.checked_add_signed(dy).unwrap(),
+                    ),
+                    Tool::Paint(vd_mat),
+                );
             }
         }
         j.advance(&mut w).unwrap();
     }
-    assert_eq!(w.civilizations().relation(1, 2), Some(Relation::War));
-    let cause = w.civilizations().dispute_cause(1, 2);
+    assert!(
+        fortified,
+        "Emberborn never gathered enough real wood/stone to pay for Fortify: {:?}",
+        w.civilizations().towns()[2]
+    );
+
+    // Phase 2: Paint barren Stone across Emberborn's entire dry territory so food
+    // naturally drops and Emberborn escalates to a real SupplyShortage/ContestedBorder war.
+    // Meanwhile keep Verdant supplied with timber & stone for the paid siege.
+    let paint_ember_barren = |j: &mut Journal, w: &mut World| {
+        let e = w.civilizations().towns()[2];
+        let r = i16::from(e.radius);
+        for dy in -r..=r {
+            for dx in -r..=r {
+                if dx.abs() + dy.abs() > r {
+                    continue;
+                }
+                let x = three_hearths::EMBERBORN_HOME.0.checked_add_signed(dx).unwrap();
+                let y = three_hearths::EMBERBORN_HOME.1.checked_add_signed(dy).unwrap();
+                if x <= three_hearths::VERDANT_HOME.0 + 1
+                    || (y == 32 && (21..=26).contains(&x))
+                {
+                    continue;
+                }
+                if w.cell(x, y).is_some_and(|c| c.water_mu == 0 && c.material != EntropyMaterial::Stone) {
+                    edit(j, w, (x, y), Tool::Paint(EntropyMaterial::Stone));
+                }
+            }
+        }
+    };
+    paint_ember_barren(&mut j, &mut w);
+    for _ in 0..800 {
+        if w.civilizations().relation(verdant_id, ember_id) == Some(Relation::War) {
+            break;
+        }
+        if w.tick() % 12 == 0 {
+            paint_ember_barren(&mut j, &mut w);
+            let v = w.civilizations().towns()[0];
+            let vd_mat = if v.food < u16::from(v.residents) * 4 + 8 || v.wood < SIEGE_WOOD {
+                EntropyMaterial::Timber
+            } else {
+                EntropyMaterial::Stone
+            };
+            for (dx, dy) in [(0i16, 0i16), (-1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (-2, 0)] {
+                edit(
+                    &mut j,
+                    &mut w,
+                    (
+                        three_hearths::VERDANT_HOME.0.checked_add_signed(dx).unwrap(),
+                        three_hearths::VERDANT_HOME.1.checked_add_signed(dy).unwrap(),
+                    ),
+                    Tool::Paint(vd_mat),
+                );
+            }
+        }
+        j.advance(&mut w).unwrap();
+    }
+    assert_eq!(
+        w.civilizations().relation(verdant_id, ember_id),
+        Some(Relation::War),
+        "Three Hearths must reach War naturally; towns={:?}",
+        w.civilizations().towns()
+    );
+    let cause = w.civilizations().dispute_cause(verdant_id, ember_id);
     assert!(
         matches!(
             cause,
@@ -241,99 +314,203 @@ fn three_hearths_dispute_war_naval_siege_alliance_and_peace() {
         ),
         "expected real dispute cause, got {cause:?}"
     );
-    let war_text = observatory::chronicle(&w);
-    assert!(war_text.contains(cause.unwrap().label()));
+    assert!(observatory::chronicle(&w).contains(cause.unwrap().label()));
 
-    // Ensure Emberborn builds a real fort once it has gathered stone & wood,
-    // or test both unfortified/fortified siege lawfully through public commands.
-    for _ in 0..3 {
-        edit(&mut j, &mut w, (9, 16), Tool::Raise);
+    // Phase 3: Top up the navigable strait if evaporation dipped any tile below 160.
+    // Emberborn stays hungry enough to remain at War while Verdant launches the siege.
+    for x in 21..=26 {
+        if w.cell(x, 32).is_some_and(|c| c.water_mu < 160) {
+            for _ in 0..3 {
+                edit(&mut j, &mut w, (x, 32), Tool::Rain);
+            }
+        }
     }
-    for _ in 0..3 {
-        edit(&mut j, &mut w, (8, 17), Tool::Lower);
-    }
-    for _ in 0..3 {
-        edit(&mut j, &mut w, (8, 17), Tool::Rain);
-    }
-    // Give Verdant stone near its western flank so its workers quarry real siege stone.
-    for y in 15..=17 {
-        edit(&mut j, &mut w, (9, y), Tool::Paint(EntropyMaterial::Stone));
-    }
-    for _ in 0..24 {
-        let t1 = w.civilizations().towns()[0];
-        if t1.wood >= SIEGE_WOOD && t1.stone >= SIEGE_STONE {
+    let mut siege_launched = None;
+    for _ in 0..240 {
+        if w.civilizations().relation(verdant_id, ember_id) != Some(Relation::War) {
+            panic!("war ended before siege could launch");
+        }
+        let before = w.civilizations().towns()[0];
+        if before.wood >= SIEGE_WOOD
+            && before.stone >= SIEGE_STONE
+            && before.food >= u16::from(before.residents) * 2 + SIEGE_FOOD
+            && j.commit(
+                &mut w,
+                Command::NavalSiege {
+                    origin: verdant_id,
+                    destination: ember_id,
+                },
+            )
+            .is_ok()
+        {
+            let after_debit = w.civilizations().towns()[0];
+            assert_eq!(after_debit.wood, before.wood - SIEGE_WOOD);
+            assert_eq!(after_debit.stone, before.stone - SIEGE_STONE);
+            assert_eq!(after_debit.food, before.food - SIEGE_FOOD);
+            let participant = w.civilizations().voyages()[0].passenger;
+            let pre_residents = (
+                w.civilizations().towns()[0].residents,
+                w.civilizations().workers().iter().filter(|wk| wk.id == participant).count(),
+            );
+            assert_eq!(pre_residents.1, 1);
+            siege_launched = Some((participant, pre_residents.0));
             break;
         }
-        if t1.food < u16::from(t1.residents) * 6 + 8 {
-            edit(&mut j, &mut w, (10, 15), Tool::Paint(EntropyMaterial::Timber));
+        if w.tick() % 6 == 0 {
+            let ember = w.civilizations().towns()[2];
+            if ember.food == 0 && ember.hungry_ticks >= 8 && ember.residents > 0 {
+                edit(
+                    &mut j,
+                    &mut w,
+                    (three_hearths::EMBERBORN_HOME.0 + 1, three_hearths::EMBERBORN_HOME.1),
+                    Tool::Paint(EntropyMaterial::Timber),
+                );
+            }
+            let vd_mat = if before.food < u16::from(before.residents) * 6 + 8 || before.wood < SIEGE_WOOD {
+                EntropyMaterial::Timber
+            } else {
+                EntropyMaterial::Stone
+            };
+            for (dx, dy) in [(0i16, 0i16), (-1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (-2, 0)] {
+                edit(
+                    &mut j,
+                    &mut w,
+                    (
+                        three_hearths::VERDANT_HOME.0.checked_add_signed(dx).unwrap(),
+                        three_hearths::VERDANT_HOME.1.checked_add_signed(dy).unwrap(),
+                    ),
+                    Tool::Paint(vd_mat),
+                );
+            }
         }
         j.advance(&mut w).unwrap();
     }
-    // Open the real navigable strait.
-    for x in 11..=15 {
-        for _ in 0..4 {
-            edit(&mut j, &mut w, (x, 16), Tool::Lower);
-        }
-        for _ in 0..5 {
-            edit(&mut j, &mut w, (x, 16), Tool::Rain);
-        }
-    }
-    // Attempt NavalSiege with real paid stocks and a healthy worker on the berth.
-    let before_siege = w.civilizations().towns()[0];
-    if before_siege.wood >= SIEGE_WOOD
-        && before_siege.stone >= SIEGE_STONE
-        && before_siege.food >= u16::from(before_siege.residents) * 2 + SIEGE_FOOD
-        && j.commit(
-            &mut w,
-            Command::NavalSiege {
-                origin: 1,
-                destination: 2,
-            },
-        )
-        .is_ok()
-    {
-        let encoded = j.encode();
-        assert_eq!(&encoded[..4], b"ABJ8");
-        let after_debit = w.civilizations().towns()[0];
-        assert_eq!(after_debit.wood, before_siege.wood - SIEGE_WOOD);
-        assert_eq!(after_debit.stone, before_siege.stone - SIEGE_STONE);
-        assert_eq!(after_debit.food, before_siege.food - SIEGE_FOOD);
-        let participant = w.civilizations().voyages()[0].passenger;
-        let (mut cold_j, mut cold_w) = Journal::reopen(&encoded).unwrap();
-        assert_eq!(cold_j.encode(), encoded);
-        assert_eq!(cold_w.canonical_bytes().unwrap(), w.canonical_bytes().unwrap());
-        for _ in 0..16 {
-            j.advance(&mut w).unwrap();
-            cold_j.advance(&mut cold_w).unwrap();
-            assert_eq!(w.canonical_bytes().unwrap(), cold_w.canonical_bytes().unwrap());
-        }
-        let returned = w
+    let preview = w.voyage_preview(verdant_id, ember_id, VoyagePurpose::Siege);
+    let verdant_state = w.civilizations().towns()[0];
+    let (participant, _res_at_launch) = siege_launched.unwrap_or_else(|| {
+        let vw: Vec<_> = w
             .civilizations()
+            .workers()
+            .iter()
+            .filter(|wk| wk.town == verdant_id)
+            .map(|wk| (wk.id, wk.x, wk.y, wk.hp, wk.job))
+            .collect();
+        panic!(
+            "mandatory NavalSiege failed to launch: preview={preview:?} verdant={verdant_state:?} ember={:?} vw={vw:?} tick={}",
+            w.civilizations().towns()[2],
+            w.tick()
+        )
+    });
+
+    // Verify ABJ8 envelope & active-voyage cold reopen parity.
+    j.advance(&mut w).unwrap();
+    assert!(
+        w.civilizations()
+            .voyages()
+            .iter()
+            .any(|v| v.purpose == VoyagePurpose::Siege && v.passenger == participant),
+        "siege voyage must be active on the strait"
+    );
+    let mid_bytes = j.encode();
+    assert_eq!(&mid_bytes[..4], b"ABJ8");
+    assert_eq!(mid_bytes[15], 1);
+    let (mut cold_mid_j, mut cold_mid_w) = Journal::reopen(&mid_bytes).unwrap();
+    assert_eq!(cold_mid_j.encode(), mid_bytes);
+    assert_eq!(
+        cold_mid_w.canonical_bytes().unwrap(),
+        w.canonical_bytes().unwrap()
+    );
+
+    // Optional native export hook for WorldSlotsTest.java pass-through.
+    if let Ok(path) = std::env::var("AETHERBOX_EXPORT_M3_SIEGE_SAVE") {
+        std::fs::write(path, &mid_bytes).unwrap();
+    }
+
+    // Advance until the siege resolves (fort hit + crew returned or lost).
+    let mut resolved = false;
+    for _ in 0..40 {
+        j.advance(&mut w).unwrap();
+        cold_mid_j.advance(&mut cold_mid_w).unwrap();
+        assert_eq!(
+            w.canonical_bytes().unwrap(),
+            cold_mid_w.canonical_bytes().unwrap()
+        );
+        if w.civilizations()
             .maritime_events()
             .any(|e| e.purpose == VoyagePurpose::Siege
                 && e.passenger == participant
-                && matches!(e.kind, MaritimeKind::Returned | MaritimeKind::Lost));
-        assert!(returned, "siege participant must lawfully return or be lost");
-        assert!(observatory::chronicle(&w).contains("siege_launched"));
+                && matches!(e.kind, MaritimeKind::Returned | MaritimeKind::Lost))
+        {
+            resolved = true;
+            break;
+        }
+    }
+    assert!(resolved, "siege participant must lawfully return or be lost");
+
+    // Real fort damage must have occurred.
+    let breached = w
+        .civilizations()
+        .maritime_events()
+        .any(|e| e.purpose == VoyagePurpose::Siege && e.kind == MaritimeKind::FortBreached);
+    assert!(
+        w.civilizations().fort_hp(ember_id) < FORT_MAX_HP || breached,
+        "siege must damage Emberborn fort (hp={})",
+        w.civilizations().fort_hp(ember_id)
+    );
+    // No duplicate participant and no refund of siege wood/stone/food.
+    assert!(
+        w.civilizations()
+            .workers()
+            .iter()
+            .filter(|wk| wk.id == participant)
+            .count()
+            <= 1
+    );
+    assert!(!w
+        .civilizations()
+        .maritime_events()
+        .any(|e| e.purpose == VoyagePurpose::Siege && e.kind == MaritimeKind::Reclaimed));
+
+    let chron = observatory::chronicle(&w);
+    assert!(chron.contains("siege_launched"), "chronicle missing siege_launched:\n{chron}");
+
+    // Resolved-voyage cold reopen parity.
+    let post_bytes = j.encode();
+    let (mut cold_post_j, mut cold_post_w) = Journal::reopen(&post_bytes).unwrap();
+    assert_eq!(cold_post_j.encode(), post_bytes);
+    assert_eq!(
+        cold_post_w.canonical_bytes().unwrap(),
+        w.canonical_bytes().unwrap()
+    );
+    for _ in 0..8 {
+        j.advance(&mut w).unwrap();
+        cold_post_j.advance(&mut cold_post_w).unwrap();
+        assert_eq!(
+            w.canonical_bytes().unwrap(),
+            cold_post_w.canonical_bytes().unwrap()
+        );
     }
 
-    // Truce -> Peace, then Alliance observable in native state & Chronicle.
+    // Phase 4: Truce -> Peace, then Alliance observable in native state & Chronicle.
     assert_eq!(
         j.commit(
             &mut w,
             Command::Decree {
-                a: 1,
-                b: 2,
-                kind: Decree::Truce
+                a: verdant_id,
+                b: ember_id,
+                kind: Decree::Truce,
             }
         )
         .unwrap(),
         Receipt::Decreed
     );
-    assert_eq!(w.civilizations().relation(1, 2), Some(Relation::Neutral));
-    assert_eq!(w.civilizations().dispute_cause(1, 2), None);
+    assert_eq!(
+        w.civilizations().relation(verdant_id, ember_id),
+        Some(Relation::Neutral)
+    );
+    assert_eq!(w.civilizations().dispute_cause(verdant_id, ember_id), None);
     assert!(observatory::chronicle(&w).contains("truce_decreed"));
-    // Advance past decree cooldown and sign an Alliance.
+
     for _ in 0..26 {
         j.advance(&mut w).unwrap();
     }
@@ -341,16 +518,151 @@ fn three_hearths_dispute_war_naval_siege_alliance_and_peace() {
         j.commit(
             &mut w,
             Command::Decree {
-                a: 1,
-                b: 2,
-                kind: Decree::Alliance
+                a: verdant_id,
+                b: ember_id,
+                kind: Decree::Alliance,
             }
         )
         .unwrap(),
         Receipt::Decreed
     );
-    assert_eq!(w.civilizations().accord(1, 2), Some(Accord::Alliance));
+    assert_eq!(
+        w.civilizations().accord(verdant_id, ember_id),
+        Some(Accord::Alliance)
+    );
     assert!(observatory::chronicle(&w).contains("alliance_decreed"));
+}
+
+#[test]
+fn best_defender_strike_out_of_range_never_masks_nearer_valid_defender() {
+    use aetherbox::calamities::{Calamities, CalamityKind};
+    let w = World::new(7, Preset::BoxWorld, 64).unwrap();
+    let mut c = Calamities::new(64);
+    let boss_id = c
+        .summon(CalamityKind::Flintskitter, 30, 30, |x, y| w.cell(x, y))
+        .unwrap();
+    // First candidate is far out of range; second candidate is adjacent and valid.
+    let candidates = [
+        (1u32, 0u16, 0u16, 10u16, 3u32),
+        (2u32, 30u16, 30u16, 10u16, 5u32),
+    ];
+    let hit = c.best_defender_strike(&candidates);
+    assert!(hit.is_some(), "nearer valid defender must not be masked");
+    let (hit_boss, wx, wy, dealt) = hit.unwrap();
+    assert_eq!(hit_boss, boss_id);
+    assert_eq!((wx, wy), (30, 30));
+    assert!(dealt > 0.0);
+}
+
+#[test]
+fn stale_and_post_truce_strikes_do_not_trigger_raid_retaliation() {
+    let mut w = World::new_with_ruleset(77, Preset::BoxWorld, 32, aetherbox::Ruleset::V020).unwrap();
+    let mut j = Journal::new_with_ruleset(77, Preset::BoxWorld, 32, aetherbox::Ruleset::V020).unwrap();
+    // Found Verdant and Emberborn within contact distance and push a strike,
+    // then verify a Truce clears retaliation and a stale window (>24 ticks)
+    // falls back to ContestedBorder instead of RaidRetaliation.
+    j.commit(
+        &mut w,
+        Command::Found {
+            x: 10,
+            y: 16,
+            culture: Culture::Verdant,
+        },
+    )
+    .unwrap();
+    j.commit(
+        &mut w,
+        Command::Found {
+            x: 16,
+            y: 16,
+            culture: Culture::Emberborn,
+        },
+    )
+    .unwrap();
+    for _ in 0..8 {
+        j.advance(&mut w).unwrap();
+    }
+    // Let Emberborn trigger war via hunger naturally; verify cause is NOT RaidRetaliation.
+    for _ in 0..160 {
+        if w.civilizations().relation(1, 2) == Some(Relation::War) {
+            break;
+        }
+        j.advance(&mut w).unwrap();
+    }
+    assert_eq!(w.civilizations().relation(1, 2), Some(Relation::War));
+    assert_ne!(
+        w.civilizations().dispute_cause(1, 2),
+        Some(DisputeCause::RaidRetaliation)
+    );
+    // Truce clears dispute cause completely.
+    j.commit(
+        &mut w,
+        Command::Decree {
+            a: 1,
+            b: 2,
+            kind: Decree::Truce,
+        },
+    )
+    .unwrap();
+    assert_eq!(w.civilizations().dispute_cause(1, 2), None);
+    for _ in 0..32 {
+        j.advance(&mut w).unwrap();
+    }
+    assert_ne!(
+        w.civilizations().dispute_cause(1, 2),
+        Some(DisputeCause::RaidRetaliation)
+    );
+}
+
+#[test]
+fn civ1_civ2_and_cal1_fail_closed_on_v020() {
+    let (j, w) = three_hearths::prepare().unwrap();
+    assert_eq!(w.ruleset(), aetherbox::Ruleset::V020);
+    assert!(w.civilizations().encode_civic_checkpoint().is_err());
+    assert!(matches!(
+        w.encode_calamity_checkpoint(),
+        Err(aetherbox::calamity_tape::TapeError::UnsupportedHistory)
+    ));
+    let saved = j.encode();
+    assert_eq!(&saved[..4], b"ABJ8");
+    assert_eq!(saved[15], 1);
+}
+
+#[test]
+fn v010_rejects_naval_siege_with_ruleset_mismatch() {
+    let mut j = Journal::new(3, Preset::BoxWorld, 32).unwrap();
+    let mut w = World::new(3, Preset::BoxWorld, 32).unwrap();
+    j.commit(
+        &mut w,
+        Command::Found {
+            x: 10,
+            y: 16,
+            culture: Culture::Verdant,
+        },
+    )
+    .unwrap();
+    j.commit(
+        &mut w,
+        Command::Found {
+            x: 16,
+            y: 16,
+            culture: Culture::Emberborn,
+        },
+    )
+    .unwrap();
+    let before = j.encode();
+    assert_eq!(&before[..4], b"ABJ1");
+    assert!(matches!(
+        j.commit(
+            &mut w,
+            Command::NavalSiege {
+                origin: 1,
+                destination: 2,
+            }
+        ),
+        Err(JournalError::World(WorldError::RulesetMismatch))
+    ));
+    assert_eq!(j.encode(), before);
 }
 
 #[test]
@@ -439,9 +751,13 @@ fn generate_m3_visual_proof_png() {
     }
     let atlas = aetherbox::studio::StudioAtlas::bake(w.seed()).unwrap();
     let png = aetherbox::snapshots::map_png(&w, &atlas, 512).unwrap();
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/proofs");
-    std::fs::create_dir_all(&dir).unwrap();
-    let out = dir.join("m3_three_hearths.png");
+    let out = if std::env::var_os("AETHERBOX_UPDATE_PROOFS").as_deref() == Some("1".as_ref()) {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/proofs");
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("m3_three_hearths.png")
+    } else {
+        std::env::temp_dir().join("aetherbox_m3_three_hearths.png")
+    };
     std::fs::write(&out, &png).unwrap();
     assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
     assert!(png.len() > 2_000);
