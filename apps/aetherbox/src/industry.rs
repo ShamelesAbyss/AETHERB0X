@@ -244,6 +244,18 @@ pub enum IndustryBlock {
     DuplicateOrOutOfOrderReceipt,
 }
 
+/// An eligibility snapshot, not a scheduled purchase. The food shortfall
+/// includes the required reserve; only the recipe cost is ever debited.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WorkshopPreview {
+    pub current: WorkshopTier,
+    pub next: Option<WorkshopTier>,
+    pub cost: Option<Stores>,
+    pub shortfall: Stores,
+    pub food_reserve: u16,
+    pub blocker: Option<IndustryBlock>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CraftReceipt {
     pub town_id: u32,
@@ -361,6 +373,59 @@ impl Industry {
         }
         e
     }
+    /// Read the same rule used by `advance` at the supplied tick, without
+    /// touching either the workshop or the provided town. It cannot predict
+    /// later terrain, stocks, automatic scheduling, or the external debit.
+    pub fn preview_next(&self, tick: u64, town: &Town, survey: WorkshopSurvey) -> WorkshopPreview {
+        let unknown = Some(IndustryBlock::UnknownTown);
+        let Some(i) = index(town.id) else {
+            return WorkshopPreview {
+                blocker: unknown,
+                ..WorkshopPreview::default()
+            };
+        };
+        let w = self.towns[i];
+        let mut preview = WorkshopPreview {
+            current: w.tier,
+            ..WorkshopPreview::default()
+        };
+        if town.residents == 0 || w.culture.is_some_and(|c| c != town.culture) {
+            preview.blocker = unknown;
+            return preview;
+        }
+        preview.next = w.tier.next();
+        let available = Stores::from_town(town);
+        if let Some(tier) = preview.next {
+            let cost = recipe(town.culture, tier).expect("only real tiers have next recipes");
+            let reserve = 4 + u16::from(town.residents);
+            let required = Stores {
+                food: cost.food.saturating_add(reserve),
+                ..cost
+            };
+            preview.cost = Some(cost);
+            preview.food_reserve = reserve;
+            preview.shortfall = Stores {
+                food: required.food.saturating_sub(available.food),
+                wood: required.wood.saturating_sub(available.wood),
+                stone: required.stone.saturating_sub(available.stone),
+            };
+            preview.blocker = if tick <= w.tick {
+                Some(IndustryBlock::StaleTick)
+            } else if town.hungry_ticks > 0 {
+                Some(IndustryBlock::Hungry)
+            } else if let Err(error) = survey.prerequisite(tier) {
+                Some(error)
+            } else if !available.covers(required) {
+                Some(IndustryBlock::InsufficientStores)
+            } else {
+                None
+            };
+        } else if tick <= w.tick {
+            preview.blocker = Some(IndustryBlock::StaleTick);
+        }
+        preview
+    }
+
     /// The hook MUST spend all stores from the actual id transactionally and
     /// return true only once committed. Returns before calling on any block.
     /// Caller supplies a copy of the same town record as the debit target.
@@ -371,33 +436,14 @@ impl Industry {
         survey: WorkshopSurvey,
         debit: impl FnOnce(u32, Stores) -> bool,
     ) -> CraftOutcome {
-        let Some(i) = index(town.id) else {
-            return CraftOutcome::Blocked(IndustryBlock::UnknownTown);
-        };
-        let w = self.towns[i];
-        if town.residents == 0 || w.culture.is_some_and(|c| c != town.culture) {
-            return CraftOutcome::Blocked(IndustryBlock::UnknownTown);
+        let preview = self.preview_next(tick, town, survey);
+        if let Some(blocker) = preview.blocker {
+            return CraftOutcome::Blocked(blocker);
         }
-        if tick <= w.tick {
-            return CraftOutcome::Blocked(IndustryBlock::StaleTick);
-        }
-        let Some(tier) = w.tier.next() else {
+        let (Some(tier), Some(spent)) = (preview.next, preview.cost) else {
             return CraftOutcome::Complete;
         };
-        if town.hungry_ticks > 0 {
-            return CraftOutcome::Blocked(IndustryBlock::Hungry);
-        }
-        if let Err(e) = survey.prerequisite(tier) {
-            return CraftOutcome::Blocked(e);
-        }
-        let spent = recipe(town.culture, tier).expect("only real tiers have next recipes");
-        let reserve = 4 + u16::from(town.residents);
-        if !Stores::from_town(town).covers(Stores {
-            food: spent.food.saturating_add(reserve),
-            ..spent
-        }) {
-            return CraftOutcome::Blocked(IndustryBlock::InsufficientStores);
-        }
+        let i = index(town.id).expect("ready workshop has valid town ID");
         if !debit(town.id, spent) {
             return CraftOutcome::Blocked(IndustryBlock::DebitRefused);
         }
@@ -542,6 +588,104 @@ mod tests {
             ..Default::default()
         })
     }
+    #[test]
+    fn preview_matches_native_debit_and_never_changes_checkpoint() {
+        let mut t = town();
+        let mut industry = Industry::default();
+        let survey = WorkshopSurvey::sample(t.x, t.y, stone);
+        let before = industry.encode_checkpoint();
+        let preview = industry.preview_next(1, &t, survey);
+        let field_cost = Stores {
+            food: 4,
+            wood: 8,
+            stone: 5,
+        };
+        assert_eq!(
+            preview,
+            WorkshopPreview {
+                current: WorkshopTier::None,
+                next: Some(WorkshopTier::Fieldcraft),
+                cost: Some(field_cost),
+                food_reserve: 10,
+                ..WorkshopPreview::default()
+            }
+        );
+        assert_eq!(industry.encode_checkpoint(), before);
+        assert_eq!(t.food, 60);
+        let original = t;
+        let CraftOutcome::Completed(receipt) =
+            industry.advance(1, &original, survey, |id, spent| {
+                assert_eq!(id, t.id);
+                assert_eq!(spent, field_cost);
+                t.food -= spent.food;
+                t.wood -= spent.wood;
+                t.stone -= spent.stone;
+                true
+            })
+        else {
+            panic!("ready preview did not complete");
+        };
+        assert_eq!(receipt.spent, field_cost);
+        assert_eq!(receipt.tier, preview.next.unwrap());
+        assert_eq!(
+            industry.preview_next(1, &t, survey).blocker,
+            Some(IndustryBlock::StaleTick)
+        );
+        let next = industry.preview_next(2, &t, survey);
+        assert_eq!(next.current.title(t.culture), "Tallow Winch");
+        assert_eq!(next.next.unwrap().title(t.culture), "Deepstone Wedges");
+        assert_eq!(
+            next.cost,
+            Some(Stores {
+                food: 6,
+                wood: 10,
+                stone: 16
+            })
+        );
+        assert_eq!(industry.equipment(t.id).stone_permille, 1170);
+        let scarce = Town {
+            food: 11,
+            wood: 8,
+            stone: 7,
+            ..t
+        };
+        let poverty = industry.preview_next(2, &scarce, survey);
+        assert_eq!(poverty.blocker, Some(IndustryBlock::InsufficientStores));
+        assert_eq!(
+            poverty.shortfall,
+            Stores {
+                food: 5,
+                wood: 2,
+                stone: 9
+            }
+        );
+        let flooded = WorkshopSurvey::sample(t.x, t.y, |x, y| {
+            stone(x, y).map(|cell| EntropyCell {
+                water_mu: 400,
+                ..cell
+            })
+        });
+        let after = industry.encode_checkpoint();
+        assert_eq!(
+            industry.preview_next(2, &scarce, flooded).blocker,
+            Some(IndustryBlock::AdverseSite)
+        );
+        let hungry = Town {
+            hungry_ticks: 1,
+            ..scarce
+        };
+        assert_eq!(
+            industry.preview_next(2, &hungry, flooded).blocker,
+            Some(IndustryBlock::Hungry)
+        );
+        assert_eq!(industry.encode_checkpoint(), after);
+        assert_eq!(
+            industry.advance(2, &scarce, flooded, |_, _| panic!("blocked debit")),
+            CraftOutcome::Blocked(IndustryBlock::AdverseSite)
+        );
+        assert_eq!(industry.encode_checkpoint(), after);
+    }
+
     #[test]
     fn payable_craft_debits_once_then_receipts_rebuild_exact_effects() {
         let mut t = town();

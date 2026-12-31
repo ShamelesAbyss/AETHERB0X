@@ -339,3 +339,10 @@ specimens, aggregate populations, or water. CLI syntax is
 measured outcomes. The optional fast snapshot refuses tornado histories;
 portable ABJ remains authoritative and resumes a live storm exactly.
 Funnel bands use a separate capped procedural LUMEN presentation layer.
+
+Android town inspection now shows the next culture-specific workshop,
+actual recipe cost, food reserves that must remain, shortfall, and the
+current terrain or hunger condition that blocks construction. The preview
+is read-only and shares the native evaluator used at the automatic check.
+Host tests matched a real debit and the Android inspector's named recipe;
+this is not a claim that an eligible upgrade is guaranteed at the next check.

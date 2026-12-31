@@ -1230,6 +1230,19 @@ impl World {
     pub fn industry(&self) -> &industry::Industry {
         &self.industry
     }
+    /// Forecast the next workshop check using current terrain and reserves,
+    /// not simulated future income or a promise to spend.
+    pub fn workshop_preview(&self, town_id: u32) -> Option<(u64, industry::WorkshopPreview)> {
+        let town = self
+            .civilizations
+            .towns()
+            .iter()
+            .find(|t| t.id == town_id && t.residents > 0)?;
+        let tick = (self.tick() / 8).checked_add(1)?.checked_mul(8)?;
+        let survey = industry::WorkshopSurvey::sample(town.x, town.y, |x, y| self.cell(x, y));
+        Some((tick, self.industry.preview_next(tick, town, survey)))
+    }
+
     pub fn craft_receipts(&self) -> &[industry::CraftReceipt] {
         &self.craft_receipts
     }

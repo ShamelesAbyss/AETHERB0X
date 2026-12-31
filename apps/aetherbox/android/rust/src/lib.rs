@@ -454,6 +454,22 @@ pub unsafe extern "C" fn ab_android_scene_ready(p:*mut Host, ready:bool) {
     });
 }
 
+fn workshop_status(blocker: aetherbox::industry::IndustryBlock) -> &'static str {
+    use aetherbox::industry::IndustryBlock::*;
+    match blocker {
+        UnknownTown => "Town is not active",
+        StaleTick => "Waiting for the next workshop check",
+        Hungry => "Settlement is hungry",
+        AdverseSite => "Nearby ground is unsafe or flooded",
+        NoWorkFloor => "Not enough workable land",
+        MissingMineralFace => "Needs an exposed mineral face",
+        MissingDryHeat => "Needs dry, warm ground",
+        InsufficientStores => "Not enough supplies",
+        DebitRefused => "Supplies could not be reserved",
+        DuplicateOrOutOfOrderReceipt => "Workshop state not ready",
+    }
+}
+
 fn inspection(world:&World, x:u16, y:u16) -> Option<String> {
     let cell=world.cell(x,y)?;
     let mut out=String::with_capacity(1024);
@@ -486,10 +502,32 @@ fn inspection(world:&World, x:u16, y:u16) -> Option<String> {
             organism.blueprint.stage,organism.locomotion,organism.diet,organism.leg_count);
     }
     let civ=world.civilizations();
-    if let Some(town)=civ.towns().iter().filter(|t|t.x==x&&t.y==y).min_by_key(|t|t.id) {
-        let tier=world.industry().tier(town.id).title(town.culture);
+    let owned = civ.owner_at(x, y);
+    if let Some(town) = civ.towns().iter().filter(|t| t.residents > 0)
+        .find(|t| Some(t.id) == owned || (t.x == x && t.y == y))
+    {
+        let tier = world.industry().tier(town.id).title(town.culture);
         let _=write!(out,"\nTown {:?} #{}\nResidents: {}  ·  Houses: {}\nReserves: food {}, wood {}, stone {}\nWorkshop: {}  ·  Hunger: {} ticks\n",
             town.culture,town.id,town.residents,town.houses,town.food,town.wood,town.stone,tier,town.hungry_ticks);
+        let gear = world.industry().equipment(town.id);
+        if gear != aetherbox::industry::Equipment::default() {
+            let _=writeln!(out,"Gathering multiplier: food {}%, wood {}%, stone {}% · Carry +{}",
+                gear.food_permille / 10, gear.wood_permille / 10, gear.stone_permille / 10, gear.carry_bonus);
+        }
+        if let Some((check, preview)) = world.workshop_preview(town.id) {
+            if let (Some(next), Some(cost)) = (preview.next, preview.cost) {
+                let _=writeln!(out,"Next workshop: {} · Check at tick {check}", next.title(town.culture));
+                let _=writeln!(out,"Cost: food {}, wood {}, stone {} · Food kept back: {}",
+                    cost.food,cost.wood,cost.stone,preview.food_reserve);
+                let missing = preview.shortfall;
+                if missing.food > 0 || missing.wood > 0 || missing.stone > 0 {
+                    let _=writeln!(out,"Still needed: food {}, wood {}, stone {}", missing.food, missing.wood, missing.stone);
+                }
+                let _=writeln!(out,"Now: {}", preview.blocker.map_or("Eligible at current supplies and site", workshop_status));
+            } else if preview.blocker.is_none() {
+                let _=writeln!(out,"Workshop progression complete");
+            }
+        }
     }
     if let Some(worker)=civ.workers().iter().filter(|w|w.x==x&&w.y==y&&w.hp>0).min_by_key(|w|w.id) {
         append_worker(&mut out,civ,worker);
@@ -1011,6 +1049,9 @@ mod tests {
             let town=inspection(&host.world,town_x,town_y).unwrap();
             assert!(town.contains("Town Dawnfolk #1")&&town.contains("Residents: 3"));
             assert!(town.contains("Reserves: food 18, wood 4, stone 4")&&town.contains("Workshop:"));
+            assert!(town.contains("Next workshop: Sunreed Frames · Check at tick 8"));
+            assert!(town.contains("Cost: food 6, wood 10, stone 3 · Food kept back: 7"));
+            assert!(town.contains("Still needed: food 0, wood 6, stone 0"));
             assert!(town.contains("Worker #")&&town.contains("Actual job:")&&town.contains("CORTEX proposed intent:"));
 
             let (standard,x,y)=cells().find_map(|(x,y)|{
