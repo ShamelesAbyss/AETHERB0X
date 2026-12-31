@@ -190,3 +190,10 @@ serialized with the native owner. Paid workshop evidence is captured
 separately from the live world's own debit receipts rather than accepted
 from the staged checkpoint. This is not Android hardware timing or device
 keystore qualification.
+
+### World size
+New world offers Standard 64 × 64, Expanded 96 × 96, and Wide 128 × 128.
+Automatic retains the original 64 × 64 normal and 96 × 96 Ecology defaults.
+Seed, preset and chosen size travel in the same ABJ envelope; older slots do
+not change. Wider maps reach the existing replay budget sooner. The Chronicle
+shows the exact ticks remaining for the live world.

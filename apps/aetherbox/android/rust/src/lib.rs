@@ -151,10 +151,17 @@ fn pane(w: u32, h: u32) -> Option<[u16; 2]> {
 
 #[no_mangle]
 pub extern "C" fn ab_android_create(seed: u64, preset: u32, ecology: bool) -> *mut Host {
+    ab_android_create_sized(seed, preset, ecology, if ecology { 96 } else { 64 })
+}
+
+#[no_mangle]
+pub extern "C" fn ab_android_create_sized(
+    seed: u64, preset: u32, ecology: bool, side: u32,
+) -> *mut Host {
     boundary(ptr::null_mut(), || {
         let Some(preset) = [Preset::Continents, Preset::Archipelago, Preset::Ring, Preset::BoxWorld, Preset::Wasteland, Preset::Custom]
             .get(preset as usize).copied() else { return ptr::null_mut() };
-        let side = if ecology { 96 } else { 64 };
+        let side = match side { 64 | 96 | 128 => side as u16, _ => return ptr::null_mut() };
         let Ok(mut world) = World::new(seed, preset, side) else {
             return ptr::null_mut();
         };
@@ -738,6 +745,46 @@ pub unsafe extern "C" fn ab_android_action(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_selected_sizes_keep_exact_world_and_journal_identity() {
+        let seed = u64::MAX - 8;
+        let preset = 3; // Box World
+        let old = ab_android_create(seed, preset, false);
+        assert!(!old.is_null());
+        unsafe {
+            let before=own(old).unwrap().world.canonical_bytes().unwrap();
+            let before_abj=own(old).unwrap().journal.encode();
+            assert_eq!(own(old).unwrap().world.side(),64);
+            for bad in [0,32,63,65,95,97,127,129,256,u32::MAX] {
+                assert!(ab_android_create_sized(seed, preset, false, bad).is_null());
+            }
+            assert_eq!(own(old).unwrap().world.canonical_bytes().unwrap(),before);
+            assert_eq!(own(old).unwrap().journal.encode(),before_abj);
+            for side in [64,96,128] {
+                let created=ab_android_create_sized(seed,preset,false,side);
+                assert!(!created.is_null(),"size {side} rejected");
+                assert_eq!(ab_android_action(created,320,480,0,0.,0.,1.),1);
+                let host=own(created).unwrap();
+                let bytes=host.journal.encode();
+                assert_eq!(&bytes[4..12],&seed.to_le_bytes());
+                assert_eq!(&bytes[12..14],&(side as u16).to_le_bytes());
+                assert_eq!(bytes[14],preset as u8);
+                assert_eq!(host.journal.replay_ticks_remaining(),
+                    (aetherbox::journal::MAX_CELL_STEPS/(u64::from(side)*u64::from(side))).min(aetherbox::journal::MAX_TICK)-1);
+                let reopened=ab_android_reopen(bytes.as_ptr(),bytes.len());
+                assert!(!reopened.is_null());
+                let cold=own(reopened).unwrap();
+                assert_eq!(cold.world.seed(),seed);
+                assert_eq!(cold.world.side(),side as u16);
+                assert_eq!(cold.journal.encode(),bytes);
+                assert_eq!(cold.world.canonical_bytes().unwrap(),host.world.canonical_bytes().unwrap());
+                ab_android_destroy(reopened);
+                ab_android_destroy(created);
+            }
+            ab_android_destroy(old);
+        }
+    }
 
     #[test]
     fn authenticated_local_abi_candidate_matches_replay_and_does_not_overwrite_source() {

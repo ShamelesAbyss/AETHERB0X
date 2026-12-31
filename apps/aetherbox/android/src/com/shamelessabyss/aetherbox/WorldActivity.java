@@ -151,7 +151,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private static native boolean prepareLocalCheckpoint(long host,byte[] abj,byte[] payload);
     private static native boolean prepareJournalRestore(long host,byte[] abj);
     private static native boolean finishLocalCheckpoint(long host,boolean commit);
-    private static native int newWorld(long host,long seed,int preset,boolean ecology);
+    private static native int newWorld(long host,long seed,int preset,boolean ecology,int side);
     private static native int populationCount(long host);
     private static native float[] cue(long host,boolean allow);
     private static native boolean scoreObserve(long host,long ticket);
@@ -850,15 +850,28 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         items.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         presets.setAdapter(items);
         form.addView(presets);
+        final Spinner sizes=new Spinner(this);
+        sizes.setContentDescription("World size");
+        final int[] sides={0,64,96,128};
+        ArrayAdapter<String> sizeItems=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,
+                new String[]{"Automatic size","Standard · 64 × 64","Expanded · 96 × 96","Wide · 128 × 128"});
+        sizeItems.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        sizes.setAdapter(sizeItems);
+        form.addView(sizes);
+        final TextView sizeNote=new TextView(this);
+        sizeNote.setText("Automatic: 64 × 64 normally, 96 × 96 for Ecology. Larger maps have fewer replay ticks; see World Chronicle.");
+        form.addView(sizeNote);
         final CheckBox ecology=new CheckBox(this);
         ecology.setText("10k Ecology Mode · experimental");
         form.addView(ecology);
         final TextView ecologyNote=new TextView(this);
-        ecologyNote.setText("Requests up to 10,000 agents on a larger map. Habitat sets the admitted count. Standard Bestiary spawning is disabled in this mode.");
+        ecologyNote.setText("Requests up to 10,000 agents. Map size and habitat set the admitted count. Standard Bestiary spawning is disabled in this mode.");
         form.addView(ecologyNote);
+        final android.widget.ScrollView scroll=new android.widget.ScrollView(this);
+        scroll.addView(form);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("New world")
                 .setMessage("This replaces the current session. Existing saved checkpoints are untouched.")
-                .setView(form).setNegativeButton("Cancel",null).setPositiveButton("Create",null).create();
+                .setView(scroll).setNegativeButton("Cancel",null).setPositiveButton("Create",null).create();
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             final long value;
@@ -866,14 +879,16 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             catch(NumberFormatException invalid){seed.setError("Enter an unsigned 64-bit seed.");return;}
             final int preset=presets.getSelectedItemPosition();
             final boolean mass=ecology.isChecked();
+            final int choice=sizes.getSelectedItemPosition();
+            final int side=choice<=0?(mass?96:64):sides[choice];
             dialog.dismiss();
             queueStorage(()->{
                 announce("Creating "+WorldSlots.PRESETS[preset]+"…");
-                final int admitted=newWorld(nativeHost,value,preset,mass);
+                final int admitted=newWorld(nativeHost,value,preset,mass,side);
                 if(admitted<0)throw new IOException("New world rejected");
                 activeSlot=null;
                 ++worldRevision;
-                announce(WorldSlots.PRESETS[preset]+" · Seed "+Long.toUnsignedString(value)+
+                announce(WorldSlots.PRESETS[preset]+" · "+side+" × "+side+" · Seed "+Long.toUnsignedString(value)+
                         (mass?" · Ecology "+admitted+" admitted":"")+" · not saved");
             },"New world failed · previous world kept");
         });

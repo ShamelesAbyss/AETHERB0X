@@ -12,6 +12,7 @@
 extern "C" {
 struct AppWorld;
 AppWorld* ab_android_create(uint64_t seed,uint32_t preset,bool ecology);
+AppWorld* ab_android_create_sized(uint64_t seed,uint32_t preset,bool ecology,uint32_t side);
 bool ab_android_score_observe(AppWorld*,uint64_t);
 bool ab_android_score_pcm(uint64_t,float*,size_t);
 uint64_t ab_android_ambience_ticket(AppWorld*);
@@ -198,12 +199,13 @@ extern "C" JNIEXPORT jbyteArray JNICALL APP(snapshot)(JNIEnv* env,jclass,jlong k
     } catch (...) { return nullptr; }
 }
 
-extern "C" JNIEXPORT jint JNICALL APP(newWorld)(JNIEnv*,jclass,jlong key,jlong seed,jint preset,jboolean ecology) {
+extern "C" JNIEXPORT jint JNICALL APP(newWorld)(JNIEnv*,jclass,jlong key,jlong seed,jint preset,jboolean ecology,jint side) {
     auto* h=host(key);
     if (!h || h->gallery_pose>=0 || h->fallback_renderer || preset<0 || preset>5) return -1;
     try {
         std::unique_ptr<AppWorld,decltype(&ab_android_destroy)> candidate(
-            ab_android_create(static_cast<uint64_t>(seed),static_cast<uint32_t>(preset),ecology==JNI_TRUE),ab_android_destroy);
+            ab_android_create_sized(static_cast<uint64_t>(seed),static_cast<uint32_t>(preset),
+                ecology==JNI_TRUE,static_cast<uint32_t>(side)),ab_android_destroy);
         if (!candidate || !uploadAtlas(*h->renderer,candidate.get())) return -1;
         const auto admitted=ab_android_population_count(candidate.get());
         ab_android_destroy(h->world);
