@@ -8,6 +8,7 @@ use crate::{
         LeadershipEvent, MaritimeEvent, MaritimeKind, VoyagePurpose,
     },
     powers::Age,
+    tornadoes::{EndReason, StormReceipt},
     AgeChange, World,
 };
 use eidolith::boss_engine::BossActionState;
@@ -186,6 +187,7 @@ enum TimelineEvent {
     Civic(crate::civilizations::Event),
     Maritime(MaritimeEvent),
     Caravan(CaravanEvent),
+    Tornado(StormReceipt),
     Calamity(Receipt),
     Extinction(u64, Kind),
     Age(AgeChange),
@@ -201,6 +203,7 @@ impl TimelineEvent {
             Self::Civic(e) => e.tick,
             Self::Maritime(e) => e.tick,
             Self::Caravan(e) => e.tick,
+            Self::Tornado(e) => e.tick,
             Self::Calamity(e) => e.tick,
             Self::Extinction(t, _) => t,
             Self::Age(e) => e.tick,
@@ -216,6 +219,7 @@ impl TimelineEvent {
             Self::Civic(_) => "civilization",
             Self::Maritime(_) => "maritime",
             Self::Caravan(_) => "caravans",
+            Self::Tornado(_) => "tornadoes",
             Self::Calamity(_) => "calamity",
             Self::Extinction(..) => "ethelia_bestiary",
             Self::Age(_) => "ages",
@@ -260,6 +264,11 @@ impl TimelineEvent {
                 crate::settlers::ReceiptKind::RejectedByCiv => "charter_declined",
             },
             Self::Civic(e) => label(e.kind),
+            Self::Tornado(e) => match e.pulse.end {
+                Some(EndReason::Boundary) => "tornado_boundary",
+                Some(EndReason::Spent) => "tornado_spent",
+                None => "tornado_pulse",
+            },
             Self::Caravan(e) => match e.kind {
                 CaravanEventKind::Launched => "caravan_launched",
                 CaravanEventKind::Blocked => "caravan_blocked",
@@ -361,6 +370,15 @@ impl TimelineEvent {
                     out,
                     ",\"town\":{},\"other\":{},\"value\":{}",
                     e.town, e.other, e.value
+                );
+            }
+            Self::Tornado(e) => {
+                let _ = write!(
+                    out,
+                    ",\"storm\":{},\"tile\":[{},{}],\"spin\":\"{}\",\"radius\":{},\"moved\":{},\"stopped\":{},\"damaged_cells\":{},\"vegetation_lost\":{},\"fuel_lost\":{}",
+                    e.pulse.id, e.pulse.center.0, e.pulse.center.1, spin_label(e.pulse.spin),
+                    e.pulse.radius, e.impact.moved, e.impact.stopped, e.impact.damaged_cells,
+                    e.impact.vegetation_lost, e.impact.fuel_lost
                 );
             }
             Self::Caravan(e) => {
@@ -487,6 +505,15 @@ impl TimelineEvent {
                     e.town, e.other, e.value
                 );
             }
+            Self::Tornado(e) => {
+                let _ = write!(
+                    out,
+                    " | storm {} | tile {},{} | {} radius {} | moved {} | stopped {} | damaged cells {} | vegetation lost {} | fuel lost {}",
+                    e.pulse.id, e.pulse.center.0, e.pulse.center.1, spin_label(e.pulse.spin),
+                    e.pulse.radius, e.impact.moved, e.impact.stopped, e.impact.damaged_cells,
+                    e.impact.vegetation_lost, e.impact.fuel_lost
+                );
+            }
             Self::Caravan(e) => {
                 let _ = write!(
                     out,
@@ -523,6 +550,13 @@ impl TimelineEvent {
     }
 }
 
+fn spin_label(spin: crate::gales::Spin) -> &'static str {
+    match spin {
+        crate::gales::Spin::Clockwise => "clockwise",
+        crate::gales::Spin::CounterClockwise => "counterclockwise",
+    }
+}
+
 fn cargo_label(cargo: Cargo) -> &'static str {
     match cargo {
         Cargo::Timber => "timber",
@@ -533,7 +567,7 @@ fn cargo_label(cargo: Cargo) -> &'static str {
 // Fixed source order breaks same-tick ties without claiming an unobserved
 // cross-system sequence. Within each source newest inserted receipt wins.
 fn history(world: &World) -> impl Iterator<Item = TimelineEvent> {
-    let mut rows = Vec::with_capacity(HISTORY * 11);
+    let mut rows = Vec::with_capacity(HISTORY * 12);
     let mut append = |rank, iter: &mut dyn Iterator<Item = TimelineEvent>| {
         rows.extend(
             iter.take(HISTORY)
@@ -629,6 +663,13 @@ fn history(world: &World) -> impl Iterator<Item = TimelineEvent> {
             .rev()
             .copied()
             .map(TimelineEvent::Caravan),
+    );
+    let receipts = world.tornado_receipts();
+    let recent = receipts.len().saturating_sub(HISTORY);
+    let tornadoes: Vec<_> = receipts.skip(recent).copied().collect();
+    append(
+        11,
+        &mut tornadoes.into_iter().rev().map(TimelineEvent::Tornado),
     );
     rows.sort_unstable_by_key(|(tick, source, index, _)| {
         (std::cmp::Reverse(*tick), *source, *index)
@@ -935,6 +976,76 @@ mod tests {
                 " | timber units 2\n"
             }));
         }
+    }
+
+    #[test]
+    fn native_tornado_pulses_and_boundaries_export_without_inventing_impacts() {
+        use crate::{
+            gales::Spin,
+            journal::{Command, Journal, Receipt},
+            powers::Direction,
+            tornadoes::StormSpec,
+        };
+        let mut w = World::new(4507, Preset::BoxWorld, 32).unwrap();
+        let mut j = Journal::new(4507, Preset::BoxWorld, 32).unwrap();
+        assert!(!chronicle_csv(&w, MAX_BYTES).unwrap().contains("tornado"));
+        for (id, center) in [(1, (15, 15)), (2, (30, 8))] {
+            assert_eq!(
+                j.commit(
+                    &mut w,
+                    Command::Tornado(StormSpec {
+                        center,
+                        direction: Direction::East,
+                        spin: Spin::Clockwise,
+                        radius: 3,
+                        steps: 4,
+                    })
+                )
+                .unwrap(),
+                Receipt::Tornado(id)
+            );
+        }
+        assert!(
+            !chronicle_csv(&w, MAX_BYTES).unwrap().contains("tornado"),
+            "cast is not a measured pulse"
+        );
+        for _ in 0..4 {
+            j.advance(&mut w).unwrap();
+        }
+        let actual: Vec<_> = w.tornado_receipts().copied().collect();
+        let csv = chronicle_csv(&w, MAX_BYTES).unwrap();
+        let text = chronicle(&w);
+        for event in actual.iter().rev() {
+            let observed = TimelineEvent::Tornado(*event);
+            let mut detail = String::new();
+            observed.json(&mut detail);
+            assert!(csv.contains(&format!("{},tornadoes,{},", event.tick, observed.label())));
+            assert!(text.contains(&format!(
+                "tick {} | tornadoes | {} | storm {} | tile {},{}",
+                event.tick,
+                observed.label(),
+                event.pulse.id,
+                event.pulse.center.0,
+                event.pulse.center.1
+            )));
+            assert!(detail.contains(&format!("\"moved\":{},\"stopped\":{},\"damaged_cells\":{},\"vegetation_lost\":{},\"fuel_lost\":{}",event.impact.moved,event.impact.stopped,event.impact.damaged_cells,event.impact.vegetation_lost,event.impact.fuel_lost)));
+        }
+        assert!(csv.contains("2,tornadoes,tornado_boundary,"));
+        assert!(csv.contains("4,tornadoes,tornado_spent,"));
+        assert!(csv.contains("1,tornadoes,tornado_pulse,"));
+        let exported: Vec<_> = history(&w)
+            .filter_map(|e| {
+                if let TimelineEvent::Tornado(r) = e {
+                    Some(r)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(exported, actual.into_iter().rev().collect::<Vec<_>>());
+        let (_, cold) = Journal::reopen(&j.encode()).unwrap();
+        assert_eq!(csv, chronicle_csv(&cold, MAX_BYTES).unwrap());
+        assert_eq!(text, chronicle(&cold));
     }
 
     fn game() -> World {
