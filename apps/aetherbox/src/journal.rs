@@ -1,4 +1,4 @@
-//! ABJ1/ABJ2/ABJ3/ABJ4/ABJ5/ABJ6/ABJ7 bounded replay saves. Serialization contains world-space accepted
+//! ABJ1/ABJ2/ABJ3/ABJ4/ABJ5/ABJ6/ABJ7/ABJ8 bounded replay saves. Serialization contains world-space accepted
 //! commands, not view state, engine pointers, queued audio or widget actions.
 use crate::{
     bestiary::{BestiaryError, Kind},
@@ -155,6 +155,18 @@ pub enum Command {
     ReleaseCalamity {
         id: u32,
     },
+    /// Reserved opcode 52 under opt-in ABJ8 (tag 51 reserved for PR 1 NavalSiege).
+    CalamityBurst {
+        id: u32,
+        dx: i8,
+        dy: i8,
+    },
+    /// Reserved opcode 53 under opt-in ABJ8.
+    MagmaVent {
+        x: u16,
+        y: u16,
+        brush: Brush,
+    },
     Summon {
         kind: crate::calamities::CalamityKind,
         x: u16,
@@ -259,6 +271,8 @@ pub enum Receipt {
     Chartered(u32),
     Driven,
     Released,
+    CalamityBurst(u16),
+    MagmaVent(PowerReceipt),
     Summoned(u32),
     Warded(u16),
     Affliction,
@@ -446,7 +460,7 @@ impl Journal {
         out
     }
 
-    /// Reads a complete bounded ABJ1/ABJ2/ABJ3/ABJ4/ABJ5/ABJ6/ABJ7 history through the existing
+    /// Reads a complete bounded ABJ1/ABJ2/ABJ3/ABJ4/ABJ5/ABJ6/ABJ7/ABJ8 history through the existing
     /// canonical decoder. Does not start a World, execute a tick, authorize
     /// snapshot activation, or substitute for behavioral replay validation.
     pub(crate) fn describe(bytes: &[u8]) -> Result<JournalDescriptor, JournalError> {
@@ -490,7 +504,10 @@ impl Journal {
 
     fn decode(bytes: &[u8]) -> Result<Self, JournalError> {
         if !(HEADER + CHECKSUM..=MAX_BYTES).contains(&bytes.len())
-            || !matches!(&bytes[..4], b"ABJ1" | b"ABJ2" | b"ABJ3" | b"ABJ4" | b"ABJ5" | b"ABJ6" | b"ABJ7")
+            || !matches!(
+                &bytes[..4],
+                b"ABJ1" | b"ABJ2" | b"ABJ3" | b"ABJ4" | b"ABJ5" | b"ABJ6" | b"ABJ7" | b"ABJ8"
+            )
             || bytes[15] != 0
         {
             return Err(JournalError::Envelope);
@@ -579,7 +596,14 @@ impl Journal {
 // The highest feature marker must be present. In particular, deleting the
 // order later in a realm cannot downgrade its accepted command history.
 fn journal_magic(entries: &[Entry], imports: usize) -> &'static [u8; 4] {
-    if entries.iter().any(|e| matches!(e.command, Command::Siltweave(_))) {
+    if entries.iter().any(|e| {
+        matches!(
+            e.command,
+            Command::CalamityBurst { .. } | Command::MagmaVent { .. }
+        )
+    }) {
+        b"ABJ8"
+    } else if entries.iter().any(|e| matches!(e.command, Command::Siltweave(_))) {
         b"ABJ7"
     } else if entries.iter().any(|e| matches!(e.command, Command::SetCivicExpansion(_))) {
         b"ABJ6"
@@ -831,6 +855,20 @@ fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
                 Err(JournalError::InvalidRecord)
             }
         }
+        Command::CalamityBurst { id, dx, dy } => {
+            return if id > 0 && (-1..=1).contains(&dx) && (-1..=1).contains(&dy) && (dx != 0 || dy != 0)
+            {
+                Ok(())
+            } else {
+                Err(JournalError::InvalidRecord)
+            }
+        }
+        Command::MagmaVent { x, y, brush } => {
+            if brush.radius > 4 {
+                return Err(JournalError::InvalidRecord);
+            }
+            (x, y)
+        }
         Command::Summon { x, y, .. } => (x, y),
         Command::Ward { id, x, y } => {
             if id == 0 {
@@ -1022,6 +1060,12 @@ fn apply(w: &mut World, e: Entry) -> Result<Receipt, JournalError> {
         Command::ReleaseCalamity { id } => {
             w.release_calamity(id)?;
             Receipt::Released
+        }
+        Command::CalamityBurst { id, dx, dy } => {
+            Receipt::CalamityBurst(w.calamity_burst(id, dx, dy)?)
+        }
+        Command::MagmaVent { x, y, brush } => {
+            Receipt::MagmaVent(w.apply_magma_vent(x, y, brush.shape, brush.radius, brush.intensity)?)
         }
         Command::Summon { kind, x, y } => Receipt::Summoned(w.summon(kind, x, y)?),
         Command::Ward { id, x, y } => Receipt::Warded(w.ward(id, x, y)?),
@@ -1404,6 +1448,18 @@ fn encode_entry(e: Entry) -> [u8; RECORD] {
             out[16..20].copy_from_slice(&id.to_le_bytes());
             (12, 0, 0)
         }
+        Command::CalamityBurst { id, dx, dy } => {
+            out[13] = dx as u8;
+            out[14] = dy as u8;
+            out[16..20].copy_from_slice(&id.to_le_bytes());
+            (52, 0, 0)
+        }
+        Command::MagmaVent { x, y, brush } => {
+            out[13] = encode_enum(&SHAPES, brush.shape);
+            out[14] = brush.radius;
+            out[15] = encode_enum(&INTENSITIES, brush.intensity);
+            (53, x, y)
+        }
         Command::Terrain { x, y, tool } => {
             match tool {
                 Tool::Paint(mat) => {
@@ -1598,6 +1654,20 @@ fn decode_entry(bytes: &[u8]) -> Result<Entry, JournalError> {
             radius: bytes[13],
             intensity: decode_enum(&INTENSITIES, bytes[14])?,
         }),
+        52 => Command::CalamityBurst {
+            id: u32_at(bytes, 16),
+            dx: bytes[13] as i8,
+            dy: bytes[14] as i8,
+        },
+        53 => Command::MagmaVent {
+            x,
+            y,
+            brush: Brush {
+                shape: decode_enum(&SHAPES, bytes[13])?,
+                radius: bytes[14],
+                intensity: decode_enum(&INTENSITIES, bytes[15])?,
+            },
+        },
         49 => Command::SetCivicExpansion(match bytes[13] {
             0 => false,
             1 => true,

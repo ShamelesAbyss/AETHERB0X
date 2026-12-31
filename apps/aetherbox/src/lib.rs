@@ -160,6 +160,7 @@ pub enum WorldError {
     CropRejected(crop_plots::CropError),
     FarmhandRejected(FarmhandError),
     FortRejected(civilizations::FortError),
+    MagmaRejected,
     StudioRejected(specimen_studio::StudioError),
     Atlas(AtlasError),
     Entropy(EntropyError),
@@ -1664,6 +1665,26 @@ impl World {
             .map_err(WorldError::CalamityRejected)
     }
 
+    pub fn calamity_burst(&mut self, id: u32, dx: i8, dy: i8) -> Result<u16, WorldError> {
+        let count = self
+            .calamities
+            .burst(id, dx, dy)
+            .map_err(WorldError::CalamityRejected)?;
+        self.note_sound(self.side / 2, soundscape::EventKind::Conflict);
+        Ok(count)
+    }
+
+    pub fn apply_magma_vent(
+        &mut self,
+        x: u16,
+        y: u16,
+        shape: powers::BrushShape,
+        radius: u8,
+        intensity: powers::Intensity,
+    ) -> Result<powers::PowerReceipt, WorldError> {
+        powers::apply_magma_vent(self, x, y, shape, radius, intensity)
+    }
+
     pub fn summon(
         &mut self,
         kind: calamities::CalamityKind,
@@ -2105,6 +2126,7 @@ impl World {
         self.mire = plan.next;
         self.step_skyfronts(next_tick)?;
         self.surface.step_tick(None)?;
+        let _ = powers::step_magma_reactions(self)?;
         self.clock.step_tick(None)?;
         let tick = self.tick();
         if self.age_cycle.is_some_and(|due| tick >= due) {

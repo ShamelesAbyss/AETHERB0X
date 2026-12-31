@@ -162,6 +162,13 @@ impl CalamityTape {
         }
         Ok(())
     }
+    pub fn burst(&mut self, id: u32, dx: i8, dy: i8) -> Result<u16, CalamityError> {
+        let count = self.scene.burst(id, dx, dy)?;
+        // CAL1 does not define an aimed-burst frame opcode; fail closed rather
+        // than silently omitting a live projectile emission from tape replay.
+        self.invalidate();
+        Ok(count)
+    }
     pub fn strike(&mut self, id: u32, x: u16, y: u16) -> Result<f32, CalamityError> {
         let hit = self.scene.strike(id, x, y)?;
         if self.valid {

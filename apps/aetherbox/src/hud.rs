@@ -246,6 +246,8 @@ pub enum Action {
     Ward,
     Drive,
     ReleaseControl,
+    MagmaVent,
+    CalamityBurst,
     Afflict(AfflictionEffect),
     EditTrait(TraitSlot),
     Inspect,
@@ -523,9 +525,9 @@ pub fn ward_target(world: &World, x: u16, y: u16) -> Option<u32> {
     boss_target(world, x, y, None)
 }
 
-/// Live Flintskitter only; Cindercoil is not a controllable actor.
+/// Live Flintskitter or Cindercoil can be driven and aimed lawfully.
 pub fn drive_target(world: &World, x: u16, y: u16) -> Option<u32> {
-    boss_target(world, x, y, Some(CalamityKind::Flintskitter))
+    boss_target(world, x, y, None)
 }
 
 fn boss_target(world: &World, x: u16, y: u16, kind: Option<CalamityKind>) -> Option<u32> {
@@ -861,6 +863,7 @@ fn entries(category: Category, paused: bool, scene_page_ready: bool) -> Vec<Entr
                 "Tornado CCW",
             ),
             (Select(Action::Siltweave), "Siltweave"),
+            (Select(Action::MagmaVent), "Magma vent"),
         ],
         Category::Life => vec![
             power(Power::SeedBlessing, "Seed bless"),
@@ -986,6 +989,7 @@ fn entries(category: Category, paused: bool, scene_page_ready: bool) -> Vec<Entr
                 "Confirm ward",
             ),
             (Target::Command(HudCommand::CancelWardglint), "Cancel ward"),
+            (Select(Action::CalamityBurst), "Calamity burst"),
         ])
         .collect(),
     }
@@ -1001,6 +1005,307 @@ fn trait_label(slot: TraitSlot) -> &'static str {
         TraitSlot::SocialAffinity => "Social",
         TraitSlot::ThermalComfort => "Warmth",
         TraitSlot::Curiosity => "Curiosity",
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ToolInfo {
+    pub name: &'static str,
+    pub category: Category,
+    pub effect: &'static str,
+    pub brushable: bool,
+}
+
+/// Truthful original metadata for every powers-drawer action.
+pub fn tool_info(action: Action) -> ToolInfo {
+    match action {
+        Action::Power(p) => {
+            let info = powers::CATALOG.iter().find(|i| i.power == p);
+            let category = match p {
+                Power::RainHalo
+                | Power::QuenchHalo
+                | Power::GuidingStream
+                | Power::StormArc
+                | Power::RimeVeil
+                | Power::Dryspell
+                | Power::Thawtouch => Category::Weather,
+                Power::SeedBlessing => Category::Life,
+                _ => Category::Land,
+            };
+            ToolInfo {
+                name: info.map_or("Power", |i| i.name),
+                category,
+                effect: info.map_or("Applies an authoritative ENTROPY power.", |i| i.effect),
+                brushable: p != Power::GuidingStream && p != Power::StoneShelter,
+            }
+        }
+        Action::StarfallScatter => ToolInfo {
+            name: "Starfall Scatter",
+            category: Category::Land,
+            effect: "Carves a crater bowl and scatters nearby live wildlife outward.",
+            brushable: true,
+        },
+        Action::Paint(mat) => ToolInfo {
+            name: match mat {
+                EntropyMaterial::Soil => "Soil",
+                EntropyMaterial::Sand => "Sand",
+                EntropyMaterial::Stone => "Stone",
+                EntropyMaterial::Timber => "Timber",
+                _ => "Terrain",
+            },
+            category: Category::Land,
+            effect: "Paints authoritative ENTROPY material mirrored to ATLAS.",
+            brushable: true,
+        },
+        Action::Biome(p) => ToolInfo {
+            name: p.label(),
+            category: Category::Land,
+            effect: "Paints a regional biome profile with moisture and material cues.",
+            brushable: true,
+        },
+        Action::Rune(..) => ToolInfo {
+            name: "Rune Stamp",
+            category: Category::Land,
+            effect: "Seeds a bounded cellular rune field on the selected patch.",
+            brushable: false,
+        },
+        Action::ClearRune => ToolInfo {
+            name: "Clear Rune",
+            category: Category::Land,
+            effect: "Clears active cellular rune overlays.",
+            brushable: false,
+        },
+        Action::RuneOfChance => ToolInfo {
+            name: "Chance Rune",
+            category: Category::Land,
+            effect: "Triggers a deterministic tile blessing or weather roll.",
+            brushable: false,
+        },
+        Action::Aethermire => ToolInfo {
+            name: "Aethermire",
+            category: Category::Weather,
+            effect: "Spreads bounded reactive arcane mire that water quiets.",
+            brushable: false,
+        },
+        Action::TideCall => ToolInfo {
+            name: "Tide Call",
+            category: Category::Weather,
+            effect: "Drives a directional wave pulse across water and shore.",
+            brushable: true,
+        },
+        Action::Gale(_) => ToolInfo {
+            name: "Gale",
+            category: Category::Weather,
+            effect: "Applies a spinning gust that moves nearby creatures lawfully.",
+            brushable: true,
+        },
+        Action::Skyfront(kind) => ToolInfo {
+            name: match kind {
+                FrontKind::Rain => "Rain Front",
+                FrontKind::Snow => "Snow Front",
+            },
+            category: Category::Weather,
+            effect: "Launches a moving weather front across the realm.",
+            brushable: true,
+        },
+        Action::Tornado(_) => ToolInfo {
+            name: "Tornado",
+            category: Category::Weather,
+            effect: "Summons a wandering vortex that reacts with ground and actors.",
+            brushable: true,
+        },
+        Action::Siltweave => ToolInfo {
+            name: "Siltweave",
+            category: Category::Weather,
+            effect: "Settles suspended water silt into exposed riverbank deposits.",
+            brushable: true,
+        },
+        Action::MagmaVent => ToolInfo {
+            name: "Magma Vent",
+            category: Category::Weather,
+            effect: "Pours bounded molten lava that flows downhill, ignites fuel, and quenches with water into stone.",
+            brushable: true,
+        },
+        Action::Spawn(_) => ToolInfo {
+            name: "Spawn Creature",
+            category: Category::Life,
+            effect: "Places a live ETHELIA organism on compatible terrain.",
+            brushable: false,
+        },
+        Action::Breed => ToolInfo {
+            name: "Pair Wildlife",
+            category: Category::Life,
+            effect: "Select two mature adults, then tap ground to breed offspring.",
+            brushable: false,
+        },
+        Action::SpawnExotic(_) => ToolInfo {
+            name: "Exotic Specimen",
+            category: Category::Life,
+            effect: "Places an exotic procedural creature on suitable habitat.",
+            brushable: false,
+        },
+        Action::DeployField(choice) => ToolInfo {
+            name: choice.label(),
+            category: Category::Life,
+            effect: choice.hint(),
+            brushable: false,
+        },
+        Action::ShepherdPull => ToolInfo {
+            name: "Shepherd Pull",
+            category: Category::Life,
+            effect: "Gently draws nearby wildlife toward the tapped tile.",
+            brushable: false,
+        },
+        Action::Afflict(_) => ToolInfo {
+            name: "Bestiary Effect",
+            category: Category::Life,
+            effect: "Applies or clears a fictional aura on one live creature.",
+            brushable: false,
+        },
+        Action::Found(c) => ToolInfo {
+            name: c.name(),
+            category: Category::Towns,
+            effect: "Founds a new settlement with culture-specific traits and stocks.",
+            brushable: false,
+        },
+        Action::SendSettlers(c) => ToolInfo {
+            name: settler_label(c),
+            category: Category::Towns,
+            effect: "Dispatches a charter party to settle unclaimed land.",
+            brushable: false,
+        },
+        Action::Fortify => ToolInfo {
+            name: "Fortify",
+            category: Category::Towns,
+            effect: "Pays real wood and stone to fortify an existing town.",
+            brushable: false,
+        },
+        Action::PlantCrop => ToolInfo {
+            name: "Plant Crop",
+            category: Category::Towns,
+            effect: "Pays food to sow an owned crop plot inside town bounds.",
+            brushable: false,
+        },
+        Action::HarvestCrop => ToolInfo {
+            name: "Harvest Crop",
+            category: Category::Towns,
+            effect: "Reaps a mature crop plot into the owning town's stores.",
+            brushable: false,
+        },
+        Action::AssignFarmhand => ToolInfo {
+            name: "Assign Farmhand",
+            category: Category::Towns,
+            effect: "Orders an eligible worker to tend and harvest an owned plot.",
+            brushable: false,
+        },
+        Action::ClearFarmhand => ToolInfo {
+            name: "Clear Farmhand",
+            category: Category::Towns,
+            effect: "Clears a town's active farmhand assignment.",
+            brushable: false,
+        },
+        Action::MigrateWorker => ToolInfo {
+            name: "Migrate Worker",
+            category: Category::Towns,
+            effect: "Sends a non-leader resident with paid kit to found or join.",
+            brushable: false,
+        },
+        Action::RecallMigrant => ToolInfo {
+            name: "Recall Migrant",
+            category: Category::Towns,
+            effect: "Requests recall of an outbound migrant expedition.",
+            brushable: false,
+        },
+        Action::Naval(_) => ToolInfo {
+            name: "Voyage",
+            category: Category::Towns,
+            effect: "Dispatches a real harbor vessel across navigable water.",
+            brushable: false,
+        },
+        Action::Caravan => ToolInfo {
+            name: "Land Caravan",
+            category: Category::Towns,
+            effect: "Dispatches a paid overland trade caravan between towns.",
+            brushable: false,
+        },
+        Action::RecallCaravan => ToolInfo {
+            name: "Recall Caravan",
+            category: Category::Towns,
+            effect: "Recalls an active overland trade caravan.",
+            brushable: false,
+        },
+        Action::BuildFootbridge(_) => ToolInfo {
+            name: "Footbridge",
+            category: Category::Towns,
+            effect: "Builds a paid wooden crossing across narrow water.",
+            brushable: false,
+        },
+        Action::BridgeCaravan => ToolInfo {
+            name: "Bridge Caravan",
+            category: Category::Towns,
+            effect: "Routes a paid caravan over an active footbridge.",
+            brushable: false,
+        },
+        Action::Uplift => ToolInfo {
+            name: "Found Lantern Kin",
+            category: Category::Towns,
+            effect: "Charters a settlement founded by an eligible mycelial actor.",
+            brushable: false,
+        },
+        Action::Diplomacy(_) => ToolInfo {
+            name: "Diplomacy",
+            category: Category::Towns,
+            effect: "Issues a truce, alliance, or dissolution decree between towns.",
+            brushable: false,
+        },
+        Action::Summon(k) => ToolInfo {
+            name: k.label(),
+            category: Category::Ages,
+            effect: "Summons an articulated EIDOLITH calamity onto dry ground.",
+            brushable: false,
+        },
+        Action::Inspect => ToolInfo {
+            name: "Tile Survey",
+            category: Category::Inspect,
+            effect: "Inspects authoritative terrain, actors, and town telemetry.",
+            brushable: false,
+        },
+        Action::Ward => ToolInfo {
+            name: "Boss Ward",
+            category: Category::Inspect,
+            effect: "Strikes a calamity hitbox part on the tapped tile.",
+            brushable: false,
+        },
+        Action::Drive => ToolInfo {
+            name: "Drive Boss",
+            category: Category::Inspect,
+            effect: "Takes direct unit-vector control of Flintskitter or Cindercoil.",
+            brushable: false,
+        },
+        Action::ReleaseControl => ToolInfo {
+            name: "Release Boss",
+            category: Category::Inspect,
+            effect: "Returns a possessed calamity to autonomous AI control.",
+            brushable: false,
+        },
+        Action::CalamityBurst => ToolInfo {
+            name: "Calamity Burst",
+            category: Category::Inspect,
+            effect: "Fires an aimed 3-shot swept formation from a possessed calamity (cooldown-gated).",
+            brushable: false,
+        },
+        Action::EditTrait(slot) => ToolInfo {
+            name: slot.spec().label,
+            category: Category::Inspect,
+            effect: "Edits one validated ETHELIA allele for ETH1 export/import.",
+            brushable: false,
+        },
+        Action::Wardglint => ToolInfo {
+            name: "Wardglint",
+            category: Category::Inspect,
+            effect: "Previews and confirms a paid fortified ranged defense strike.",
+            brushable: false,
+        },
     }
 }
 
@@ -2029,6 +2334,8 @@ impl Hud {
             Afflict(AfflictionEffect::Dreamhold) => "Dreamhold",
             EditTrait(slot) => trait_label(slot),
             Inspect => "Survey",
+            MagmaVent => "Magma vent",
+            CalamityBurst => "Calamity burst",
         };
         if matches!(self.selected, EditTrait(_)) {
             return format!("{name} {}%: Tap live beast", self.trait_value_permille / 10);
@@ -2142,7 +2449,7 @@ impl Hud {
             Afflict(_) => "Tap a live creature",
             DeployField(choice) => choice.hint(),
             Ward | ReleaseControl => "Tap boss part",
-            Drive => "Tap Flintskitter to steer",
+            Drive => "Tap calamity to steer",
             TideCall => "Aim then tap existing water",
             Siltweave => "Tap shallow silt",
             Skyfront(_) | Tornado(_) => "Aim then tap to start",
@@ -2645,6 +2952,7 @@ impl Hud {
             Action::Aethermire => ActionResult::Aethermire(world.cast_mire(x, y)?),
             Action::TideCall => ActionResult::Tide(world.cast_tide(self.tide_spec(x, y))?),
             Action::Siltweave => ActionResult::Rejected, // portable journal owns this command
+            Action::MagmaVent | Action::CalamityBurst => ActionResult::Rejected, // portable ABJ8 journal owns these commands
             Action::Tornado(spin) => {
                 ActionResult::Tornado(world.cast_tornado(self.tornado_spec(x, y, spin))?)
             }
@@ -2763,10 +3071,12 @@ impl Hud {
                 ActionResult::Warded(world.ward(id, x, y)?)
             }
             Action::Drive => {
-                if world.calamities().encounters().iter().any(|e| {
-                    e.kind == CalamityKind::Flintskitter
-                        && e.boss.action_state != BossActionState::Defeated
-                }) {
+                if world
+                    .calamities()
+                    .encounters()
+                    .iter()
+                    .any(|e| e.boss.action_state != BossActionState::Defeated)
+                {
                     ActionResult::Control(ControlRequest::DriveTile { x, y })
                 } else {
                     ActionResult::Rejected
@@ -3134,8 +3444,10 @@ mod tests {
     #[test]
     fn compact_dock_releases_map_and_retains_selected_tool_on_both_fold_surfaces() {
         for pane in [[320, 440], [1080, 2320], [2152, 2076]] {
-            let mut hud = Hud::default();
-            hud.selected = Action::Siltweave;
+            let mut hud = Hud {
+                selected: Action::Siltweave,
+                ..Hud::default()
+            };
             let full = hud.layout(pane).unwrap();
             hud.set_dock_expanded(false);
             assert_eq!(hud.selected(), Action::Siltweave);
@@ -3602,12 +3914,12 @@ mod tests {
             &mut hud,
             pane,
         );
+        assert_eq!(ward_target(&w, 23, 23), Some(coil));
+        assert_eq!(drive_target(&w, 23, 23), Some(coil));
         assert_eq!(
             hud.dispatch(&mut w, 23, 23).unwrap(),
-            ActionResult::Rejected
+            ActionResult::Control(ControlRequest::DriveTile { x: 23, y: 23 })
         );
-        assert_eq!(ward_target(&w, 23, 23), Some(coil));
-        assert_eq!(drive_target(&w, 23, 23), None);
         let flint = w.summon(CalamityKind::Flintskitter, 44, 44).unwrap();
         assert_eq!(drive_target(&w, 44, 44), Some(flint));
         let state = w.canonical_bytes().unwrap();
@@ -3622,7 +3934,7 @@ mod tests {
         );
         assert_eq!(
             hud.dispatch(&mut w, 23, 23).unwrap(),
-            ActionResult::Rejected
+            ActionResult::Control(ControlRequest::Release { id: coil })
         );
         assert_eq!(
             hud.dispatch(&mut w, 44, 44).unwrap(),

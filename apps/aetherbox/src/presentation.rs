@@ -2,6 +2,82 @@
 use crate::{studio::StudioAtlas, view::Camera, World};
 use eidolith::lumen_aion::LumenQuadInstance;
 
+/// Strictly display-only atmospheric palette for each World Age.
+/// Never alters authoritative ENTROPY cells or canonical save bytes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AgeVisual {
+    pub rgb_scale: [f32; 3],
+    pub veil_rgba: [f32; 4],
+    pub mote_rgba: [f32; 4],
+    pub mote_count: u8,
+}
+
+pub fn age_visual(age: crate::powers::Age) -> AgeVisual {
+    use crate::powers::Age;
+    match age {
+        Age::Stillglass => AgeVisual {
+            rgb_scale: [1.0, 1.0, 1.0],
+            veil_rgba: [0.0, 0.0, 0.0, 0.0],
+            mote_rgba: [1.0, 1.0, 1.0, 0.0],
+            mote_count: 0,
+        },
+        Age::Veilrain => AgeVisual {
+            rgb_scale: [0.88, 0.94, 1.04],
+            veil_rgba: [0.36, 0.52, 0.72, 0.14],
+            mote_rgba: [0.68, 0.84, 0.98, 0.42],
+            mote_count: 14,
+        },
+        Age::Amberwane => AgeVisual {
+            rgb_scale: [1.08, 0.97, 0.80],
+            veil_rgba: [0.85, 0.56, 0.22, 0.11],
+            mote_rgba: [1.0, 0.78, 0.36, 0.38],
+            mote_count: 10,
+        },
+        Age::Frostveil => AgeVisual {
+            rgb_scale: [0.82, 0.95, 1.12],
+            veil_rgba: [0.62, 0.82, 0.98, 0.22],
+            mote_rgba: [0.88, 0.96, 1.0, 0.56],
+            mote_count: 18,
+        },
+        Age::Dusktide => AgeVisual {
+            rgb_scale: [0.78, 0.80, 1.05],
+            veil_rgba: [0.18, 0.19, 0.46, 0.20],
+            mote_rgba: [0.74, 0.76, 1.0, 0.36],
+            mote_count: 12,
+        },
+        Age::Seedtide => AgeVisual {
+            rgb_scale: [0.95, 1.06, 0.90],
+            veil_rgba: [0.46, 0.74, 0.40, 0.10],
+            mote_rgba: [0.82, 0.97, 0.56, 0.44],
+            mote_count: 12,
+        },
+        Age::Siltchorus => AgeVisual {
+            rgb_scale: [1.02, 0.94, 0.82],
+            veil_rgba: [0.66, 0.54, 0.36, 0.16],
+            mote_rgba: [0.84, 0.72, 0.52, 0.36],
+            mote_count: 14,
+        },
+        Age::Masonlight => AgeVisual {
+            rgb_scale: [1.05, 1.04, 1.02],
+            veil_rgba: [0.92, 0.90, 0.84, 0.08],
+            mote_rgba: [1.0, 0.98, 0.92, 0.28],
+            mote_count: 6,
+        },
+        Age::Hushfall => AgeVisual {
+            rgb_scale: [0.86, 0.90, 0.94],
+            veil_rgba: [0.58, 0.64, 0.70, 0.22],
+            mote_rgba: [0.84, 0.88, 0.92, 0.34],
+            mote_count: 10,
+        },
+        Age::Thawreach => AgeVisual {
+            rgb_scale: [1.07, 1.01, 0.88],
+            veil_rgba: [0.86, 0.76, 0.44, 0.12],
+            mote_rgba: [0.98, 0.92, 0.66, 0.40],
+            mote_count: 10,
+        },
+    }
+}
+
 pub fn styled_frame(
     state: &World,
     studio: &StudioAtlas,
@@ -153,20 +229,29 @@ fn world_frame(
     }
     let light = f32::from(weather.daylight_permille) / 1000.0;
     let lit = 0.52 + 0.48 * light;
+    let visual = age_visual(state.age());
     for q in &mut frame {
-        q.tr *= lit;
-        q.tg *= lit;
-        q.tb *= 0.58 + 0.42 * light;
-        q.br *= lit;
-        q.bg *= lit;
-        q.bb *= 0.58 + 0.42 * light;
+        q.tr = (q.tr * lit * visual.rgb_scale[0]).clamp(0.0, 1.0);
+        q.tg = (q.tg * lit * visual.rgb_scale[1]).clamp(0.0, 1.0);
+        q.tb = (q.tb * (0.58 + 0.42 * light) * visual.rgb_scale[2]).clamp(0.0, 1.0);
+        q.br = (q.br * lit * visual.rgb_scale[0]).clamp(0.0, 1.0);
+        q.bg = (q.bg * lit * visual.rgb_scale[1]).clamp(0.0, 1.0);
+        q.bb = (q.bb * (0.58 + 0.42 * light) * visual.rgb_scale[2]).clamp(0.0, 1.0);
     }
     if pressure < 3
-        && weather.fog_permille > 0
+        && (weather.fog_permille > 0 || visual.veil_rgba[3] > 0.0)
         && frame.len() < crate::view::MAX_FRAME_QUADS
         && !pane.contains(&0)
     {
-        let a = f32::from(weather.fog_permille) / 1000.0 * 0.23;
+        let fog_a = f32::from(weather.fog_permille) / 1000.0 * 0.23;
+        let va = visual.veil_rgba[3];
+        let a = (fog_a + va * 0.72).clamp(0.0, 0.42);
+        let [vr, vg, vb, _] = visual.veil_rgba;
+        let (r, g, b) = if va > 0.0 {
+            (vr, vg, vb)
+        } else {
+            (0.49, 0.61, 0.69)
+        };
         frame.push(LumenQuadInstance {
             x0: 0.0,
             y0: 0.0,
@@ -176,16 +261,53 @@ fn world_frame(
             v0: 0.0,
             u1: 0.0,
             v1: 0.0,
-            tr: 0.49,
-            tg: 0.61,
-            tb: 0.69,
-            ta: a * 0.35,
-            br: 0.44,
-            bg: 0.53,
-            bb: 0.60,
+            tr: r,
+            tg: g,
+            tb: b,
+            ta: a * 0.40,
+            br: r * 0.88,
+            bg: g * 0.88,
+            bb: b * 0.88,
             ba: a,
             flags: 0,
         });
+    }
+    if pressure < 3 && visual.mote_count > 0 && !pane.contains(&0) {
+        let [mr, mg, mb, ma] = visual.mote_rgba;
+        let (pw, ph) = (f32::from(pane[0]), f32::from(pane[1]));
+        let phase = (state.tick() % 256) as f32 + progress;
+        for i in 0..visual.mote_count {
+            if frame.len() >= crate::view::MAX_FRAME_QUADS {
+                break;
+            }
+            let fi = f32::from(i);
+            let sx = ((fi * 73.1 + phase * 1.9) % pw.max(1.0)).clamp(0.0, pw);
+            let sy = ((fi * 41.7 + phase * 2.8) % ph.max(1.0)).clamp(0.0, ph);
+            let (mw, mh) = if state.age() == crate::powers::Age::Veilrain {
+                (1.6, 8.0)
+            } else {
+                (3.0, 3.0)
+            };
+            frame.push(LumenQuadInstance {
+                x0: sx,
+                y0: sy,
+                x1: (sx + mw).min(pw),
+                y1: (sy + mh).min(ph),
+                u0: 0.0,
+                v0: 0.0,
+                u1: 0.0,
+                v1: 0.0,
+                tr: mr,
+                tg: mg,
+                tb: mb,
+                ta: ma,
+                br: mr * 0.88,
+                bg: mg * 0.88,
+                bb: mb * 0.88,
+                ba: ma * 0.72,
+                flags: 0,
+            });
+        }
     }
     frame
 }
@@ -1009,6 +1131,13 @@ impl WardglintCue {
     }
 }
 
+/// Presentation-only feedback for the latest accepted or rejected action.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActionOutcome {
+    pub accepted: bool,
+    pub summary: String,
+}
+
 /// Shared in-game overlay state. Gameplay mutations go through the same journal
 /// as the scripted/headless host, so menu actions survive save/reopen.
 pub struct WorldUi {
@@ -1024,6 +1153,7 @@ pub struct WorldUi {
     last_tick_at: std::time::Instant,
     segment_s: f32,
     wardglint_cue: Option<WardglintCue>,
+    last_outcome: Option<ActionOutcome>,
 }
 
 impl Default for WorldUi {
@@ -1041,6 +1171,7 @@ impl Default for WorldUi {
             last_tick_at: std::time::Instant::now(),
             segment_s: 0.0,
             wardglint_cue: None,
+            last_outcome: None,
         }
     }
 }
@@ -1140,6 +1271,17 @@ impl WorldUi {
 
     pub fn set_layer(&mut self, layer: crate::political::PoliticalLayer) {
         self.layer = layer;
+    }
+
+    pub fn last_outcome(&self) -> Option<&ActionOutcome> {
+        self.last_outcome.as_ref()
+    }
+
+    pub fn record_outcome(&mut self, accepted: bool, summary: impl Into<String>) {
+        self.last_outcome = Some(ActionOutcome {
+            accepted,
+            summary: summary.into(),
+        });
     }
 
     pub fn frame(
@@ -1244,6 +1386,50 @@ impl WorldUi {
                 );
             }
         }
+        if let Some(boss_id) = self.selected_boss {
+            if pressure < 3 && !pane.contains(&0) {
+                if let Some(enc) = state.calamities().encounters().iter().find(|e| {
+                    e.boss.id == boss_id
+                        && e.drive_intent().is_some()
+                        && e.boss.action_state != eidolith::boss_engine::BossActionState::Defeated
+                }) {
+                    let pitch = camera.pitch();
+                    let origin = camera.origin(pane);
+                    let cx = origin[0] + enc.boss.x * pitch;
+                    let cy = origin[1] + enc.boss.y * pitch;
+                    let r = (pitch * 0.95).clamp(4.0, 26.0);
+                    let t = 2.0f32;
+                    for [x0, y0, x1, y1] in [
+                        [cx - r, cy - r, cx + r, cy - r + t],
+                        [cx - r, cy + r - t, cx + r, cy + r],
+                        [cx - r, cy - r, cx - r + t, cy + r],
+                        [cx + r - t, cy - r, cx + r, cy + r],
+                    ] {
+                        if quads.len() < crate::view::MAX_FRAME_QUADS.saturating_sub(2000) {
+                            quads.push(LumenQuadInstance {
+                                x0: x0.max(0.0),
+                                y0: y0.max(0.0),
+                                x1: x1.min(f32::from(pane[0])),
+                                y1: y1.min(f32::from(pane[1])),
+                                u0: 0.0,
+                                v0: 0.0,
+                                u1: 0.0,
+                                v1: 0.0,
+                                tr: 0.99,
+                                tg: 0.72,
+                                tb: 0.24,
+                                ta: 0.92,
+                                br: 0.94,
+                                bg: 0.48,
+                                bb: 0.16,
+                                ba: 0.85,
+                                flags: 0,
+                            });
+                        }
+                    }
+                }
+            }
+        }
         let mut hud = self.hud;
         hud.set_age_cycle_enabled(state.age_cycle().is_some());
         hud.set_civic_expansion_enabled(state.civic_expansion());
@@ -1342,7 +1528,17 @@ impl WorldUi {
             }
             HudHit::Command(HudCommand::SetAge(age)) => {
                 self.cancel_wardglint();
-                return Ok(Tap::Action(journal.commit(state, Command::Age(age))?));
+                let receipt = journal.commit(state, Command::Age(age))?;
+                let changed = matches!(receipt, crate::journal::Receipt::Age(true));
+                self.record_outcome(
+                    true,
+                    if changed {
+                        format!("Age changed: {}", age.name())
+                    } else {
+                        format!("Age already {}", age.name())
+                    },
+                );
+                return Ok(Tap::Action(receipt));
             }
             HudHit::Outside => {}
         }
@@ -1670,9 +1866,56 @@ impl WorldUi {
                     .selected_boss
                     .or_else(|| crate::hud::drive_target(state, x, y))
                 else {
+                    self.record_outcome(false, "Release boss rejected: no calamity selected");
                     return Ok(Tap::Outside);
                 };
                 Command::ReleaseCalamity { id }
+            }
+            Action::MagmaVent => {
+                let brush = self
+                    .hud
+                    .brush()
+                    .map(|b| crate::journal::Brush {
+                        radius: b.radius.min(4),
+                        ..b
+                    })
+                    .unwrap_or(crate::journal::Brush {
+                        shape: crate::powers::BrushShape::Disk,
+                        radius: 2,
+                        intensity: crate::powers::Intensity::Steady,
+                    });
+                Command::MagmaVent { x, y, brush }
+            }
+            Action::CalamityBurst => {
+                let Some(id) = self
+                    .selected_boss
+                    .or_else(|| crate::hud::drive_target(state, x, y))
+                else {
+                    self.record_outcome(false, "Calamity burst rejected: possess a calamity first");
+                    return Ok(Tap::Outside);
+                };
+                let Some(enc) = state
+                    .calamities()
+                    .encounters()
+                    .iter()
+                    .find(|c| c.boss.id == id)
+                else {
+                    self.record_outcome(false, "Calamity burst rejected: calamity missing");
+                    return Ok(Tap::Outside);
+                };
+                let raw_dx = i32::from(x) - enc.boss.x.floor() as i32;
+                let raw_dy = i32::from(y) - enc.boss.y.floor() as i32;
+                let (dx, dy) = if raw_dx == 0 && raw_dy == 0 {
+                    match self.hud.direction() {
+                        crate::powers::Direction::North => (0, -1),
+                        crate::powers::Direction::East => (1, 0),
+                        crate::powers::Direction::South => (0, 1),
+                        crate::powers::Direction::West => (-1, 0),
+                    }
+                } else {
+                    (raw_dx.signum() as i8, raw_dy.signum() as i8)
+                };
+                Command::CalamityBurst { id, dx, dy }
             }
             Action::EditTrait(slot) => {
                 let Some(id) = crate::hud::creature_target(state, x, y) else {
@@ -1691,7 +1934,34 @@ impl WorldUi {
                 Command::Affliction { id, effect }
             }
         };
-        Ok(Tap::Action(journal.commit(state, action)?))
+        match journal.commit(state, action) {
+            Ok(receipt) => {
+                let summary = match receipt {
+                    crate::journal::Receipt::MagmaVent(r) => {
+                        format!("Magma vent: poured lava on {} tiles", r.changed)
+                    }
+                    crate::journal::Receipt::CalamityBurst(count) => {
+                        format!("Calamity burst: fired {count} swept shots")
+                    }
+                    crate::journal::Receipt::Driven => "Drive boss: steering calamity".into(),
+                    crate::journal::Receipt::Released => {
+                        self.selected_boss = None;
+                        "Release boss: returned to AI".into()
+                    }
+                    crate::journal::Receipt::Trait => "Trait edited: updated allele".into(),
+                    crate::journal::Receipt::Power(r) => {
+                        format!("Power applied: {} tiles changed", r.changed)
+                    }
+                    _ => format!("{:?}", receipt),
+                };
+                self.record_outcome(true, summary);
+                Ok(Tap::Action(receipt))
+            }
+            Err(err) => {
+                self.record_outcome(false, format!("Rejected: {err}"));
+                Err(err)
+            }
+        }
     }
 }
 

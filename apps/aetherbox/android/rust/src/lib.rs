@@ -33,6 +33,7 @@ const STEP_REFUSED: i32 = -2;
 const CHRONICLE_BYTES: usize = 32 * 1024;
 const CHRONICLE_TEXT: u32 = 4;
 const HISTORY_CSV: u32 = 5;
+const LAST_OUTCOME_TEXT: u32 = 6;
 const MAX_ATLAS_BYTES: usize = MAX_ATLAS_EDGE * MAX_ATLAS_EDGE * 4;
 const CUE_MS: u32 = 360;
 const CUE_SAMPLES: usize = CUE_MS as usize * (soundscape::SAMPLE_RATE as usize / 1_000) * 2;
@@ -504,6 +505,10 @@ pub unsafe extern "C" fn ab_android_prepare_export(p: *mut Host, kind: u32) -> u
             }
             HISTORY_CSV => observatory::chronicle_csv(&host.world, CHRONICLE_BYTES)
                 .ok().map(String::into_bytes),
+            LAST_OUTCOME_TEXT => host.ui.last_outcome().map(|o| {
+                let prefix = if o.accepted { "OK: " } else { "REJECTED: " };
+                format!("{prefix}{}", o.summary).into_bytes()
+            }),
             _ => None,
         }.filter(|bytes| !bytes.is_empty() && bytes.len()<=snapshots::MAX_PNG_BYTES)
          .unwrap_or_default();
@@ -2700,6 +2705,122 @@ mod tests {
             assert_ne!(good, reopened);
             ab_android_destroy(candidate);
             ab_android_destroy(owner);
+        }
+    }
+
+    #[test]
+    fn m4_outcome_export_ui_only_zero_journal_and_eight_slot_eth1_abi() {
+        let host = ab_android_create_sized(777, 3, false, 64);
+        assert!(!host.is_null());
+        unsafe {
+            let save = |p: *mut Host| {
+                let n = ab_android_save(p, ptr::null_mut(), 0);
+                let mut out = vec![0u8; n];
+                assert_eq!(ab_android_save(p, out.as_mut_ptr(), n), n);
+                out
+            };
+            let take_outcome = |p: *mut Host| {
+                let n = ab_android_prepare_export(p, LAST_OUTCOME_TEXT);
+                if n == 0 {
+                    return None;
+                }
+                let mut buf = vec![0u8; n];
+                assert_eq!(ab_android_take_export(p, buf.as_mut_ptr(), n), n);
+                String::from_utf8(buf).ok()
+            };
+
+            // Before any command, no outcome text is staged.
+            assert_eq!(take_outcome(host), None);
+
+            // UI-only pause toggle / inspect tap never writes journal entries.
+            let initial = save(host);
+            assert_eq!(ab_android_action(host, 320, 480, 5, 0., 0., 1.), 1);
+            assert_eq!(ab_android_action(host, 320, 480, 3, 160., 160., 1.), 5);
+            assert_eq!(save(host), initial);
+
+            // Recording accepted and rejected outcomes surfaces cleanly through kind=6
+            // without adding any JNI export.
+            own(host).unwrap().ui.record_outcome(true, "Age changed: Frostveil");
+            assert_eq!(
+                take_outcome(host).as_deref(),
+                Some("OK: Age changed: Frostveil")
+            );
+            own(host)
+                .unwrap()
+                .ui
+                .record_outcome(false, "Magma vent rejected: Bedrock");
+            assert_eq!(
+                take_outcome(host).as_deref(),
+                Some("REJECTED: Magma vent rejected: Bedrock")
+            );
+
+            // All 8 TraitSlots edit cleanly and export/import valid 228-byte ETH1,
+            // while forged bytes are rejected without mutating the journal.
+            let inner = own(host).unwrap();
+            let site = (24u16..40)
+                .flat_map(|y| (24u16..40).map(move |x| (x, y)))
+                .find(|&(x, y)| {
+                    inner.world.cell(x, y).is_some_and(|c| {
+                        c.material.is_solid() && c.water_mu == 0 && c.lava_mu == 0
+                    })
+                })
+                .unwrap();
+            inner
+                .journal
+                .commit(
+                    &mut inner.world,
+                    aetherbox::journal::Command::Terrain {
+                        x: site.0,
+                        y: site.1,
+                        tool: aetherbox::Tool::Paint(eidolith::entropy::EntropyMaterial::Soil),
+                    },
+                )
+                .unwrap();
+            let id = inner
+                .journal
+                .commit(
+                    &mut inner.world,
+                    aetherbox::journal::Command::Spawn {
+                        x: site.0,
+                        y: site.1,
+                        kind: aetherbox::bestiary::Kind::VerdantStag,
+                    },
+                )
+                .unwrap();
+            let aetherbox::journal::Receipt::Spawn(actor_id) = id else {
+                panic!("expected spawn");
+            };
+            for slot in aetherbox::trait_book::TraitSlot::ALL {
+                inner
+                    .journal
+                    .commit(
+                        &mut inner.world,
+                        aetherbox::journal::Command::Trait {
+                            id: actor_id,
+                            slot: slot as u8,
+                            value_permille: if slot == aetherbox::trait_book::TraitSlot::ThermalComfort {
+                                500
+                            } else {
+                                640
+                            },
+                        },
+                    )
+                    .unwrap();
+            }
+            inner.selected_creature = Some(actor_id);
+            inner.inspected = Some([site.0, site.1]);
+            let card_len = ab_android_prepare_export(host, 2);
+            assert_eq!(card_len, CARD_BYTES);
+            let mut card = vec![0u8; card_len];
+            assert_eq!(ab_android_take_export(host, card.as_mut_ptr(), card_len), card_len);
+            let token = inspected_token([site.0, site.1]);
+            let before_forged = save(host);
+            let mut forged = card.clone();
+            forged[card_len - 1] ^= 0xAA;
+            assert!(!ab_android_import_eth1(host, token, forged.as_ptr(), card_len));
+            assert_eq!(save(host), before_forged);
+
+            ab_android_destroy(host);
         }
     }
 }
