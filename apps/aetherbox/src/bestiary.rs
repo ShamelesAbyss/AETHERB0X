@@ -22,6 +22,9 @@ const LEGACY_RECORD: usize = 5 + ETH1_RECORD_BYTES;
 const LEGACY_HEADER: usize = 24;
 const RECORD: usize = LEGACY_RECORD + 5;
 const AFFLICTED_RECORD: usize = RECORD + 4;
+const IMPORT_RECORD: usize = AFFLICTED_RECORD + 8;
+const IMPORT_RECEIPT: usize = 16;
+const MAX_IMPORTS: usize = MAX_INDIVIDUALS;
 const HEADER: usize = LEGACY_HEADER + 8 + 6 * 4;
 const MAX_ENERGY: u16 = 1000;
 const MAX_HEALTH: u8 = 100;
@@ -118,6 +121,8 @@ pub enum BestiaryError {
     IncompatibleParents,
     InvalidGenome,
     InvalidTrait,
+    DuplicateImport,
+    ImportLimit,
     Immune,
     MissingIndividual,
     UnsupportedTaxon,
@@ -198,10 +203,10 @@ pub struct AfflictionContact {
 /// the individual as a citizen or allocate a settlement.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct UpliftCandidate {
-    pub id:u64,
-    pub kind:Kind,
-    pub lineage_id:u64,
-    pub intelligence_tier:u8,
+    pub id: u64,
+    pub kind: Kind,
+    pub lineage_id: u64,
+    pub intelligence_tier: u8,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -235,6 +240,8 @@ pub struct Bestiary {
     side: u16,
     next_id: u64,
     entries: BTreeMap<u64, Individual>,
+    // Durable even after an imported actor dies. Local ID -> source lineage.
+    imports: BTreeMap<u64, u64>,
 }
 
 impl Bestiary {
@@ -246,6 +253,7 @@ impl Bestiary {
             side,
             next_id: 1,
             entries: BTreeMap::new(),
+            imports: BTreeMap::new(),
         }
     }
 
@@ -306,41 +314,81 @@ impl Bestiary {
     /// Move an actual donor into one cardinally adjacent suitable tile.
     /// Unlike spawning, this preserves its original identity and the total
     /// population. The caller must pass the authoritative destination cell.
-    pub fn relocate(&mut self,id:u64,x:u16,y:u16,cell:EntropyCell)->Result<(),BestiaryError> {
-        if x>=self.side || y>=self.side {return Err(BestiaryError::Bounds);}
-        let c=self.entries.get(&id).ok_or(BestiaryError::MissingIndividual)?;
-        if u32::from(c.x.abs_diff(x))+u32::from(c.y.abs_diff(y))!=1 {
+    pub fn relocate(
+        &mut self,
+        id: u64,
+        x: u16,
+        y: u16,
+        cell: EntropyCell,
+    ) -> Result<(), BestiaryError> {
+        if x >= self.side || y >= self.side {
+            return Err(BestiaryError::Bounds);
+        }
+        let c = self
+            .entries
+            .get(&id)
+            .ok_or(BestiaryError::MissingIndividual)?;
+        if u32::from(c.x.abs_diff(x)) + u32::from(c.y.abs_diff(y)) != 1 {
             return Err(BestiaryError::InvalidMigration);
         }
-        if !c.kind.suitable(cell) {return Err(BestiaryError::Unsuitable);}
-        if self.entries.values().filter(|i|(i.x,i.y)==(x,y)).count()>=MAX_TILE_WILDLIFE {
+        if !c.kind.suitable(cell) {
+            return Err(BestiaryError::Unsuitable);
+        }
+        if self
+            .entries
+            .values()
+            .filter(|i| (i.x, i.y) == (x, y))
+            .count()
+            >= MAX_TILE_WILDLIFE
+        {
             return Err(BestiaryError::Occupied);
         }
-        let c=self.entries.get_mut(&id).expect("validated donor");
-        (c.x,c.y)=(x,y);
+        let c = self.entries.get_mut(&id).expect("validated donor");
+        (c.x, c.y) = (x, y);
         Ok(())
     }
 
     /// App-local eligibility for the supported Myceloid charter pattern.
     /// Civilization creation, costs, and one-time charter ownership are
     /// separate World rules. This check is expressly non-mutating.
-    pub fn can_uplift(&self,id:u64,x:u16,y:u16,cell:EntropyCell)->Result<UpliftCandidate,BestiaryError> {
-        if x>=self.side || y>=self.side {return Err(BestiaryError::Bounds);}
-        let c=self.entries.get(&id).ok_or(BestiaryError::MissingIndividual)?;
-        let org=c.organism();
-        if (c.x,c.y)!=(x,y) || !c.kind.suitable(cell) || thermal_quality(c,cell)==0 {
+    pub fn can_uplift(
+        &self,
+        id: u64,
+        x: u16,
+        y: u16,
+        cell: EntropyCell,
+    ) -> Result<UpliftCandidate, BestiaryError> {
+        if x >= self.side || y >= self.side {
+            return Err(BestiaryError::Bounds);
+        }
+        let c = self
+            .entries
+            .get(&id)
+            .ok_or(BestiaryError::MissingIndividual)?;
+        let org = c.organism();
+        if (c.x, c.y) != (x, y) || !c.kind.suitable(cell) || thermal_quality(c, cell) == 0 {
             return Err(BestiaryError::Unsuitable);
         }
-        if org.blueprint.plan!=BodyPlan::MyceloidBiped || org.intelligence_tier<1 {
+        if org.blueprint.plan != BodyPlan::MyceloidBiped || org.intelligence_tier < 1 {
             return Err(BestiaryError::IneligibleUplift);
         }
-        if c.age_ticks<120 || c.health<75 || c.energy<400 || c.affliction.is_some()
-            || !matches!(org.blueprint.stage,DevelopmentalStage::MatureAdult|DevelopmentalStage::Elder)
+        if c.age_ticks < 120
+            || c.health < 75
+            || c.energy < 400
+            || c.affliction.is_some()
+            || !matches!(
+                org.blueprint.stage,
+                DevelopmentalStage::MatureAdult | DevelopmentalStage::Elder
+            )
         {
             return Err(BestiaryError::UpliftNotReady);
         }
-        Ok(UpliftCandidate{id,kind:c.kind,lineage_id:org.blueprint.genome.lineage_id.0,
-            intelligence_tier:org.intelligence_tier})
+        Ok(UpliftCandidate {
+            id,
+            kind: c.kind,
+            lineage_id: org.blueprint.genome.lineage_id.0,
+            intelligence_tier: org.intelligence_tier,
+        })
     }
 
     fn check_site(
@@ -410,6 +458,57 @@ impl Bestiary {
         self.insert_new(kind, x, y, bp)
     }
 
+    /// Admit one portable specimen from another world without rewriting its
+    /// Ethelia key, genome or birth lineage. The app assigns a new local actor
+    /// ID and stage-appropriate starting vitals; ETH1 is not a live-vitals save.
+    pub fn import_eth1(
+        &mut self,
+        bytes: &[u8],
+        x: u16,
+        y: u16,
+        cell: EntropyCell,
+    ) -> Result<u64, BestiaryError> {
+        if bytes.len() != ETH1_RECORD_BYTES {
+            return Err(BestiaryError::InvalidGenome);
+        }
+        let bp = CreatureBlueprint::from_compact_bytes(bytes)
+            .map_err(|_| BestiaryError::InvalidGenome)?;
+        if bp.to_compact_bytes() != bytes {
+            return Err(BestiaryError::InvalidGenome);
+        }
+        let kind = u8::try_from(bp.key.species_ordinal)
+            .ok()
+            .and_then(Kind::from_byte)
+            .ok_or(BestiaryError::UnsupportedTaxon)?;
+        validate_import(kind, &bp, self.seed)?;
+        let lineage = bp.genome.lineage_id.0;
+        if self.imports.values().any(|&seen| seen == lineage)
+            || self
+                .entries
+                .values()
+                .any(|c| c.organism().blueprint.genome.lineage_id.0 == lineage)
+        {
+            return Err(BestiaryError::DuplicateImport);
+        }
+        if self.imports.len() >= MAX_IMPORTS {
+            return Err(BestiaryError::ImportLimit);
+        }
+        self.check_site(kind, x, y, cell)?;
+        let expressed = express_kind(kind, bp)?;
+        let optimum = (expressed.thermal_optimum_c * 10.0).round() as i32;
+        if (i32::from(cell.temp_d10) - optimum).abs() >= 230 {
+            return Err(BestiaryError::Unsuitable);
+        }
+        let age_ticks = if expressed.blueprint.stage == DevelopmentalStage::Elder {
+            lineage_lifespan(lineage) - 120
+        } else {
+            starting_age(expressed.blueprint.stage)
+        };
+        let id = self.insert_expressed(kind, x, y, expressed, age_ticks);
+        self.imports.insert(id, lineage);
+        Ok(id)
+    }
+
     pub fn breed(
         &mut self,
         a: u64,
@@ -455,7 +554,11 @@ impl Bestiary {
         let child = CreatureBlueprint::recombine_v2(
             &pa,
             &pb,
-            pa.key.for_individual(self.next_id),
+            EtheliaSeedKey {
+                world_seed: self.seed,
+                ..pa.key
+            }
+            .for_individual(self.next_id),
             DevelopmentalStage::Hatchling,
             CrossoverMode::Uniform,
             MutationPolicy {
@@ -475,9 +578,27 @@ impl Bestiary {
         y: u16,
         bp: CreatureBlueprint,
     ) -> Result<u64, BestiaryError> {
-        let id = self.next_id;
+        if self
+            .imports
+            .values()
+            .any(|&seen| seen == bp.genome.lineage_id.0)
+        {
+            return Err(BestiaryError::DuplicateImport);
+        }
         let expressed = express_kind(kind, bp)?;
         let age_ticks = starting_age(expressed.blueprint.stage);
+        Ok(self.insert_expressed(kind, x, y, expressed, age_ticks))
+    }
+
+    fn insert_expressed(
+        &mut self,
+        kind: Kind,
+        x: u16,
+        y: u16,
+        expressed: ExpressedOrganism,
+        age_ticks: u16,
+    ) -> u64 {
+        let id = self.next_id;
         self.entries.insert(
             id,
             Individual {
@@ -493,7 +614,7 @@ impl Bestiary {
             },
         );
         self.next_id += 1;
-        Ok(id)
+        id
     }
 
     pub fn losses(&self, kind: Kind) -> u32 {
@@ -756,9 +877,18 @@ impl Bestiary {
     /// ABG1 remains readable with its stage's default vitals.
     pub fn encode(&self) -> Vec<u8> {
         let timed = self.entries.values().any(|i| i.affliction.is_some());
-        let width = if timed { AFFLICTED_RECORD } else { RECORD };
-        let mut out = Vec::with_capacity(HEADER + width * self.entries.len());
-        out.extend_from_slice(if timed { b"ABG3" } else { b"ABG2" });
+        let imported = !self.imports.is_empty();
+        let (magic, width) = if imported {
+            (b"ABG4", IMPORT_RECORD)
+        } else if timed {
+            (b"ABG3", AFFLICTED_RECORD)
+        } else {
+            (b"ABG2", RECORD)
+        };
+        let mut out = Vec::with_capacity(
+            HEADER + width * self.entries.len() + self.imports.len() * IMPORT_RECEIPT,
+        );
+        out.extend_from_slice(magic);
         out.extend_from_slice(&self.seed.to_le_bytes());
         out.extend_from_slice(&self.side.to_le_bytes());
         out.extend_from_slice(&self.next_id.to_le_bytes());
@@ -775,7 +905,7 @@ impl Bestiary {
             out.extend_from_slice(&i.age_ticks.to_le_bytes());
             out.extend_from_slice(&i.energy.to_le_bytes());
             out.push(i.health);
-            if timed {
+            if timed || imported {
                 if let Some(a) = i.affliction {
                     out.extend_from_slice(&[
                         a.effect as u8 + 1,
@@ -787,6 +917,13 @@ impl Bestiary {
                     out.extend_from_slice(&[0; 4]);
                 }
             }
+            if imported {
+                out.extend_from_slice(&i.id.to_le_bytes());
+            }
+        }
+        for (&id, &lineage) in &self.imports {
+            out.extend_from_slice(&id.to_le_bytes());
+            out.extend_from_slice(&lineage.to_le_bytes());
         }
         out
     }
@@ -794,7 +931,7 @@ impl Bestiary {
     pub fn decode(bytes: &[u8], seed: u64, side: u16) -> Result<Self, BestiaryError> {
         let invalid = BestiaryError::InvalidSnapshot;
         if bytes.len() < LEGACY_HEADER
-            || bytes.len() > HEADER + MAX_INDIVIDUALS * AFFLICTED_RECORD
+            || bytes.len() > HEADER + MAX_INDIVIDUALS * IMPORT_RECORD + MAX_IMPORTS * IMPORT_RECEIPT
             || u64::from_le_bytes(bytes[4..12].try_into().map_err(|_| invalid)?) != seed
             || u16::from_le_bytes(bytes[12..14].try_into().map_err(|_| invalid)?) != side
             || !(16..=128).contains(&side)
@@ -805,16 +942,39 @@ impl Bestiary {
             b"ABG1" => (LEGACY_HEADER, LEGACY_RECORD),
             b"ABG2" => (HEADER, RECORD),
             b"ABG3" => (HEADER, AFFLICTED_RECORD),
+            b"ABG4" => (HEADER, IMPORT_RECORD),
             _ => return Err(invalid),
         };
         let next = u64::from_le_bytes(bytes[14..22].try_into().map_err(|_| invalid)?);
         let count = usize::from(u16::from_le_bytes(
             bytes[22..24].try_into().map_err(|_| invalid)?,
         ));
-        if next == 0 || count > MAX_INDIVIDUALS || bytes.len() != header + count * width {
+        let rows_end = header + count * width;
+        if next == 0 || count > MAX_INDIVIDUALS || bytes.len() < rows_end {
             return Err(invalid);
         }
         let mut bank = Self::new(seed, side);
+        let trailer = &bytes[rows_end..];
+        if width == IMPORT_RECORD {
+            if trailer.is_empty()
+                || trailer.len() % IMPORT_RECEIPT != 0
+                || trailer.len() / IMPORT_RECEIPT > MAX_IMPORTS
+            {
+                return Err(invalid);
+            }
+            let mut prior = 0;
+            for receipt in trailer.chunks_exact(IMPORT_RECEIPT) {
+                let id = u64::from_le_bytes(receipt[..8].try_into().map_err(|_| invalid)?);
+                let lineage = u64::from_le_bytes(receipt[8..].try_into().map_err(|_| invalid)?);
+                if id <= prior || id >= next || bank.imports.values().any(|&seen| seen == lineage) {
+                    return Err(invalid);
+                }
+                bank.imports.insert(id, lineage);
+                prior = id;
+            }
+        } else if !trailer.is_empty() {
+            return Err(invalid);
+        }
         if header == HEADER {
             bank.last_tick = u64::from_le_bytes(bytes[24..32].try_into().map_err(|_| invalid)?);
             for (i, record) in bytes[32..HEADER].chunks_exact(4).enumerate() {
@@ -833,19 +993,33 @@ impl Bestiary {
         }
         let mut prev = 0;
         let mut occupancy = BTreeMap::new();
-        for record in bytes[header..].chunks_exact(width) {
+        for record in bytes[header..rows_end].chunks_exact(width) {
             let kind = Kind::from_byte(record[0]).ok_or(invalid)?;
             let x = u16::from_le_bytes([record[1], record[2]]);
             let y = u16::from_le_bytes([record[3], record[4]]);
             let bp = CreatureBlueprint::from_compact_bytes(&record[5..LEGACY_RECORD])
                 .map_err(|_| invalid)?;
-            let id = bp.key.individual_ordinal;
+            let id = if width == IMPORT_RECORD {
+                u64::from_le_bytes(record[AFFLICTED_RECORD..].try_into().map_err(|_| invalid)?)
+            } else {
+                bp.key.individual_ordinal
+            };
+            let lineage = bp.genome.lineage_id.0;
+            if let Some(&expected_lineage) = bank.imports.get(&id) {
+                if expected_lineage != lineage || validate_import(kind, &bp, seed).is_err() {
+                    return Err(invalid);
+                }
+            } else if bp.key.world_seed != seed
+                || bp.key.individual_ordinal != id
+                || bank.imports.values().any(|&seen| seen == lineage)
+            {
+                return Err(invalid);
+            }
             let count = occupancy.entry((x, y)).or_insert(0usize);
             if x >= side
                 || y >= side
                 || id <= prev
                 || id >= next
-                || bp.key.world_seed != seed
                 || bp.key.species_ordinal != kind as u32
                 || bp.to_compact_bytes() != record[5..LEGACY_RECORD]
                 || *count >= MAX_TILE_WILDLIFE
@@ -866,8 +1040,8 @@ impl Bestiary {
             if energy > MAX_ENERGY || health == 0 || health > MAX_HEALTH {
                 return Err(invalid);
             }
-            let affliction = if width == AFFLICTED_RECORD {
-                decode_affliction(&record[RECORD..], kind, &bp)?
+            let affliction = if width >= AFFLICTED_RECORD {
+                decode_affliction(&record[RECORD..AFFLICTED_RECORD], kind, &bp)?
             } else {
                 None
             };
@@ -890,6 +1064,14 @@ impl Bestiary {
             prev = id;
         }
         if width == AFFLICTED_RECORD && !bank.entries.values().any(|i| i.affliction.is_some()) {
+            return Err(invalid);
+        }
+        let retired_imports = bank
+            .imports
+            .keys()
+            .filter(|id| !bank.entries.contains_key(id))
+            .count();
+        if retired_imports as u64 > bank.losses.iter().map(|&n| u64::from(n)).sum::<u64>() {
             return Err(invalid);
         }
         bank.next_id = next;
@@ -1019,7 +1201,34 @@ fn starting_age(stage: DevelopmentalStage) -> u16 {
 }
 
 fn lifespan(c: &Individual) -> u16 {
-    600 + (c.expressed.blueprint.genome.lineage_id.0 % 300) as u16
+    lineage_lifespan(c.expressed.blueprint.genome.lineage_id.0)
+}
+
+fn lineage_lifespan(lineage: u64) -> u16 {
+    600 + (lineage % 300) as u16
+}
+
+fn validate_import(kind: Kind, bp: &CreatureBlueprint, seed: u64) -> Result<(), BestiaryError> {
+    let (kingdom, plan, _) = kind.template();
+    if bp.key.world_seed == seed {
+        return Err(BestiaryError::DuplicateImport);
+    }
+    if bp.key.species_ordinal != kind as u32
+        || bp.key.individual_ordinal == 0
+        || bp.kingdom != kingdom
+        || bp.plan != plan
+        || !matches!(
+            bp.stage,
+            DevelopmentalStage::Hatchling
+                | DevelopmentalStage::Juvenile
+                | DevelopmentalStage::YoungAdult
+                | DevelopmentalStage::MatureAdult
+                | DevelopmentalStage::Elder
+        )
+    {
+        return Err(BestiaryError::UnsupportedTaxon);
+    }
+    Ok(())
 }
 
 fn age_stage(age: u16, max: u16) -> DevelopmentalStage {
@@ -1976,56 +2185,118 @@ mod tests {
 
     #[test]
     fn physical_recolonization_moves_one_original_donor_without_creation() {
-        let mut life=Bestiary::new(813,32);
-        let fish=EntropyCell{water_mu:700,..land()};
-        let id=life.spawn(Kind::AbyssShoal,12,12,fish).unwrap();
-        life.cast_affliction(id,AfflictionEffect::LanternSurge).unwrap();
-        let snapshot=life.encode();
-        assert_eq!(life.relocate(id,14,12,fish),Err(BestiaryError::InvalidMigration));
-        assert_eq!(life.relocate(id,13,13,fish),Err(BestiaryError::InvalidMigration));
-        assert_eq!(life.relocate(id,13,12,land()),Err(BestiaryError::Unsuitable));
-        assert_eq!(life.relocate(id,13,12,EntropyCell{burning:true,..fish}),Err(BestiaryError::Unsuitable));
-        assert_eq!(life.encode(),snapshot);
-        let mut donor=life.get(id).unwrap().clone();
-        (donor.x,donor.y)=(13,12);
-        life.relocate(id,13,12,fish).unwrap();
-        assert_eq!(life.get(id),Some(&donor));
-        assert_eq!(life.individuals().len(),1);
-        assert_eq!(life.next_id,2);
-        assert_eq!(Bestiary::decode(&life.encode(),813,32).unwrap(),life);
-        for _ in 0..3 {life.spawn(Kind::AbyssShoal,14,12,fish).unwrap();}
-        let before=life.encode();
-        assert_eq!(life.relocate(id,14,12,fish),Err(BestiaryError::Occupied));
-        assert_eq!(life.encode(),before);
+        let mut life = Bestiary::new(813, 32);
+        let fish = EntropyCell {
+            water_mu: 700,
+            ..land()
+        };
+        let id = life.spawn(Kind::AbyssShoal, 12, 12, fish).unwrap();
+        life.cast_affliction(id, AfflictionEffect::LanternSurge)
+            .unwrap();
+        let snapshot = life.encode();
+        assert_eq!(
+            life.relocate(id, 14, 12, fish),
+            Err(BestiaryError::InvalidMigration)
+        );
+        assert_eq!(
+            life.relocate(id, 13, 13, fish),
+            Err(BestiaryError::InvalidMigration)
+        );
+        assert_eq!(
+            life.relocate(id, 13, 12, land()),
+            Err(BestiaryError::Unsuitable)
+        );
+        assert_eq!(
+            life.relocate(
+                id,
+                13,
+                12,
+                EntropyCell {
+                    burning: true,
+                    ..fish
+                }
+            ),
+            Err(BestiaryError::Unsuitable)
+        );
+        assert_eq!(life.encode(), snapshot);
+        let mut donor = life.get(id).unwrap().clone();
+        (donor.x, donor.y) = (13, 12);
+        life.relocate(id, 13, 12, fish).unwrap();
+        assert_eq!(life.get(id), Some(&donor));
+        assert_eq!(life.individuals().len(), 1);
+        assert_eq!(life.next_id, 2);
+        assert_eq!(Bestiary::decode(&life.encode(), 813, 32).unwrap(), life);
+        for _ in 0..3 {
+            life.spawn(Kind::AbyssShoal, 14, 12, fish).unwrap();
+        }
+        let before = life.encode();
+        assert_eq!(
+            life.relocate(id, 14, 12, fish),
+            Err(BestiaryError::Occupied)
+        );
+        assert_eq!(life.encode(), before);
     }
 
     #[test]
     fn uplift_checks_actual_stage_energy_morphology_and_terrain_without_mutation() {
-        let seed=501;
-        let mut life=Bestiary::new(seed,32);
-        let id=life.spawn(Kind::LanternMycelith,5,5,land()).unwrap();
-        let org=life.get(id).unwrap().organism();
-        assert!(org.intelligence_tier>=1);
-        let cell=EntropyCell{temp_d10:(org.thermal_optimum_c*10.0).round() as i16,..land()};
-        assert_eq!(life.can_uplift(id,5,5,cell),Err(BestiaryError::UpliftNotReady));
-        for tick in 1..=24 {life.step(tick,|x,y|((x,y)==(5,5)).then_some(cell));}
-        let creature=life.get(id).unwrap();
-        assert_eq!(creature.age_ticks,120);
-        let before=life.encode();
-        let expected=UpliftCandidate{id,kind:Kind::LanternMycelith,lineage_id:creature.organism().blueprint.genome.lineage_id.0,
-            intelligence_tier:creature.organism().intelligence_tier};
-        assert_eq!(life.can_uplift(id,5,5,cell),Ok(expected));
-        assert_eq!(life.can_uplift(id,6,5,cell),Err(BestiaryError::Unsuitable));
-        assert_eq!(life.can_uplift(id,5,5,EntropyCell{water_mu:400,..cell}),Err(BestiaryError::Unsuitable));
-        assert_eq!(life.encode(),before);
-        let mut cold=Bestiary::decode(&before,seed,32).unwrap();
-        assert_eq!(cold.can_uplift(id,5,5,cell),Ok(expected));
-        cold.cast_affliction(id,AfflictionEffect::LanternSurge).unwrap();
-        assert_eq!(cold.can_uplift(id,5,5,cell),Err(BestiaryError::UpliftNotReady));
-        cold.cast_affliction(id,AfflictionEffect::Clear).unwrap();
-        assert_eq!(cold.can_uplift(id,5,5,cell),Ok(expected));
-        let stag=cold.spawn(Kind::VerdantStag,5,5,cell).unwrap();
-        assert_eq!(cold.can_uplift(stag,5,5,cell),Err(BestiaryError::IneligibleUplift));
+        let seed = 501;
+        let mut life = Bestiary::new(seed, 32);
+        let id = life.spawn(Kind::LanternMycelith, 5, 5, land()).unwrap();
+        let org = life.get(id).unwrap().organism();
+        assert!(org.intelligence_tier >= 1);
+        let cell = EntropyCell {
+            temp_d10: (org.thermal_optimum_c * 10.0).round() as i16,
+            ..land()
+        };
+        assert_eq!(
+            life.can_uplift(id, 5, 5, cell),
+            Err(BestiaryError::UpliftNotReady)
+        );
+        for tick in 1..=24 {
+            life.step(tick, |x, y| ((x, y) == (5, 5)).then_some(cell));
+        }
+        let creature = life.get(id).unwrap();
+        assert_eq!(creature.age_ticks, 120);
+        let before = life.encode();
+        let expected = UpliftCandidate {
+            id,
+            kind: Kind::LanternMycelith,
+            lineage_id: creature.organism().blueprint.genome.lineage_id.0,
+            intelligence_tier: creature.organism().intelligence_tier,
+        };
+        assert_eq!(life.can_uplift(id, 5, 5, cell), Ok(expected));
+        assert_eq!(
+            life.can_uplift(id, 6, 5, cell),
+            Err(BestiaryError::Unsuitable)
+        );
+        assert_eq!(
+            life.can_uplift(
+                id,
+                5,
+                5,
+                EntropyCell {
+                    water_mu: 400,
+                    ..cell
+                }
+            ),
+            Err(BestiaryError::Unsuitable)
+        );
+        assert_eq!(life.encode(), before);
+        let mut cold = Bestiary::decode(&before, seed, 32).unwrap();
+        assert_eq!(cold.can_uplift(id, 5, 5, cell), Ok(expected));
+        cold.cast_affliction(id, AfflictionEffect::LanternSurge)
+            .unwrap();
+        assert_eq!(
+            cold.can_uplift(id, 5, 5, cell),
+            Err(BestiaryError::UpliftNotReady)
+        );
+        cold.cast_affliction(id, AfflictionEffect::Clear).unwrap();
+        assert_eq!(cold.can_uplift(id, 5, 5, cell), Ok(expected));
+        let stag = cold.spawn(Kind::VerdantStag, 5, 5, cell).unwrap();
+        assert_eq!(
+            cold.can_uplift(stag, 5, 5, cell),
+            Err(BestiaryError::IneligibleUplift)
+        );
     }
 
     #[test]
@@ -2096,5 +2367,127 @@ mod tests {
         );
         assert_eq!(restored.model().migrations, lab.model().migrations);
         assert_eq!(restored.donor(), lab.donor());
+    }
+
+    #[test]
+    fn foreign_eth1_keeps_genome_with_local_identity_and_no_reimport() {
+        let mut source = Bestiary::new(53, 32);
+        let foreign_id = source.spawn(Kind::VerdantStag, 3, 3, land()).unwrap();
+        let source_blueprint = &source.get(foreign_id).unwrap().organism().blueprint;
+        let packet = source_blueprint.to_compact_bytes();
+        let fitted = EntropyCell {
+            temp_d10: (source.get(foreign_id).unwrap().organism().thermal_optimum_c * 10.0).round()
+                as i16,
+            ..land()
+        };
+
+        let mut target = Bestiary::new(801, 32);
+        target.spawn(Kind::VerdantStag, 3, 3, fitted).unwrap();
+        let native = target.encode();
+        assert!(native.starts_with(b"ABG2"));
+        assert_eq!(
+            target.import_eth1(
+                &packet,
+                4,
+                3,
+                EntropyCell {
+                    burning: true,
+                    ..fitted
+                }
+            ),
+            Err(BestiaryError::Unsuitable)
+        );
+        assert_eq!(
+            target.import_eth1(&packet[..packet.len() - 1], 4, 3, fitted),
+            Err(BestiaryError::InvalidGenome)
+        );
+        assert_eq!(target.encode(), native);
+
+        let local_id = target.import_eth1(&packet, 4, 3, fitted).unwrap();
+        assert_eq!(local_id, 2);
+        assert_ne!(local_id, foreign_id);
+        assert_eq!(
+            target
+                .get(local_id)
+                .unwrap()
+                .organism()
+                .blueprint
+                .to_compact_bytes(),
+            packet
+        );
+        let saved = target.encode();
+        assert!(saved.starts_with(b"ABG4"));
+        let mut reopened = Bestiary::decode(&saved, 801, 32).unwrap();
+        assert_eq!(reopened.encode(), saved);
+        assert_eq!(
+            reopened.import_eth1(&packet, 5, 3, fitted),
+            Err(BestiaryError::DuplicateImport)
+        );
+        assert_eq!(reopened.encode(), saved);
+        let mut wrong_receipt = saved.clone();
+        *wrong_receipt.last_mut().unwrap() ^= 0x20;
+        assert_eq!(
+            Bestiary::decode(&wrong_receipt, 801, 32),
+            Err(BestiaryError::InvalidSnapshot)
+        );
+
+        target
+            .cast_affliction(local_id, AfflictionEffect::LanternSurge)
+            .unwrap();
+        reopened
+            .cast_affliction(local_id, AfflictionEffect::LanternSurge)
+            .unwrap();
+        assert_eq!(Bestiary::decode(&target.encode(), 801, 32).unwrap(), target);
+        for tick in 1..=200 {
+            let hazard = EntropyCell {
+                burning: true,
+                ..fitted
+            };
+            assert_eq!(
+                target.step(tick, |_, _| Some(hazard)),
+                reopened.step(tick, |_, _| Some(hazard))
+            );
+        }
+        assert!(target.get(local_id).is_none());
+        assert_eq!(target.encode(), reopened.encode());
+        let extinct = target.encode();
+        let mut cold = Bestiary::decode(&extinct, 801, 32).unwrap();
+        assert_eq!(
+            cold.import_eth1(&packet, 4, 3, fitted),
+            Err(BestiaryError::DuplicateImport)
+        );
+        assert_eq!(cold.encode(), extinct);
+        assert_eq!(
+            source.import_eth1(&packet, 7, 3, fitted),
+            Err(BestiaryError::DuplicateImport)
+        );
+    }
+
+    #[test]
+    fn compatible_imported_parents_produce_a_native_child_with_original_lineages() {
+        let mut source = Bestiary::new(177, 32);
+        let mut target = Bestiary::new(201, 32);
+        let mut ids = Vec::new();
+        let mut lineages = Vec::new();
+        for x in [2, 3] {
+            let id = source.spawn(Kind::VerdantStag, x, 3, land()).unwrap();
+            let parent = source.get(id).unwrap().organism();
+            let site = EntropyCell {
+                temp_d10: (parent.thermal_optimum_c * 10.0).round() as i16,
+                ..land()
+            };
+            ids.push(
+                target
+                    .import_eth1(&parent.blueprint.to_compact_bytes(), x, 3, site)
+                    .unwrap(),
+            );
+            lineages.push(parent.blueprint.genome.lineage_id);
+        }
+        let child = target.breed(ids[0], ids[1], 2, 3, land()).unwrap();
+        let child = &target.get(child).unwrap().organism().blueprint;
+        assert_eq!(child.key.world_seed, 201);
+        assert_eq!(child.genome.parent_a, Some(lineages[0]));
+        assert_eq!(child.genome.parent_b, Some(lineages[1]));
+        assert_eq!(Bestiary::decode(&target.encode(), 201, 32).unwrap(), target);
     }
 }

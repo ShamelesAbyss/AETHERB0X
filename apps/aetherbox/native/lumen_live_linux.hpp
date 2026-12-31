@@ -14,6 +14,7 @@ class LiveWorld {
     std::unique_ptr<aetherbox::SoundSink> sound_;
     Clock::time_point next_sound_{};
     Clock::time_point next_ambience_{};
+    Clock::time_point next_motion_{};
     static constexpr const char* cultures_[]{"human","dwarf","elf","orc"};
     static constexpr const char* ages_[]{"Stillglass","Veilrain","Amberwane","Frostveil","Dusktide",
         "Seedtide","Siltchorus","Masonlight","Hushfall","Thawreach"};
@@ -288,6 +289,10 @@ public:
             if (sound_ && running_ && Clock::now() >= next_ambience_) {
                 consumeSound(*sound_,"AMBIENCE 1000");
                 next_ambience_=Clock::now()+std::chrono::milliseconds(1200);
+            }
+            if (running_ && Clock::now() >= next_motion_) {
+                dirty=true;
+                next_motion_=Clock::now()+std::chrono::milliseconds(34);
             }
         }
         fresh_ = (flags & 0x200u) == 0 || !w || !h;

@@ -165,6 +165,7 @@ pub struct Hud {
     direction: Direction,
     brush: Option<Brush>,
     paused: bool,
+    accessibility_scale_tenths: Option<u8>,
 }
 impl Default for Hud {
     fn default() -> Self {
@@ -176,6 +177,7 @@ impl Default for Hud {
             direction: Direction::East,
             brush: None,
             paused: true,
+            accessibility_scale_tenths: None,
         }
     }
 }
@@ -216,6 +218,70 @@ struct Layout {
     backing: Rect,
     buttons: Vec<Button>,
 }
+const MIN_LOGICAL: [u16; 2] = [144, 116];
+
+#[derive(Clone, Copy)]
+struct HudTransform {
+    logical: [u16; 2],
+    offset: [u16; 2],
+    scale: f32,
+}
+impl HudTransform {
+    fn new(pane: [u16; 2], override_tenths: Option<u8>) -> Option<Self> {
+        if pane[0] < MIN_LOGICAL[0] || pane[1] < MIN_LOGICAL[1] {
+            return None;
+        }
+        let auto = f32::from(pane[0].min(pane[1])) / 700.0;
+        let desired = override_tenths
+            .map_or(auto, |q| f32::from(q) / 10.0)
+            .clamp(1.0, 2.8);
+        let fit = (f32::from(pane[0]) / f32::from(MIN_LOGICAL[0]))
+            .min(f32::from(pane[1]) / f32::from(MIN_LOGICAL[1]));
+        let scale = desired.min(fit);
+        let logical = std::array::from_fn(|axis| {
+            ((f32::from(pane[axis]) / scale).floor() as u16).max(MIN_LOGICAL[axis])
+        });
+        let slack: [u16; 2] = std::array::from_fn(|axis| {
+            pane[axis].saturating_sub((f32::from(logical[axis]) * scale).round() as u16)
+        });
+        // Keep the menu centered and pinned to the same bottom edge, even
+        // when physical extent divided by scale leaves a spare pixel.
+        Some(Self {
+            logical,
+            offset: [slack[0] / 2, slack[1]],
+            scale,
+        })
+    }
+
+    fn edge(self, axis: usize, logical: f32) -> f32 {
+        (logical * self.scale).round() + f32::from(self.offset[axis])
+    }
+
+    fn rect(self, r: Rect) -> Rect {
+        let (x, y) = (
+            self.edge(0, r.x.into()) as u16,
+            self.edge(1, r.y.into()) as u16,
+        );
+        let (right, bottom) = (
+            self.edge(0, (r.x + r.w).into()) as u16,
+            self.edge(1, (r.y + r.h).into()) as u16,
+        );
+        Rect {
+            x,
+            y,
+            w: right - x,
+            h: bottom - y,
+        }
+    }
+
+    fn quad(self, q: &mut LumenQuadInstance) {
+        q.x0 = self.edge(0, q.x0);
+        q.x1 = self.edge(0, q.x1);
+        q.y0 = self.edge(1, q.y0);
+        q.y1 = self.edge(1, q.y1);
+    }
+}
+
 type Entry = (Target, &'static str);
 
 fn entries(category: Category, paused: bool) -> Vec<Entry> {
@@ -346,7 +412,38 @@ impl Hud {
         })
     }
 
+    /// Override automatic short-side scaling. Finite values quantize to
+    /// tenths in 1.0..=2.8; None restores automatic sizing. Compact surfaces
+    /// may constrain the effective scale to retain working controls.
+    pub fn set_accessibility_scale(&mut self, scale: Option<f32>) {
+        match scale {
+            None => self.accessibility_scale_tenths = None,
+            Some(v) if v.is_finite() => {
+                self.accessibility_scale_tenths = Some((v.clamp(1.0, 2.8) * 10.0).round() as u8)
+            }
+            Some(_) => {}
+        }
+    }
+
+    pub fn effective_scale(self, pane: [u16; 2]) -> f32 {
+        self.transform(pane).map_or(1.0, |t| t.scale)
+    }
+
+    fn transform(self, pane: [u16; 2]) -> Option<HudTransform> {
+        HudTransform::new(pane, self.accessibility_scale_tenths)
+    }
+
     fn layout(self, pane: [u16; 2]) -> Option<Layout> {
+        let transform = self.transform(pane)?;
+        let mut layout = self.logical_layout(transform.logical)?;
+        layout.backing = transform.rect(layout.backing);
+        for b in &mut layout.buttons {
+            b.rect = transform.rect(b.rect);
+        }
+        Some(layout)
+    }
+
+    fn logical_layout(self, pane: [u16; 2]) -> Option<Layout> {
         let [w, h] = pane;
         if w < 144 || h < 116 {
             return None;
@@ -540,13 +637,13 @@ impl Hud {
                 self.brush = Some(brush);
             }
             Target::Next => {
-                let count = page_capacity(pane);
+                let count = page_capacity(self.transform(pane).expect("visible layout").logical);
                 let pages =
                     (entries(self.category, self.paused).len().saturating_sub(1) / count) + 1;
                 self.page = (self.page.min(pages - 1) + 1) % pages;
             }
             Target::Prev => {
-                let count = page_capacity(pane);
+                let count = page_capacity(self.transform(pane).expect("visible layout").logical);
                 let pages =
                     (entries(self.category, self.paused).len().saturating_sub(1) / count) + 1;
                 self.page = (self.page.min(pages - 1) + pages - 1) % pages;
@@ -635,7 +732,10 @@ impl Hud {
     }
 
     pub fn build(self, pane: [u16; 2], age: Age, quads: &mut Vec<LumenQuadInstance>) -> usize {
-        let Some(layout) = self.layout(pane) else {
+        let Some(transform) = self.transform(pane) else {
+            return 0;
+        };
+        let Some(layout) = self.logical_layout(transform.logical) else {
             return 0;
         };
         let start = quads.len();
@@ -687,6 +787,9 @@ impl Hud {
                     [0.78, 0.87, 0.93, 1.0]
                 },
             );
+        }
+        for quad in &mut quads[start..] {
+            transform.quad(quad);
         }
         quads.len() - start
     }
@@ -1211,5 +1314,76 @@ mod tests {
             ActionResult::Control(ControlRequest::Release { id: flint })
         );
         assert_eq!(w.canonical_bytes().unwrap(), state);
+    }
+    #[test]
+    fn fold_scaling_improves_real_glyphs_and_preserves_exact_tap_bounds() {
+        let mut hud = Hud::default();
+        let cover = [1080, 2320];
+        let fold = [2152, 2076];
+        let compact = [144, 116];
+        assert_eq!(hud.effective_scale(compact), 1.0);
+        assert!(hud.effective_scale(cover) > 1.45);
+        assert_eq!(hud.effective_scale(fold), 2.8);
+
+        let logical = [670, 600];
+        let mut small = Vec::new();
+        let mut large = Vec::new();
+        hud.build(logical, Age::Stillglass, &mut small);
+        hud.build(fold, Age::Stillglass, &mut large);
+        let thickest_glyph = |quads: &[LumenQuadInstance]| {
+            quads
+                .iter()
+                .filter(|q| q.tr == 0.78 || q.tr == 0.84)
+                .map(|q| (q.y1 - q.y0) as u16)
+                .max()
+                .unwrap()
+        };
+        assert_eq!(thickest_glyph(&small), 2);
+        assert!(thickest_glyph(&large) >= 5);
+        assert!(large.iter().all(|q| [q.x0, q.y0, q.x1, q.y1]
+            .into_iter()
+            .all(|edge| edge.fract() == 0.0)));
+        assert!(large.iter().all(|q| q.x0 >= 0.0
+            && q.y0 >= 0.0
+            && q.x1 <= f32::from(fold[0])
+            && q.y1 <= f32::from(fold[1])));
+
+        for pane in [compact, cover, fold] {
+            for cat in Category::ALL {
+                let layout = hud.layout(pane).unwrap();
+                let b = layout
+                    .buttons
+                    .iter()
+                    .find(|b| matches!(b.target,Target::Category(c) if c==cat))
+                    .unwrap();
+                let mut frame = Vec::new();
+                hud.build(pane, Age::Stillglass, &mut frame);
+                assert!(frame.iter().any(|q| q.x0 == f32::from(b.rect.x)
+                    && q.y0 == f32::from(b.rect.y)
+                    && q.x1 == f32::from(b.rect.x + b.rect.w)
+                    && q.y1 == f32::from(b.rect.y + b.rect.h)));
+                assert_eq!(
+                    hud.tap(
+                        pane,
+                        f32::from(layout.backing.x),
+                        f32::from(layout.backing.y) - 0.5
+                    ),
+                    HudHit::Outside
+                );
+                assert_eq!(
+                    hud.tap(pane, f32::from(b.rect.x), f32::from(b.rect.y)),
+                    HudHit::Consumed
+                );
+                assert_eq!(hud.category(), cat);
+            }
+        }
+        hud.set_accessibility_scale(Some(1.3));
+        assert_eq!(hud.effective_scale(fold), 1.3);
+        hud.set_accessibility_scale(Some(f32::NAN));
+        assert_eq!(hud.effective_scale(fold), 1.3);
+        hud.set_accessibility_scale(Some(10.0));
+        assert_eq!(hud.effective_scale(compact), 1.0);
+        hud.set_accessibility_scale(None);
+        assert_eq!(hud.effective_scale(fold), 2.8);
     }
 }

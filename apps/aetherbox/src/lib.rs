@@ -7,6 +7,7 @@ pub mod civilizations;
 pub mod hud;
 pub mod industry;
 pub mod journal;
+pub mod motion;
 pub mod observatory;
 pub mod political;
 pub mod population;
@@ -51,6 +52,7 @@ pub enum WorldError {
     CalamityRejected(calamities::CalamityError),
     CharterRejected,
     PopulationRejected(population::PopulationError),
+    DecreeRejected(civilizations::DecreeError),
     Atlas(AtlasError),
     Entropy(EntropyError),
     Chronos(ChronosError),
@@ -303,7 +305,30 @@ impl World {
         let cell = self.cell(x, y).ok_or(WorldError::OutOfBounds)?;
         self.bestiary
             .relocate(id, x, y, cell)
-            .map_err(WorldError::TraitRejected)
+            .map_err(WorldError::TraitRejected)?;
+        self.previous_animals.remove(&id);
+        Ok(())
+    }
+
+    pub fn import_creature(&mut self, card: &[u8], x: u16, y: u16) -> Result<u64, WorldError> {
+        if self.population.is_some() {
+            return Err(WorldError::TraitRejected(bestiary::BestiaryError::Capacity));
+        }
+        let cell = self.cell(x, y).ok_or(WorldError::OutOfBounds)?;
+        let id = self
+            .bestiary
+            .import_eth1(card, x, y, cell)
+            .map_err(WorldError::TraitRejected)?;
+        if let Some(unit) = self.bestiary.get(id) {
+            self.note_sound(
+                x,
+                soundscape::EventKind::Creature {
+                    species: unit.kind as u32,
+                    individual: id,
+                },
+            );
+        }
+        Ok(id)
     }
 
     /// A verified living lineage may charter one fungal town. This is a divine
@@ -400,6 +425,17 @@ impl World {
 
     pub fn civilizations(&self) -> &civilizations::Civilizations {
         &self.civilizations
+    }
+
+    pub fn decree(
+        &mut self,
+        a: u32,
+        b: u32,
+        kind: civilizations::Decree,
+    ) -> Result<(), WorldError> {
+        self.civilizations
+            .decree(a, b, kind)
+            .map_err(WorldError::DecreeRejected)
     }
 
     pub fn industry(&self) -> &industry::Industry {

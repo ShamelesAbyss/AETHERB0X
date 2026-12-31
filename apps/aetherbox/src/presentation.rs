@@ -8,7 +8,7 @@ pub fn styled_frame(
     camera: Camera,
     pane: [u16; 2],
 ) -> Vec<LumenQuadInstance> {
-    world_frame(state, studio, camera, pane, 0)
+    world_frame(state, studio, camera, pane, 0, 1.0)
 }
 
 fn world_frame(
@@ -17,6 +17,7 @@ fn world_frame(
     camera: Camera,
     pane: [u16; 2],
     pressure: u8,
+    progress: f32,
 ) -> Vec<LumenQuadInstance> {
     let mut frame = crate::studio_view::build_studio_frame(
         state.side(),
@@ -24,7 +25,7 @@ fn world_frame(
         pane,
         Some(studio),
         |x, y| state.cell(x, y),
-        visible_overlays(state, camera, pane),
+        visible_overlays(state, camera, pane, progress),
     );
     let weather = state.age().weather();
     if pressure < 3 {
@@ -43,7 +44,7 @@ fn world_frame(
             state.side(),
             camera,
             pane,
-            (state.tick() % 8000) as f32 / 8.0,
+            ((state.tick() % 8000) as f32 + progress) / 8.0,
             |x, y| state.cell(x, y),
             &mut frame,
         );
@@ -91,6 +92,10 @@ fn world_frame(
 }
 
 pub fn scene_overlays(state: &World) -> Vec<crate::studio_view::StudioOverlay> {
+    phased_overlays(state, 1.0)
+}
+
+fn phased_overlays(state: &World, progress: f32) -> Vec<crate::studio_view::StudioOverlay> {
     use crate::{civilizations::Culture, studio::StudioFrame as F, studio_view::StudioOverlay};
     let civ = state.civilizations();
     let mut overlays = Vec::new();
@@ -162,20 +167,36 @@ pub fn scene_overlays(state: &World) -> Vec<crate::studio_view::StudioOverlay> {
         let old = state
             .animal_previous_tile(animal.id)
             .unwrap_or((animal.x, animal.y));
-        let moving = old != (animal.x, animal.y);
+        let tick = state.tick();
+        let stable_id = (4u64 << 60) | animal.id;
+        use crate::motion::{MotionObservation, MotionTrack};
+        let previous = MotionObservation {
+            id: stable_id,
+            epoch: 0,
+            tick: tick.saturating_sub(1),
+            tile: [old.0, old.1],
+            discontinuity: false,
+        };
+        let mut path = MotionTrack::new(previous);
+        path.observe(MotionObservation {
+            tick,
+            tile: [animal.x, animal.y],
+            ..previous
+        });
+        let p = path.frame(progress, progress >= 1.0);
         let o = animal.organism();
         let vigor = 0.74 + f32::from(animal.health) / u8::MAX as f32 * 0.26;
         let size = (0.87 + 0.15 * o.body_scale).clamp(0.8, 1.4);
         overlays.push(StudioOverlay {
             frame,
             motion: Some(motion),
-            moving,
-            phase: (state.tick() & 7) as u8,
-            feet: [f32::from(animal.x) + 0.5, f32::from(animal.y) + 0.95],
+            moving: p.moving,
+            phase: p.phase,
+            feet: [p.feet[0], p.feet[1] + 0.45],
             size_tiles: size,
-            facing_left: animal.x < old.0,
+            facing_left: p.facing_left,
             tint: [vigor, vigor, vigor, 1.0],
-            stable_id: (4u64 << 60) | animal.id,
+            stable_id,
         });
     }
     use crate::calamities::CalamityKind;
@@ -236,9 +257,10 @@ fn visible_overlays(
     state: &World,
     camera: Camera,
     pane: [u16; 2],
+    progress: f32,
 ) -> Vec<crate::studio_view::StudioOverlay> {
     use crate::{studio::StudioFrame, studio_view::StudioOverlay};
-    let mut out = scene_overlays(state);
+    let mut out = phased_overlays(state, progress);
     let Some(population) = state.population() else {
         return out;
     };
@@ -302,6 +324,9 @@ pub struct WorldUi {
     selected_boss: Option<u32>,
     frame_cpu_us: Option<u64>,
     start: std::time::Instant,
+    last_tick: u64,
+    last_tick_at: std::time::Instant,
+    segment_s: f32,
 }
 
 impl Default for WorldUi {
@@ -314,6 +339,9 @@ impl Default for WorldUi {
             selected_boss: None,
             frame_cpu_us: None,
             start: std::time::Instant::now(),
+            last_tick: 0,
+            last_tick_at: std::time::Instant::now(),
+            segment_s: 0.0,
         }
     }
 }
@@ -345,7 +373,7 @@ impl WorldUi {
         camera: Camera,
         pane: [u16; 2],
     ) -> Vec<LumenQuadInstance> {
-        self.frame_with_pressure(state, studio, camera, pane, 0)
+        self.frame_with_pressure(state, studio, camera, pane, 0, 1.0)
     }
 
     pub fn frame_budgeted(
@@ -368,7 +396,32 @@ impl WorldUi {
             ..Default::default()
         };
         let decision = state.presentation_budget(us, Some(host));
-        let result = self.frame_with_pressure(state, studio, camera, pane, decision.pressure_level);
+        if state.tick() != self.last_tick {
+            self.segment_s = if state.tick() == self.last_tick.saturating_add(1) && !self.paused {
+                before
+                    .duration_since(self.last_tick_at)
+                    .as_secs_f32()
+                    .clamp(0.016, 0.25)
+            } else {
+                0.0
+            };
+            self.last_tick = state.tick();
+            self.last_tick_at = before;
+        }
+        let progress = if self.paused || self.segment_s <= 0.0 {
+            1.0
+        } else {
+            (before.duration_since(self.last_tick_at).as_secs_f32() / self.segment_s)
+                .clamp(0.0, 1.0)
+        };
+        let result = self.frame_with_pressure(
+            state,
+            studio,
+            camera,
+            pane,
+            decision.pressure_level,
+            progress,
+        );
         self.frame_cpu_us = Some(before.elapsed().as_micros().min(u128::from(u64::MAX)) as u64);
         result
     }
@@ -380,8 +433,9 @@ impl WorldUi {
         camera: Camera,
         pane: [u16; 2],
         pressure: u8,
+        progress: f32,
     ) -> Vec<LumenQuadInstance> {
-        let mut quads = world_frame(state, studio, camera, pane, pressure);
+        let mut quads = world_frame(state, studio, camera, pane, pressure, progress);
         // Reserve a bounded tail for menu labels even when overview detail is saturated.
         quads.truncate(crate::view::MAX_FRAME_QUADS.saturating_sub(2500));
         crate::political::append_politics(

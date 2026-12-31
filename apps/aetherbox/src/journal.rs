@@ -1,4 +1,4 @@
-//! ABJ1 bounded replay saves. Serialization contains world-space accepted
+//! ABJ1/ABJ2 bounded replay saves. Serialization contains world-space accepted
 //! commands, not view state, engine pointers, queued audio or widget actions.
 use crate::{
     bestiary::{BestiaryError, Kind},
@@ -14,6 +14,11 @@ pub const MAX_CELL_STEPS: u64 = 67_108_864;
 const HEADER: usize = 28;
 const RECORD: usize = 32;
 const CHECKSUM: usize = 4;
+// ABJ2 preserves each original 32-byte record verbatim. Only tag 18 has a
+// trailing fixed-size canonical ETH1 card; there are no caller-owned lengths.
+const CARD_BYTES: usize = crate::trait_cards::CARD_BYTES;
+const IMPORT_TAG: u8 = 18;
+const _: () = assert!(CARD_BYTES == 228);
 pub const MAX_BYTES: usize = HEADER + MAX_COMMANDS * RECORD + CHECKSUM;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,7 +29,18 @@ pub struct Brush {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)] // Import owns fixed bytes; no borrowed data or extra allocation.
 pub enum Command {
+    Import {
+        x: u16,
+        y: u16,
+        card: [u8; CARD_BYTES],
+    },
+    Decree {
+        a: u32,
+        b: u32,
+        kind: crate::civilizations::Decree,
+    },
     Populate {
         requested: u16,
     },
@@ -108,6 +124,8 @@ pub enum Command {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Receipt {
+    Imported(u64),
+    Decreed,
     Populated(u16),
     LodSet,
     Relocated,
@@ -169,6 +187,7 @@ pub struct Journal {
     side: u16,
     tick: u64,
     entries: Vec<Entry>,
+    imports: usize,
 }
 
 impl Journal {
@@ -180,6 +199,7 @@ impl Journal {
             side,
             tick: 0,
             entries: Vec::new(),
+            imports: 0,
         })
     }
 
@@ -201,7 +221,10 @@ impl Journal {
     /// this API so the journal retains the full history.
     pub fn commit(&mut self, world: &mut World, command: Command) -> Result<Receipt, JournalError> {
         self.same_session(world)?;
-        if self.entries.len() == MAX_COMMANDS {
+        let new_imports = self.imports + usize::from(matches!(&command, Command::Import { .. }));
+        if self.entries.len() == MAX_COMMANDS
+            || encoded_len(self.entries.len() + 1, new_imports) > MAX_BYTES
+        {
             return Err(JournalError::Limit);
         }
         let e = Entry {
@@ -214,6 +237,7 @@ impl Journal {
             .map_err(|_| JournalError::Limit)?;
         let result = apply(world, e)?;
         self.entries.push(e);
+        self.imports = new_imports;
         Ok(result)
     }
 
@@ -230,8 +254,8 @@ impl Journal {
     }
 
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(HEADER + self.entries.len() * RECORD + CHECKSUM);
-        out.extend_from_slice(b"ABJ1");
+        let mut out = Vec::with_capacity(encoded_len(self.entries.len(), self.imports));
+        out.extend_from_slice(if self.imports == 0 { b"ABJ1" } else { b"ABJ2" });
         out.extend_from_slice(&self.seed.to_le_bytes());
         out.extend_from_slice(&self.side.to_le_bytes());
         out.push(encode_enum(&PRESETS, self.preset));
@@ -240,6 +264,9 @@ impl Journal {
         out.extend_from_slice(&(self.entries.len() as u32).to_le_bytes());
         for &e in &self.entries {
             out.extend_from_slice(&encode_entry(e));
+            if let Command::Import { card, .. } = &e.command {
+                out.extend_from_slice(card);
+            }
         }
         out.extend_from_slice(&crc32_ieee(&out).to_le_bytes());
         out
@@ -265,11 +292,12 @@ impl Journal {
 
     fn decode(bytes: &[u8]) -> Result<Self, JournalError> {
         if !(HEADER + CHECKSUM..=MAX_BYTES).contains(&bytes.len())
-            || &bytes[..4] != b"ABJ1"
+            || !matches!(&bytes[..4], b"ABJ1" | b"ABJ2")
             || bytes[15] != 0
         {
             return Err(JournalError::Envelope);
         }
+        let abj2 = &bytes[..4] == b"ABJ2";
         let end = bytes.len() - CHECKSUM;
         if crc32_ieee(&bytes[..end]) != u32_at(bytes, end) {
             return Err(JournalError::Checksum);
@@ -283,13 +311,50 @@ impl Journal {
         if count > MAX_COMMANDS {
             return Err(JournalError::Limit);
         }
-        if end != HEADER + count * RECORD {
+        let minimum_end = HEADER + count * RECORD;
+        let extra = end.checked_sub(minimum_end).ok_or(JournalError::Envelope)?;
+        let expected_imports = extra / CARD_BYTES;
+        if (!abj2 && extra != 0)
+            || (abj2
+                && (extra % CARD_BYTES != 0 || expected_imports == 0 || expected_imports > count))
+        {
             return Err(JournalError::Envelope);
         }
-        let mut entries = Vec::with_capacity(count);
+        let mut entries = Vec::new();
+        entries
+            .try_reserve_exact(count)
+            .map_err(|_| JournalError::Limit)?;
         let mut prev_tick = 0;
-        for chunk in bytes[HEADER..end].chunks_exact(RECORD) {
-            let e = decode_entry(chunk)?;
+        let mut pos = HEADER;
+        let mut imports = 0;
+        for _ in 0..count {
+            let head = bytes[..end]
+                .get(pos..pos + RECORD)
+                .ok_or(JournalError::Envelope)?;
+            pos += RECORD;
+            let e = if abj2 && head[8] == IMPORT_TAG {
+                let card = bytes[..end]
+                    .get(pos..pos + CARD_BYTES)
+                    .ok_or(JournalError::Envelope)?
+                    .try_into()
+                    .map_err(|_| JournalError::Envelope)?;
+                pos += CARD_BYTES;
+                imports += 1;
+                let e = Entry {
+                    tick: u64_at(head, 0),
+                    command: Command::Import {
+                        x: u16_at(head, 9),
+                        y: u16_at(head, 11),
+                        card,
+                    },
+                };
+                if encode_entry(e) != head {
+                    return Err(JournalError::InvalidRecord);
+                }
+                e
+            } else {
+                decode_entry(head)?
+            };
             if e.tick < prev_tick || e.tick > tick {
                 return Err(JournalError::InvalidRecord);
             }
@@ -297,14 +362,22 @@ impl Journal {
             check_command(e.command, side)?;
             entries.push(e);
         }
+        if pos != end || imports != expected_imports {
+            return Err(JournalError::Envelope);
+        }
         Ok(Self {
             seed,
             preset,
             side,
             tick,
             entries,
+            imports,
         })
     }
+}
+
+fn encoded_len(count: usize, imports: usize) -> usize {
+    HEADER + count * RECORD + imports * CARD_BYTES + CHECKSUM
 }
 
 fn check_budget(side: u16, tick: u64) -> Result<(), JournalError> {
@@ -319,6 +392,18 @@ fn check_budget(side: u16, tick: u64) -> Result<(), JournalError> {
 
 fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
     let (x, y) = match c {
+        Command::Import { x, y, ref card } => {
+            crate::trait_cards::TraitCard::import_eth1(card)
+                .map_err(|_| JournalError::InvalidRecord)?;
+            (x, y)
+        }
+        Command::Decree { a, b, .. } => {
+            return if a > 0 && b > 0 && a != b {
+                Ok(())
+            } else {
+                Err(JournalError::InvalidRecord)
+            }
+        }
         Command::Populate { requested } => {
             return if (1..=crate::population::MAX_POPULATION).contains(&usize::from(requested)) {
                 Ok(())
@@ -426,6 +511,11 @@ fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
 fn apply(w: &mut World, e: Entry) -> Result<Receipt, JournalError> {
     let tick = e.tick;
     Ok(match e.command {
+        Command::Import { x, y, ref card } => Receipt::Imported(w.import_creature(card, x, y)?),
+        Command::Decree { a, b, kind } => {
+            w.decree(a, b, kind)?;
+            Receipt::Decreed
+        }
         Command::Populate { requested } => Receipt::Populated(w.populate(requested)?),
         Command::PopulationLod { rx, ry, lod } => {
             w.set_population_lod(rx, ry, lod)?;
@@ -595,6 +685,13 @@ fn encode_entry(e: Entry) -> [u8; RECORD] {
     let mut out = [0u8; RECORD];
     out[..8].copy_from_slice(&e.tick.to_le_bytes());
     let (kind, x, y) = match e.command {
+        Command::Import { x, y, .. } => (IMPORT_TAG, x, y),
+        Command::Decree { a, b, kind } => {
+            out[13] = kind as u8;
+            out[16..20].copy_from_slice(&a.to_le_bytes());
+            out[20..24].copy_from_slice(&b.to_le_bytes());
+            (17, 0, 0)
+        }
         Command::Populate { requested } => {
             out[16..18].copy_from_slice(&requested.to_le_bytes());
             (15, 0, 0)
@@ -808,6 +905,16 @@ fn decode_entry(bytes: &[u8]) -> Result<Entry, JournalError> {
                 1 => crate::population::Lod::Broad,
                 2 => crate::population::Lod::Local,
                 3 => crate::population::Lod::Detail,
+                _ => return Err(JournalError::InvalidRecord),
+            },
+        },
+        17 => Command::Decree {
+            a: u32_at(bytes, 16),
+            b: u32_at(bytes, 20),
+            kind: match bytes[13] {
+                0 => crate::civilizations::Decree::Truce,
+                1 => crate::civilizations::Decree::Alliance,
+                2 => crate::civilizations::Decree::Dissolve,
                 _ => return Err(JournalError::InvalidRecord),
             },
         },
@@ -1147,6 +1254,153 @@ mod tests {
                 Err(JournalError::InvalidRecord)
             ));
         }
+    }
+
+    #[test]
+    fn portable_import_replays_and_malformed_payloads_do_not_install() {
+        let (seed, preset, side) = (9181, Preset::Continents, 32);
+        let kind = Kind::AetherDrift;
+        let mut donor = World::new(9182, preset, side).unwrap();
+        let site = |w: &World| {
+            (1..side - 1)
+                .flat_map(|y| (1..side - 1).map(move |x| (x, y)))
+                .find(|&(x, y)| {
+                    let c = w.cell(x, y).unwrap();
+                    kind.suitable(c) && c.water_mu <= 32
+                })
+                .unwrap()
+        };
+        let (x, y) = site(&donor);
+        let donor_id = donor.spawn(kind, x, y).unwrap();
+        let original = &donor.bestiary().get(donor_id).unwrap().organism().blueprint;
+        let card = crate::trait_cards::TraitCard::from_blueprint(original)
+            .unwrap()
+            .export_eth1();
+
+        let mut j = Journal::new(seed, preset, side).unwrap();
+        let mut w = World::new(seed, preset, side).unwrap();
+        let (x, y) = site(&w);
+        let a = Command::Age(Age::Veilrain);
+        j.commit(&mut w, a).unwrap();
+        let old = j.encode();
+        assert_eq!(&old[..4], b"ABJ1");
+        assert_eq!(old.len(), HEADER + RECORD + CHECKSUM);
+        assert_eq!(Journal::reopen(&old).unwrap().0.encode(), old);
+        let mut bad = card;
+        bad[0] ^= 1;
+        let before = w.canonical_bytes().unwrap();
+        assert!(matches!(
+            j.commit(&mut w, Command::Import { x, y, card: bad }),
+            Err(JournalError::InvalidRecord)
+        ));
+        assert_eq!(j.encode(), old);
+        assert_eq!(w.canonical_bytes().unwrap(), before);
+
+        let result = j.commit(&mut w, Command::Import { x, y, card }).unwrap();
+        let Receipt::Imported(id) = result else {
+            panic!("wrong receipt")
+        };
+        assert_eq!(
+            &w.bestiary().get(id).unwrap().organism().blueprint,
+            original
+        );
+        let immediately_after = w.canonical_bytes().unwrap();
+        let journal_after = j.encode();
+        assert!(j.commit(&mut w, Command::Import { x, y, card }).is_err());
+        assert_eq!(w.canonical_bytes().unwrap(), immediately_after);
+        assert_eq!(j.encode(), journal_after);
+
+        j.advance(&mut w).unwrap();
+        j.commit(
+            &mut w,
+            Command::Terrain {
+                x,
+                y,
+                tool: Tool::Rain,
+            },
+        )
+        .unwrap();
+        let bytes = j.encode();
+        let import_head = HEADER + RECORD;
+        let payload = import_head + RECORD;
+        assert_eq!(&bytes[..4], b"ABJ2");
+        assert_eq!(&bytes[HEADER..import_head], &old[HEADER..HEADER + RECORD]);
+        assert_eq!(bytes[import_head + 8], IMPORT_TAG);
+        assert_eq!(&bytes[payload..payload + CARD_BYTES], &card);
+        let (mut reopened, mut replay) = Journal::reopen(&bytes).unwrap();
+        assert_eq!(reopened.encode(), bytes);
+        assert_eq!(
+            w.canonical_bytes().unwrap(),
+            replay.canonical_bytes().unwrap()
+        );
+        j.advance(&mut w).unwrap();
+        reopened.advance(&mut replay).unwrap();
+        assert_eq!(j.encode(), reopened.encode());
+        assert_eq!(
+            w.canonical_bytes().unwrap(),
+            replay.canonical_bytes().unwrap()
+        );
+
+        let mut counterfeit = bytes.clone();
+        counterfeit[payload] ^= 1;
+        assert!(matches!(
+            Journal::reopen(&counterfeit),
+            Err(JournalError::Checksum)
+        ));
+        repair_crc(&mut counterfeit);
+        assert!(matches!(
+            Journal::reopen(&counterfeit),
+            Err(JournalError::InvalidRecord)
+        ));
+        let mut reserved = bytes.clone();
+        reserved[import_head + 31] = 1;
+        repair_crc(&mut reserved);
+        assert!(matches!(
+            Journal::reopen(&reserved),
+            Err(JournalError::InvalidRecord)
+        ));
+        let mut truncated = bytes.clone();
+        truncated.remove(payload + 30);
+        repair_crc(&mut truncated);
+        assert!(Journal::reopen(&truncated).is_err());
+        let mut wrong_version = bytes;
+        wrong_version[3] = b'1';
+        repair_crc(&mut wrong_version);
+        assert!(Journal::reopen(&wrong_version).is_err());
+        let mut empty_abj2 = old;
+        empty_abj2[3] = b'2';
+        repair_crc(&mut empty_abj2);
+        assert!(Journal::reopen(&empty_abj2).is_err());
+    }
+
+    #[test]
+    fn import_cannot_overfill_existing_android_envelope() {
+        let mut j = Journal::new(9181, Preset::Continents, 32).unwrap();
+        let mut w = World::new(9181, Preset::Continents, 32).unwrap();
+        let before = w.canonical_bytes().unwrap();
+        // Synthetic capacity fixture: wire length, not 8,191 world operations.
+        j.entries.resize(
+            MAX_COMMANDS - 1,
+            Entry {
+                tick: 0,
+                command: Command::Age(Age::Veilrain),
+            },
+        );
+        assert!(matches!(
+            j.commit(
+                &mut w,
+                Command::Import {
+                    x: 0,
+                    y: 0,
+                    card: [0; CARD_BYTES]
+                }
+            ),
+            Err(JournalError::Limit)
+        ));
+        assert_eq!(j.imports, 0);
+        assert_eq!(j.entries.len(), MAX_COMMANDS - 1);
+        assert_eq!(w.canonical_bytes().unwrap(), before);
+        assert_eq!(MAX_BYTES, 262176);
     }
 
     #[test]

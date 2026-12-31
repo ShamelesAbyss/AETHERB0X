@@ -211,6 +211,25 @@ fn serve(
             break;
         }
         let response = match fields.as_slice() {
+            ["IMPORT_ETH1", w, h, x, y] => {
+                let mut card = [0u8; 228];
+                source.read_exact(&mut card)?;
+                let result = (|| -> Result<u64, Box<dyn Error>> {
+                    let p = pane(w, h)?;
+                    let c = camera.unwrap_or_else(|| Camera::fit(state.side(), p));
+                    let [x, y] = c.hit(state.side(), p, pair(x, y)?).ok_or("outside world")?;
+                    let Receipt::Imported(id) =
+                        journal.commit(&mut state, Command::Import { x, y, card })?
+                    else {
+                        return Err("invalid receipt".into());
+                    };
+                    Ok(id)
+                })();
+                match result {
+                    Ok(id) => format!("OK imported={id}\n").into_bytes(),
+                    Err(_) => b"ERR incompatible card or placement; world unchanged\n".to_vec(),
+                }
+            }
             ["LOAD", size] => {
                 let size = size
                     .parse::<usize>()
@@ -541,6 +560,23 @@ fn command(
                 Command::Voyage {
                     origin: origin.parse()?,
                     destination: destination.parse()?,
+                },
+            )?;
+        }
+        ["DECREE", a, b, kind] => {
+            use aetherbox::civilizations::Decree;
+            let kind = match *kind {
+                "truce" => Decree::Truce,
+                "alliance" => Decree::Alliance,
+                "dissolve" => Decree::Dissolve,
+                _ => return Err("unknown decree".into()),
+            };
+            journal.commit(
+                state,
+                Command::Decree {
+                    a: a.parse()?,
+                    b: b.parse()?,
+                    kind,
                 },
             )?;
         }

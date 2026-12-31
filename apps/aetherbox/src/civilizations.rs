@@ -160,6 +160,92 @@ pub struct Event {
     pub value: u32,
 }
 
+pub const DECREE_COOLDOWN_TICKS: u64 = 24;
+pub const TRUCE_TICKS: u64 = 64;
+const MAX_ACCORD_EVENTS: usize = 64;
+const MAX_GRIEVANCE: u16 = 128;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Decree {
+    Truce,
+    Alliance,
+    Dissolve,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Accord {
+    #[default]
+    None,
+    Truce {
+        until_tick: u64,
+    },
+    Alliance,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecreeError {
+    UnknownVillage,
+    SameVillage,
+    EmptyVillage,
+    CoolingDown,
+    NoChange,
+    TickOverflow,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum AccordEventKind {
+    TruceDecreed,
+    AllianceDecreed,
+    AllianceDissolved,
+    TruceExpired,
+    AlliedAid,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AccordEvent {
+    pub tick: u64,
+    pub a: u32,
+    pub b: u32,
+    pub kind: AccordEventKind,
+    pub value: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TerritorialPressure {
+    pub hunger_trigger: u16,
+    pub grievance_trigger: u16,
+    pub outer_contact: u8,
+}
+impl Culture {
+    pub const fn territorial_pressure(self) -> TerritorialPressure {
+        match self {
+            Self::Dawnfolk => TerritorialPressure {
+                hunger_trigger: 24,
+                grievance_trigger: 24,
+                outer_contact: 1,
+            },
+            Self::Stonekin => TerritorialPressure {
+                hunger_trigger: 16,
+                grievance_trigger: 20,
+                outer_contact: 1,
+            },
+            Self::Verdant => TerritorialPressure {
+                hunger_trigger: 32,
+                grievance_trigger: 28,
+                outer_contact: 0,
+            },
+            Self::Emberborn => TerritorialPressure {
+                hunger_trigger: 8,
+                grievance_trigger: 16,
+                outer_contact: 2,
+            },
+            Self::Mycelial => TerritorialPressure {
+                hunger_trigger: 40,
+                grievance_trigger: 30,
+                outer_contact: 0,
+            },
+        }
+    }
+}
+
 pub const VOYAGE_WOOD: u16 = 6;
 pub const VOYAGE_FOOD: u16 = 4;
 const MAX_VOYAGES: usize = 3;
@@ -270,6 +356,10 @@ pub struct Civilizations {
     workers: Vec<Worker>,
     events: VecDeque<Event>,
     relations: [[Relation; MAX_TOWNS]; MAX_TOWNS],
+    accords: [[Accord; MAX_TOWNS]; MAX_TOWNS],
+    last_decrees: [[Option<u64>; MAX_TOWNS]; MAX_TOWNS],
+    grievances: [[u16; MAX_TOWNS]; MAX_TOWNS],
+    accord_events: VecDeque<AccordEvent>,
     templates: [Option<TemplateHandle>; 5],
     cortex: CortexRuntime,
     memory: MemoryStore,
@@ -360,6 +450,10 @@ impl Civilizations {
             workers: Vec::new(),
             events: VecDeque::new(),
             relations: [[Relation::Neutral; MAX_TOWNS]; MAX_TOWNS],
+            accords: [[Accord::None; MAX_TOWNS]; MAX_TOWNS],
+            last_decrees: [[None; MAX_TOWNS]; MAX_TOWNS],
+            grievances: [[0; MAX_TOWNS]; MAX_TOWNS],
+            accord_events: VecDeque::new(),
             templates,
             cortex,
             memory: MemoryStore::new(MemoryBudgetConfig::compact()),
@@ -509,6 +603,133 @@ impl Civilizations {
             None,
         )
         .ok()
+    }
+
+    /// Legal relation is independent of commerce. Trade can coexist with a
+    /// truce or alliance, but neither can coexist with active war.
+    pub fn accord(&self, a: u32, b: u32) -> Option<Accord> {
+        let (a, b) = (self.index(a)?, self.index(b)?);
+        (a != b).then_some(self.accords[a][b])
+    }
+    /// Directional loss memory: grievance of village a against village b.
+    pub fn grievance(&self, a: u32, b: u32) -> Option<u16> {
+        let (a, b) = (self.index(a)?, self.index(b)?);
+        (a != b).then_some(self.grievances[a][b])
+    }
+    pub fn accord_events(&self) -> impl DoubleEndedIterator<Item = &AccordEvent> {
+        self.accord_events.iter()
+    }
+    fn accord_receipt(&mut self, a: u32, b: u32, kind: AccordEventKind, value: u64) {
+        if self.accord_events.len() == MAX_ACCORD_EVENTS {
+            self.accord_events.pop_front();
+        }
+        self.accord_events.push_back(AccordEvent {
+            tick: self.tick,
+            a,
+            b,
+            kind,
+            value,
+        });
+    }
+
+    /// Intervene on a specific live pair. Treaty changes immediately stop
+    /// combat; timers advance only on the authoritative simulation clock.
+    pub fn decree(&mut self, a: u32, b: u32, kind: Decree) -> Result<(), DecreeError> {
+        let (a, b) = (
+            self.index(a).ok_or(DecreeError::UnknownVillage)?,
+            self.index(b).ok_or(DecreeError::UnknownVillage)?,
+        );
+        if a == b {
+            return Err(DecreeError::SameVillage);
+        }
+        let (a, b) = (a.min(b), a.max(b));
+        if self.towns[a].residents == 0 || self.towns[b].residents == 0 {
+            return Err(DecreeError::EmptyVillage);
+        }
+        if self.last_decrees[a][b]
+            .is_some_and(|last| self.tick.saturating_sub(last) < DECREE_COOLDOWN_TICKS)
+        {
+            return Err(DecreeError::CoolingDown);
+        }
+        let (next, event, value) = match (kind, self.accords[a][b]) {
+            (Decree::Truce, Accord::Alliance)
+            | (Decree::Alliance, Accord::Alliance)
+            | (Decree::Dissolve, Accord::None | Accord::Truce { .. }) => {
+                return Err(DecreeError::NoChange)
+            }
+            (Decree::Truce, _) => {
+                let until_tick = self
+                    .tick
+                    .checked_add(TRUCE_TICKS)
+                    .ok_or(DecreeError::TickOverflow)?;
+                (
+                    Accord::Truce { until_tick },
+                    AccordEventKind::TruceDecreed,
+                    until_tick,
+                )
+            }
+            (Decree::Alliance, _) => (Accord::Alliance, AccordEventKind::AllianceDecreed, 0),
+            (Decree::Dissolve, Accord::Alliance) => {
+                (Accord::None, AccordEventKind::AllianceDissolved, 0)
+            }
+        };
+        self.accords[a][b] = next;
+        self.accords[b][a] = next;
+        self.last_decrees[a][b] = Some(self.tick);
+        self.last_decrees[b][a] = Some(self.tick);
+        if self.relations[a][b] == Relation::War {
+            self.relations[a][b] = Relation::Neutral;
+            self.relations[b][a] = Relation::Neutral;
+        }
+        self.accord_receipt(self.towns[a].id, self.towns[b].id, event, value);
+        Ok(())
+    }
+
+    fn expire_accords(&mut self) {
+        for a in 0..self.towns.len() {
+            for b in a + 1..self.towns.len() {
+                if matches!(self.accords[a][b],Accord::Truce{until_tick} if self.tick>=until_tick) {
+                    self.accords[a][b] = Accord::None;
+                    self.accords[b][a] = Accord::None;
+                    self.accord_receipt(
+                        self.towns[a].id,
+                        self.towns[b].id,
+                        AccordEventKind::TruceExpired,
+                        0,
+                    );
+                }
+            }
+        }
+    }
+
+    fn allied_aid(
+        &mut self,
+        a: usize,
+        b: usize,
+        terrain: &impl Fn(u16, u16) -> Option<EntropyCell>,
+    ) {
+        let (l, r) = (self.towns[a], self.towns[b]);
+        let needs = |t: Town| t.food < u16::from(t.residents) * 2;
+        let has = |t: Town| t.food >= u16::from(t.residents) * 4 + 2;
+        let donor = if needs(l) && has(r) {
+            Some((b, a))
+        } else if needs(r) && has(l) {
+            Some((a, b))
+        } else {
+            None
+        };
+        if let Some((source, target)) = donor {
+            if surveyed_route(l, r, terrain) {
+                self.towns[source].food -= 2;
+                self.towns[target].food += 2;
+                self.accord_receipt(
+                    self.towns[source].id,
+                    self.towns[target].id,
+                    AccordEventKind::AlliedAid,
+                    2,
+                );
+            }
+        }
     }
 
     /// Launch a paid tidecraft from the source harbor to a receiving town.
@@ -736,6 +957,7 @@ impl Civilizations {
             return;
         }
         self.tick = tick;
+        self.expire_accords();
         for i in 0..self.workers.len() {
             let worker = self.workers[i];
             if worker.hp == 0 || self.voyages.iter().any(|v| v.passenger == worker.id) {
@@ -896,14 +1118,23 @@ impl Civilizations {
                 }
                 let resources = |t: Town| t.food >= u16::from(t.residents) * 4;
                 let war = self.relations[a][b] == Relation::War;
-                let scarcity = l.hungry_ticks >= 16 || r.hungry_ticks >= 16;
-                let border_touch =
-                    distance((l.x, l.y), (r.x, r.y)) <= u32::from(l.radius + r.radius) + 1;
-                let next = if scarcity && border_touch && l.culture != r.culture {
+                let accord = self.accords[a][b];
+                let tension = |own: Town, other: Town, grievance: u16| {
+                    let p = own.culture.territorial_pressure();
+                    let contact = distance((own.x, own.y), (other.x, other.y))
+                        <= u32::from(own.radius + other.radius + p.outer_contact);
+                    contact
+                        && (grievance >= p.grievance_trigger
+                            || (own.hungry_ticks >= p.hunger_trigger
+                                && own.culture != other.culture))
+                };
+                let clash =
+                    tension(l, r, self.grievances[a][b]) || tension(r, l, self.grievances[b][a]);
+                let next = if accord == Accord::None && clash {
                     Relation::War
                 } else if resources(l) && resources(r) {
                     Relation::Trade
-                } else if war {
+                } else if war && accord == Accord::None {
                     Relation::War
                 } else {
                     Relation::Neutral
@@ -917,6 +1148,13 @@ impl Civilizations {
                     if war && next != Relation::War {
                         self.remember(l.id, r.id, EventKind::Truce, 0);
                     }
+                }
+                if next != Relation::War {
+                    self.grievances[a][b] = self.grievances[a][b].saturating_sub(1);
+                    self.grievances[b][a] = self.grievances[b][a].saturating_sub(1);
+                }
+                if accord == Accord::Alliance {
+                    self.allied_aid(a, b, terrain);
                 }
                 if next == Relation::Trade && surveyed_route(l, r, terrain) {
                     // Exchange on real paid stock; no free cargo or negative reserves.
@@ -1039,6 +1277,9 @@ impl Civilizations {
             self.workers[j].hp = defender.hp.max(0.0).round() as u16;
             let damage = b.hp.saturating_sub(self.workers[j].hp);
             if damage > 0 {
+                let (target, attacker) = (b.town as usize - 1, a.town as usize - 1);
+                self.grievances[target][attacker] =
+                    (self.grievances[target][attacker] + damage).min(MAX_GRIEVANCE);
                 self.remember(a.town, b.town, EventKind::Strike, u32::from(damage));
             }
         }
@@ -1105,6 +1346,34 @@ impl Civilizations {
                 mix(value);
             }
         }
+        for a in 0..self.towns.len() {
+            for b in a + 1..self.towns.len() {
+                let accord = self.accords[a][b];
+                let grievances = [self.grievances[a][b], self.grievances[b][a]];
+                let decree = self.last_decrees[a][b];
+                if accord == Accord::None && grievances == [0; 2] && decree.is_none() {
+                    continue;
+                }
+                mix(a as u64);
+                mix(b as u64);
+                match accord {
+                    Accord::None => mix(0),
+                    Accord::Truce { until_tick } => {
+                        mix(1);
+                        mix(until_tick);
+                    }
+                    Accord::Alliance => mix(2),
+                }
+                mix(grievances[0].into());
+                mix(grievances[1].into());
+                mix(decree.unwrap_or(u64::MAX));
+            }
+        }
+        for e in &self.accord_events {
+            for n in [e.tick, e.a.into(), e.b.into(), e.kind as u64, e.value] {
+                mix(n);
+            }
+        }
         for v in &self.voyages {
             for n in [
                 v.origin.into(),
@@ -1139,6 +1408,124 @@ impl Civilizations {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn decreed_truce_stops_real_strike_then_native_grievance_can_resume_war() {
+        let run = || {
+            let mut civ = Civilizations::new(91, 64);
+            civ.found(Culture::Emberborn, 20, 20, meadow).unwrap();
+            civ.found(Culture::Dawnfolk, 26, 20, meadow).unwrap();
+            let attacker = civ.workers.iter().position(|w| w.town == 1).unwrap();
+            let defender = civ.workers.iter().position(|w| w.town == 2).unwrap();
+            civ.towns[0].hungry_ticks = 8;
+            civ.diplomacy(&meadow);
+            assert_eq!(civ.relation(1, 2), Some(Relation::War));
+            let contact = |c: &mut Civilizations| {
+                c.workers[attacker].x = 22;
+                c.workers[attacker].y = 20;
+                c.workers[attacker].job = Job::Patrol;
+                c.workers[defender].x = 23;
+                c.workers[defender].y = 20;
+            };
+            contact(&mut civ);
+            for _ in 0..5 {
+                civ.fight(&meadow);
+            }
+            let before_hp = civ.workers[defender].hp;
+            assert!(before_hp < 100);
+            assert_eq!(civ.grievance(2, 1), Some(100 - before_hp));
+            assert_eq!(civ.grievance(1, 2), Some(0));
+            assert_eq!(civ.decree(2, 1, Decree::Truce), Ok(()));
+            assert_eq!(
+                civ.accord(1, 2),
+                Some(Accord::Truce {
+                    until_tick: TRUCE_TICKS
+                })
+            );
+            assert_eq!(civ.relation(1, 2), Some(Relation::Neutral));
+            let declared = civ.state_hash();
+            assert_eq!(
+                civ.decree(1, 2, Decree::Alliance),
+                Err(DecreeError::CoolingDown)
+            );
+            assert_eq!(civ.state_hash(), declared);
+            civ.fight(&meadow);
+            assert_eq!(civ.workers[defender].hp, before_hp);
+
+            // Advance the controlled scenario to the exact expiry boundary.
+            // No food scarcity is manufactured after the truce.
+            civ.towns[0].hungry_ticks = 0;
+            civ.step(TRUCE_TICKS - 1, meadow);
+            assert!(matches!(civ.accord(1, 2), Some(Accord::Truce { .. })));
+            civ.step(TRUCE_TICKS, meadow);
+            assert_eq!(civ.accord(1, 2), Some(Accord::None));
+            assert_eq!(civ.relation(1, 2), Some(Relation::War));
+            contact(&mut civ);
+            let hp = civ.workers[defender].hp;
+            civ.fight(&meadow);
+            assert!(civ.workers[defender].hp < hp);
+            let latest = civ.accord_events().next_back().unwrap();
+            assert_eq!(
+                (latest.tick, latest.kind),
+                (TRUCE_TICKS, AccordEventKind::TruceExpired)
+            );
+            civ.state_hash()
+        };
+        assert_eq!(run(), run());
+    }
+
+    #[test]
+    fn alliance_moves_paid_food_over_dry_route_while_truce_does_not() {
+        let mut civ = Civilizations::new(92, 64);
+        civ.found(Culture::Stonekin, 20, 20, meadow).unwrap();
+        civ.found(Culture::Verdant, 26, 20, meadow).unwrap();
+        civ.towns[0].food = 40;
+        civ.towns[1].food = 0;
+        assert_eq!(
+            civ.decree(1, 1, Decree::Alliance),
+            Err(DecreeError::SameVillage)
+        );
+        assert_eq!(
+            civ.decree(1, 3, Decree::Alliance),
+            Err(DecreeError::UnknownVillage)
+        );
+        civ.decree(1, 2, Decree::Truce).unwrap();
+        civ.diplomacy(&meadow);
+        assert_eq!((civ.towns[0].food, civ.towns[1].food), (40, 0));
+        civ.tick = DECREE_COOLDOWN_TICKS;
+        civ.decree(1, 2, Decree::Alliance).unwrap();
+        civ.diplomacy(&|x, y| {
+            meadow(x, y).map(|mut t| {
+                if x == 23 {
+                    t.water_mu = 400;
+                }
+                t
+            })
+        });
+        assert_eq!((civ.towns[0].food, civ.towns[1].food), (40, 0));
+        civ.diplomacy(&meadow);
+        assert_eq!((civ.towns[0].food, civ.towns[1].food), (38, 2));
+        assert_eq!(civ.accord(1, 2), Some(Accord::Alliance));
+        assert_eq!(civ.relation(1, 2), Some(Relation::Neutral));
+        assert_eq!(
+            civ.accord_events().next_back().unwrap().kind,
+            AccordEventKind::AlliedAid
+        );
+        civ.tick = TRUCE_TICKS + DECREE_COOLDOWN_TICKS;
+        civ.expire_accords();
+        assert_eq!(civ.accord(1, 2), Some(Accord::Alliance));
+        civ.decree(2, 1, Decree::Dissolve).unwrap();
+        assert_eq!(civ.accord(1, 2), Some(Accord::None));
+        civ.towns[1].residents = 0;
+        assert_eq!(
+            civ.decree(1, 2, Decree::Alliance),
+            Err(DecreeError::EmptyVillage)
+        );
+        assert!(
+            Culture::Emberborn.territorial_pressure().hunger_trigger
+                < Culture::Verdant.territorial_pressure().hunger_trigger
+        );
+    }
+
     fn harbor_fixture() -> (Civilizations, eidolith::entropy::EntropyWorld) {
         use eidolith::entropy::{EdgePolicy, EntropyGeometry, EntropyWorld};
         let mut w = EntropyWorld::new(
