@@ -8,7 +8,18 @@ pub fn styled_frame(
     camera: Camera,
     pane: [u16; 2],
 ) -> Vec<LumenQuadInstance> {
-    world_frame(state, studio, camera, pane, 0, 1.0)
+    world_frame(state, studio, camera, pane, 0, 1.0, None)
+}
+
+/// Composition for hosts that explicitly bound scene texture slot 4.
+pub fn scene_page_frame(
+    state: &World,
+    studio: &StudioAtlas,
+    page: &crate::studio_species_page::SpeciesPage,
+    camera: Camera,
+    pane: [u16; 2],
+) -> Vec<LumenQuadInstance> {
+    world_frame(state, studio, camera, pane, 0, 1.0, Some(page))
 }
 
 fn world_frame(
@@ -18,15 +29,31 @@ fn world_frame(
     pane: [u16; 2],
     pressure: u8,
     progress: f32,
+    scene_page: Option<&crate::studio_species_page::SpeciesPage>,
 ) -> Vec<LumenQuadInstance> {
+    let mut overlays = visible_overlays(state, camera, pane, progress);
+    if scene_page.is_some() {
+        overlays.retain(|o| {
+            o.stable_id >> 60 != 2
+                || !state
+                    .civilizations()
+                    .towns()
+                    .iter()
+                    .any(|t| t.residents > 0 && u64::from(t.id) == (o.stable_id & 0xffff_ffff))
+        });
+    }
     let mut frame = crate::studio_view::build_studio_frame(
         state.side(),
         camera,
         pane,
         Some(studio),
         |x, y| state.cell(x, y),
-        visible_overlays(state, camera, pane, progress),
+        overlays,
     );
+    if let Some(page) = scene_page {
+        crate::specimen_gallery::append_architecture(state, page, camera, pane, &mut frame);
+        crate::specimen_gallery::append_field(state, page, camera, pane, progress, &mut frame);
+    }
     let weather = state.age().weather();
     append_mire(state, camera, pane, &mut frame);
     append_runes(state, camera, pane, &mut frame);
@@ -68,6 +95,7 @@ fn world_frame(
     }
     if pressure < 3 {
         append_banners(state, camera, pane, progress, &mut frame);
+        append_charters(state, camera, pane, &mut frame);
     }
     let light = f32::from(weather.daylight_permille) / 1000.0;
     let lit = 0.52 + 0.48 * light;
@@ -145,6 +173,62 @@ fn append_mire(state: &World, camera: Camera, pane: [u16; 2], out: &mut Vec<Lume
                 bg: 0.11,
                 bb: 0.48,
                 ba: 0.8 * alpha,
+                flags: 0,
+            });
+        }
+    }
+}
+
+fn append_charters(
+    state: &World,
+    camera: Camera,
+    pane: [u16; 2],
+    out: &mut Vec<LumenQuadInstance>,
+) {
+    let Some(charters) = state.settlers() else {
+        return;
+    };
+    let pitch = camera.pitch();
+    if pitch < 6.0 || pane.contains(&0) {
+        return;
+    }
+    let origin = camera.origin(pane);
+    let [w, h] = pane.map(f32::from);
+    for party in charters.parties() {
+        let (x, y) = party.tile();
+        let px = origin[0] + (f32::from(x) + 0.5) * pitch;
+        let py = origin[1] + (f32::from(y) + 0.5) * pitch;
+        let stroke = (pitch * 0.10).clamp(1.0, 5.0);
+        let width = (pitch * 0.22).clamp(2.0, 12.0);
+        for row in -1i8..=1 {
+            if out.len() >= crate::view::MAX_FRAME_QUADS {
+                return;
+            }
+            let wide = if row == 0 { width } else { width * 0.55 };
+            let x0 = (px - wide).max(0.0);
+            let x1 = (px + wide).min(w);
+            let y0 = (py + (f32::from(row) - 0.5) * stroke).max(0.0);
+            let y1 = (py + (f32::from(row) + 0.5) * stroke).min(h);
+            if x0 >= x1 || y0 >= y1 {
+                continue;
+            }
+            out.push(LumenQuadInstance {
+                x0,
+                y0,
+                x1,
+                y1,
+                u0: 0.0,
+                v0: 0.0,
+                u1: 0.0,
+                v1: 0.0,
+                tr: 0.97,
+                tg: 0.83,
+                tb: 0.50,
+                ta: 0.94,
+                br: 0.81,
+                bg: 0.63,
+                bb: 0.33,
+                ba: 0.88,
                 flags: 0,
             });
         }
@@ -560,6 +644,7 @@ pub struct WorldUi {
     layer: crate::political::PoliticalLayer,
     selected_town: Option<u32>,
     selected_boss: Option<u32>,
+    scene_page_ready: bool,
     frame_cpu_us: Option<u64>,
     start: std::time::Instant,
     last_tick: u64,
@@ -575,6 +660,7 @@ impl Default for WorldUi {
             layer: crate::political::PoliticalLayer::Off,
             selected_town: None,
             selected_boss: None,
+            scene_page_ready: false,
             frame_cpu_us: None,
             start: std::time::Instant::now(),
             last_tick: 0,
@@ -598,6 +684,11 @@ impl WorldUi {
     pub fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
         self.hud.set_paused(paused);
+    }
+
+    /// The host owns texture upload and visibility proof for the current renderer.
+    pub fn set_scene_page_ready(&mut self, ready: bool) {
+        self.scene_page_ready = ready;
     }
 
     pub fn set_layer(&mut self, layer: crate::political::PoliticalLayer) {
@@ -673,7 +764,11 @@ impl WorldUi {
         pressure: u8,
         progress: f32,
     ) -> Vec<LumenQuadInstance> {
-        let mut quads = world_frame(state, studio, camera, pane, pressure, progress);
+        let page = self
+            .scene_page_ready
+            .then(crate::specimen_gallery::cached_page)
+            .flatten();
+        let mut quads = world_frame(state, studio, camera, pane, pressure, progress, page);
         // Reserve a bounded tail for menu labels even when overview detail is saturated.
         quads.truncate(crate::view::MAX_FRAME_QUADS.saturating_sub(2500));
         let pending_town = self.hud.naval_origin().or(self.hud.diplomacy_origin());
@@ -815,6 +910,7 @@ impl WorldUi {
                     }
                 };
             }
+            Action::SendSettlers(culture) => Command::SendSettlers { x, y, culture },
             Action::Found(culture) => Command::Found { x, y, culture },
             Action::Summon(kind) => Command::Summon { kind, x, y },
             Action::Ward => {

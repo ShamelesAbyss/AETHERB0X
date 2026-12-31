@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Read-only political map: dotted relationship symbols are not troop or trade routes.
 use crate::{
-    civilizations::{Civilizations, Culture, Relation, Town},
+    civilizations::{Accord, Civilizations, Culture, Relation, Town},
     view::{Camera, MAX_FRAME_QUADS},
 };
 use eidolith::lumen_aion::LumenQuadInstance;
@@ -21,6 +21,7 @@ pub struct DiplomaticLink {
     pub a: u32,
     pub b: u32,
     pub relation: Relation,
+    pub accord: Accord,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LayerSnapshot {
@@ -74,16 +75,29 @@ fn links(civ: &Civilizations) -> Vec<DiplomaticLink> {
         .filter(|(_, t)| t.residents > 0)
     {
         for b in civ.towns()[i + 1..].iter().filter(|t| t.residents > 0) {
-            if let Some(relation @ (Relation::Trade | Relation::War)) = civ.relation(a.id, b.id) {
+            let Some(relation) = civ.relation(a.id, b.id) else {
+                continue;
+            };
+            let accord = civ.accord(a.id, b.id).unwrap_or_default();
+            if relation != Relation::Neutral || accord != Accord::None {
                 out.push(DiplomaticLink {
                     a: a.id,
                     b: b.id,
                     relation,
+                    accord,
                 });
             }
         }
     }
-    out.sort_by_key(|l| (l.relation != Relation::War, l.a, l.b));
+    out.sort_by_key(|l| {
+        let rank = match (l.relation, l.accord) {
+            (Relation::War, _) => 0,
+            (_, Accord::Alliance) => 1,
+            (_, Accord::Truce { .. }) => 2,
+            _ => 3,
+        };
+        (rank, l.a, l.b)
+    });
     out
 }
 
@@ -229,10 +243,11 @@ pub fn append_politics(
             }
             let s = (pitch * 0.13).clamp(1.3, 3.0);
             let active = Some(l.a) == out.selection || Some(l.b) == out.selection;
-            let rgba = if l.relation == Relation::War {
-                [0.97, 0.34, 0.29, 0.90]
-            } else {
-                [0.43, 0.93, 0.85, 0.88]
+            let rgba = match (l.relation, l.accord) {
+                (Relation::War, _) => [0.97, 0.34, 0.29, 0.94],
+                (_, Accord::Alliance) => [0.38, 0.91, 0.61, 0.90],
+                (_, Accord::Truce { .. }) => [0.98, 0.81, 0.53, 0.91],
+                _ => [0.43, 0.76, 0.98, 0.88],
             };
             let n = ((len / 18.).round() as usize).clamp(2, 7);
             for i in 0..=n + 1 {
@@ -240,6 +255,10 @@ pub fn append_politics(
                 let [x, y] = [p0[0] + d[0] * p, p0[1] + d[1] * p];
                 let size = if i == 0 || i == n + 1 {
                     s * 1.7
+                } else if l.accord == Accord::Alliance && i % 2 == 0 {
+                    s * 1.5
+                } else if matches!(l.accord, Accord::Truce { .. }) && i % 2 == 0 {
+                    s * 0.58
                 } else if active {
                     s * 1.3
                 } else {
@@ -325,6 +344,44 @@ mod tests {
         assert!(s.truncated && tiny.len() <= 1);
     }
     #[test]
+    fn active_accords_are_visible_distinct_and_dissolution_removes_alliance_mark() {
+        use crate::civilizations::{Decree, DECREE_COOLDOWN_TICKS};
+        let mut c = Civilizations::new(7, 32);
+        let a = c.found(Culture::Dawnfolk, 5, 10, land).unwrap();
+        let b = c.found(Culture::Stonekin, 14, 10, land).unwrap();
+        let d = c.found(Culture::Verdant, 25, 10, land).unwrap();
+        c.decree(a, b, Decree::Alliance).unwrap();
+        c.decree(b, d, Decree::Truce).unwrap();
+        let pane = [320, 320];
+        let camera = Camera::fit(32, pane);
+        let mut quads = vec![];
+        let snap = append_politics(
+            PoliticalLayer::Diplomacy,
+            None,
+            &c,
+            32,
+            camera,
+            pane,
+            128,
+            &mut quads,
+        );
+        assert!(snap.links.iter().any(|l| l.accord == Accord::Alliance));
+        assert!(snap
+            .links
+            .iter()
+            .any(|l| matches!(l.accord, Accord::Truce { .. })));
+        assert!(quads.iter().any(|q| q.tr == 0.38 && q.tg == 0.91));
+        assert!(quads.iter().any(|q| q.tr == 0.98 && q.tg == 0.81));
+        for tick in 1..=DECREE_COOLDOWN_TICKS {
+            c.step(tick, land);
+        }
+        c.decree(a, b, Decree::Dissolve).unwrap();
+        assert!(!links(&c)
+            .iter()
+            .any(|l| l.a == a && l.b == b && l.accord == Accord::Alliance));
+    }
+
+    #[test]
     fn live_relationship_links_only() {
         let mut c = Civilizations::new(5, 32);
         assert_eq!(c.found(Culture::Dawnfolk, 4, 6, land), Some(1));
@@ -365,7 +422,8 @@ mod tests {
             [DiplomaticLink {
                 a: 1,
                 b: 2,
-                relation
+                relation,
+                accord: Accord::None,
             }]
         );
         assert!(

@@ -31,6 +31,14 @@ pub struct Brush {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(clippy::large_enum_variant)] // Import owns fixed bytes; no borrowed data or extra allocation.
 pub enum Command {
+    SendSettlers {
+        x: u16,
+        y: u16,
+        culture: Culture,
+    },
+    CancelSettlers {
+        id: u64,
+    },
     Tide(crate::tide_call::TideSpec),
     DeploySpecimen {
         x: u16,
@@ -171,6 +179,8 @@ pub enum Command {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Receipt {
+    Settlers(u64),
+    SettlersCancelled,
     Tide(crate::tide_call::TideReceipt),
     SpecimenDeployed(u64),
     Aethermire(u16),
@@ -449,6 +459,19 @@ fn check_budget(side: u16, tick: u64) -> Result<(), JournalError> {
 
 fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
     let (x, y) = match c {
+        Command::SendSettlers { x, y, culture } => {
+            if !CULTURES.contains(&culture) {
+                return Err(JournalError::InvalidRecord);
+            }
+            (x, y)
+        }
+        Command::CancelSettlers { id } => {
+            return if id != 0 {
+                Ok(())
+            } else {
+                Err(JournalError::InvalidRecord)
+            }
+        }
         Command::Tide(spec) => {
             if spec.half_width > crate::tide_call::MAX_HALF_WIDTH
                 || !(1..=crate::tide_call::MAX_REACH).contains(&spec.reach)
@@ -619,6 +642,14 @@ fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
 fn apply(w: &mut World, e: Entry) -> Result<Receipt, JournalError> {
     let tick = e.tick;
     Ok(match e.command {
+        Command::SendSettlers { x, y, culture } => {
+            Receipt::Settlers(w.send_settlers(culture, x, y)?)
+        }
+        Command::CancelSettlers { id } => {
+            w.cancel_settlers(id)?;
+            Receipt::SettlersCancelled
+        }
+
         Command::Tide(spec) => Receipt::Tide(w.cast_tide(spec)?),
         Command::DeploySpecimen {
             x,
@@ -836,6 +867,14 @@ fn encode_entry(e: Entry) -> [u8; RECORD] {
     let mut out = [0u8; RECORD];
     out[..8].copy_from_slice(&e.tick.to_le_bytes());
     let (kind, x, y) = match e.command {
+        Command::SendSettlers { x, y, culture } => {
+            out[13] = encode_enum(&CULTURES, culture);
+            (30, x, y)
+        }
+        Command::CancelSettlers { id } => {
+            out[16..24].copy_from_slice(&id.to_le_bytes());
+            (31, 0, 0)
+        }
         Command::Tide(spec) => {
             out[13] = encode_enum(&DIRECTIONS, spec.direction);
             out[14] = spec.half_width;
@@ -1183,6 +1222,14 @@ fn decode_entry(bytes: &[u8]) -> Result<Entry, JournalError> {
                 1 => crate::gales::Spin::CounterClockwise,
                 _ => return Err(JournalError::InvalidRecord),
             },
+        },
+        30 => Command::SendSettlers {
+            x,
+            y,
+            culture: decode_enum(&CULTURES, bytes[13])?,
+        },
+        31 => Command::CancelSettlers {
+            id: u64_at(bytes, 16),
         },
         29 => Command::Tide(crate::tide_call::TideSpec {
             x,

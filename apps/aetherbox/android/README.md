@@ -133,3 +133,10 @@ to retire, verifies the same exact journal, and attaches the new renderer to a
 new SurfaceView without replacing the paused World or save slot. Recovery only
 claims presentation when a new Vulkan accepted-present is observed; the recovery
 path is not yet tested on a physical device. Panel scanout is not claimed.
+
+On a normal return from a Vulkan-proven Studio frame, the same renderer can
+reuse its resident scene page for world houses, halls, and existing field
+specimens. A missing proof, surface detachment, or fallback renderer leaves this
+optional world art disabled; reopening the Studio can qualify it again. No
+additional bake happens in the normal world frame path. The read-only tile
+inspector reports authoritative field specimens already present in the slot.

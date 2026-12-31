@@ -20,6 +20,8 @@ pub mod population;
 pub mod powers;
 pub mod presentation;
 pub mod runic_patterns;
+pub mod settlement_architecture;
+pub mod settlers;
 pub mod shorecraft;
 pub mod snapshots;
 pub mod soundscape;
@@ -74,6 +76,7 @@ pub enum WorldError {
     MireRejected(aethermire::MireError),
     TideRejected(tide_call::TideError),
     FieldRejected(field_specimens::FieldError),
+    SettlerRejected(settlers::SettlerError),
     StudioRejected(specimen_studio::StudioError),
     Atlas(AtlasError),
     Entropy(EntropyError),
@@ -178,6 +181,8 @@ pub struct World {
     mire: aethermire::Aethermire,
     field: Option<field_specimens::FieldSpecimens>,
     field_previous: BTreeMap<u64, (u16, u16)>,
+    settlers: Option<settlers::Settlers>,
+    settler_receipts: VecDeque<(settlers::Receipt, Option<u32>)>,
     fx: world_fx::WorldFx,
     fx_serial: u64,
 }
@@ -255,6 +260,8 @@ impl World {
             mire: aethermire::Aethermire::new(side).map_err(WorldError::MireRejected)?,
             field: None,
             field_previous: BTreeMap::new(),
+            settlers: None,
+            settler_receipts: VecDeque::with_capacity(48),
             fx: world_fx::WorldFx::default(),
             fx_serial: 1,
         })
@@ -369,6 +376,90 @@ impl World {
             self.field = Some(active);
             Ok(id)
         }
+    }
+
+    pub fn settlers(&self) -> Option<&settlers::Settlers> {
+        self.settlers.as_ref()
+    }
+
+    pub fn settler_receipts(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = &(settlers::Receipt, Option<u32>)> {
+        self.settler_receipts.iter()
+    }
+
+    pub fn send_settlers(
+        &mut self,
+        culture: civilizations::Culture,
+        x: u16,
+        y: u16,
+    ) -> Result<u64, WorldError> {
+        if !civilizations::Culture::ALL.contains(&culture) {
+            return Err(WorldError::SettlerRejected(
+                settlers::SettlerError::Ineligible,
+            ));
+        }
+        let tick = self.tick();
+        let terrain = |p| settler_ground(&self.surface, self.side, p);
+        let eligible = |c, p| settler_site(&self.surface, &self.civilizations, c, p);
+        if let Some(state) = self.settlers.as_mut() {
+            state
+                .charter(culture, (x, y), eligible, terrain)
+                .map_err(WorldError::SettlerRejected)
+        } else {
+            let mut state =
+                settlers::Settlers::new(self.side, tick).map_err(WorldError::SettlerRejected)?;
+            let id = state
+                .charter(culture, (x, y), eligible, terrain)
+                .map_err(WorldError::SettlerRejected)?;
+            self.settlers = Some(state);
+            Ok(id)
+        }
+    }
+
+    pub fn cancel_settlers(&mut self, id: u64) -> Result<(), WorldError> {
+        let r = self
+            .settlers
+            .as_mut()
+            .ok_or(WorldError::SettlerRejected(settlers::SettlerError::Unknown))?
+            .cancel(id)
+            .map_err(WorldError::SettlerRejected)?;
+        self.note_settler_receipt(r, None);
+        Ok(())
+    }
+
+    fn note_settler_receipt(&mut self, r: settlers::Receipt, town: Option<u32>) {
+        if self.settler_receipts.len() >= 48 {
+            self.settler_receipts.pop_front();
+        }
+        self.settler_receipts.push_back((r, town));
+    }
+
+    fn step_settlers(&mut self, tick: u64) -> Result<(), WorldError> {
+        let Some(state) = self.settlers.as_mut() else {
+            return Ok(());
+        };
+        let results = state
+            .step(
+                tick,
+                |p| settler_ground(&self.surface, self.side, p),
+                |c, p| settler_site(&self.surface, &self.civilizations, c, p),
+            )
+            .map_err(WorldError::SettlerRejected)?;
+        for r in results {
+            self.note_settler_receipt(r, None);
+            if r.kind == settlers::ReceiptKind::Proposed {
+                let town = self.found(r.culture, r.tile.0, r.tile.1);
+                let receipt = self
+                    .settlers
+                    .as_mut()
+                    .ok_or(WorldError::SettlerRejected(settlers::SettlerError::Unknown))?
+                    .resolve(r.id, town.is_some())
+                    .map_err(WorldError::SettlerRejected)?;
+                self.note_settler_receipt(receipt, town);
+            }
+        }
+        Ok(())
     }
 
     pub fn cast_tide(
@@ -1090,6 +1181,7 @@ impl World {
                 |x, y, job, units| harvest_real(&mut terrain.borrow_mut(), x, y, job, units),
             );
         }
+        self.step_settlers(tick)?;
         if tick % 8 == 0 {
             for town in self.civilizations.towns().to_vec() {
                 let survey = industry::WorkshopSurvey::sample(town.x, town.y, |x, y| {
@@ -1231,8 +1323,86 @@ impl World {
             out.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
             out.extend_from_slice(&bytes);
         }
+        if let Some(state) = self.settlers.as_ref() {
+            let bytes = state.encode();
+            out.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
+            out.extend_from_slice(&bytes);
+            out.push(self.settler_receipts.len() as u8);
+            for (r, town) in &self.settler_receipts {
+                out.extend_from_slice(&r.id.to_le_bytes());
+                out.extend_from_slice(&r.tick.to_le_bytes());
+                out.extend_from_slice(&r.tile.0.to_le_bytes());
+                out.extend_from_slice(&r.tile.1.to_le_bytes());
+                out.extend([r.culture as u8, r.kind as u8]);
+                out.extend_from_slice(&town.unwrap_or_default().to_le_bytes());
+            }
+        }
         Ok(out)
     }
+}
+
+fn settler_ground(
+    surface: &EntropyWorld,
+    side: u16,
+    (x, y): settlers::Tile,
+) -> settlers::SettlerTile {
+    let Some(c) = surface.get_cell(i32::from(x), i32::from(y)) else {
+        return settlers::SettlerTile::default();
+    };
+    let traversable = c.material.is_solid()
+        && !c.is_pillar
+        && !c.burning
+        && c.lava_mu == 0
+        && c.ice_mu == 0
+        && c.water_mu <= 32
+        && c.temp_d10 <= 470;
+    let fertile = if matches!(c.material, EntropyMaterial::Soil | EntropyMaterial::Timber) {
+        ((u32::from(c.vegetation_mu) + u32::from(c.soil_moisture_mu)) / 8).min(255) as u8
+    } else {
+        0
+    };
+    let mut resources = 0u8;
+    for (nx, ny) in [
+        (x.saturating_sub(1), y),
+        (x.saturating_add(1), y),
+        (x, y.saturating_sub(1)),
+        (x, y.saturating_add(1)),
+    ] {
+        if nx >= side || ny >= side || (nx, ny) == (x, y) {
+            continue;
+        }
+        if let Some(n) = surface.get_cell(i32::from(nx), i32::from(ny)) {
+            if n.lava_mu == 0
+                && !n.burning
+                && (n.vegetation_mu >= 96
+                    || matches!(n.material, EntropyMaterial::Stone | EntropyMaterial::Timber))
+            {
+                resources = resources.saturating_add(1);
+            }
+        }
+    }
+    settlers::SettlerTile {
+        traversable,
+        elevation_cm: c.elevation_cm,
+        fertile,
+        resources,
+    }
+}
+
+fn settler_site(
+    surface: &EntropyWorld,
+    civ: &civilizations::Civilizations,
+    culture: civilizations::Culture,
+    (x, y): settlers::Tile,
+) -> bool {
+    surface
+        .get_cell(i32::from(x), i32::from(y))
+        .is_some_and(|c| c.temp_d10 <= culture.traits().heat_limit)
+        && civ.owner_at(x, y).is_none()
+        && civ
+            .towns()
+            .iter()
+            .all(|town| u32::from(x.abs_diff(town.x)) + u32::from(y.abs_diff(town.y)) >= 6)
 }
 
 pub fn replay(

@@ -6,6 +6,7 @@ use eidolith_ethelia::{
     blueprint::DevelopmentalStage,
     chroma_bio::{bake_creature_ortho, generate_bio_palette},
     locomotion::{evaluate_creature_pose, CreatureClip},
+    taxonomy::{BodyPlan, KingdomId},
 };
 use eidolith_prometheus::{
     iconograph::{pack_atlas, AtlasFrame, BakeConfig},
@@ -20,6 +21,7 @@ pub const GUTTER: usize = 2;
 pub const CONTENT: usize = SLOT - 2 * GUTTER;
 pub const COLUMNS: usize = PAGE_SIDE / SLOT;
 pub const FRAME_COUNT: usize = CATALOGUE_SIZE * 4;
+pub const PACKED_FRAME_COUNT: usize = FRAME_COUNT + 1;
 const AUTHOR_SEED: u64 = 0xd4c0_2f7a_39a1_182b;
 const YAW: f32 = -0.32;
 
@@ -65,12 +67,14 @@ impl FrameRef {
 pub struct SpeciesPage {
     pub image: ImageRgba,
     pivots: [[f32; 2]; CATALOGUE_SIZE],
+    rooted_pivot: [f32; 2],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageError {
     Authoring(CatalogEntry),
     Frame(CatalogEntry, SpeciesPose),
+    RootedBotanicalFrame,
     Layout,
 }
 
@@ -85,7 +89,7 @@ impl SpeciesPage {
     /// One canonical fixed-seed 1 MiB RGBA page. Boot/packaging work only,
     /// not appropriate inside a game render or simulation tick.
     pub fn bake() -> Result<Self, PageError> {
-        let mut frames = Vec::with_capacity(FRAME_COUNT);
+        let mut frames = Vec::with_capacity(PACKED_FRAME_COUNT);
         let mut pivots = [[0.0; 2]; CATALOGUE_SIZE];
         for (index, entry) in catalogue().enumerate() {
             let pivot = pivots.get_mut(index).ok_or(PageError::Layout)?;
@@ -133,6 +137,8 @@ impl SpeciesPage {
         if frames.len() != FRAME_COUNT {
             return Err(PageError::Layout);
         }
+        let (rooted, rooted_pivot) = rooted_botanical()?;
+        frames.push(rooted);
         let (mut image, _) = pack_atlas(&frames, COLUMNS, GUTTER);
         if image.width != PAGE_SIDE || image.height > PAGE_SIDE {
             return Err(PageError::Layout);
@@ -141,7 +147,62 @@ impl SpeciesPage {
         // exactly 512x512. Add transparent bottom rows without a copy.
         image.data.resize(PAGE_SIDE * PAGE_SIDE * 4, 0);
         image.height = PAGE_SIDE;
-        Ok(Self { image, pivots })
+        for culture in crate::settlement_architecture::CULTURES {
+            for tier in crate::settlement_architecture::Tier::ALL {
+                let art = crate::settlement_architecture::bake(culture, tier);
+                let [x, y, w, h] = crate::settlement_architecture::rect(culture, tier);
+                if (w, h) != (CONTENT, CONTENT)
+                    || x < GUTTER
+                    || y < GUTTER
+                    || x + w + GUTTER > PAGE_SIDE
+                    || y + h + GUTTER > PAGE_SIDE
+                {
+                    return Err(PageError::Layout);
+                }
+                for sy in 0..SLOT {
+                    for sx in 0..SLOT {
+                        let pixel = art.get(
+                            sx.saturating_sub(GUTTER).min(CONTENT - 1),
+                            sy.saturating_sub(GUTTER).min(CONTENT - 1),
+                        );
+                        image.set(x - GUTTER + sx, y - GUTTER + sy, pixel);
+                    }
+                }
+            }
+        }
+        Ok(Self {
+            image,
+            pivots,
+            rooted_pivot,
+        })
+    }
+
+    /// Separate native Dormant woodland Botanical projection, positioned
+    /// after all immutable Mature gallery archetype frames.
+    pub fn rooted_botanical_frame(&self) -> Option<FrameRef> {
+        let i = FRAME_COUNT;
+        let x = i % COLUMNS * SLOT + GUTTER;
+        let y = i / COLUMNS * SLOT + GUTTER;
+        if x + CONTENT > self.image.width || y + CONTENT > self.image.height {
+            return None;
+        }
+        Some(FrameRef {
+            rect: [x, y, CONTENT, CONTENT],
+            pivot_px: self.rooted_pivot,
+            duration_ms: CreatureClip::Rest.frame_duration_ms(),
+        })
+    }
+
+    pub fn architecture_frame(
+        &self,
+        culture: crate::civilizations::Culture,
+        tier: crate::settlement_architecture::Tier,
+    ) -> FrameRef {
+        FrameRef {
+            rect: crate::settlement_architecture::rect(culture, tier),
+            pivot_px: crate::settlement_architecture::PIVOT,
+            duration_ms: 0,
+        }
     }
 
     pub fn frame(&self, entry: CatalogEntry, pose: SpeciesPose) -> Option<FrameRef> {
@@ -156,7 +217,45 @@ impl SpeciesPage {
     }
 }
 
-fn camera(scenes: &[OrganismSdf; 4]) -> (BakeConfig, [f32; 2]) {
+fn rooted_botanical() -> Result<(AtlasFrame, [f32; 2]), PageError> {
+    let entry = CatalogEntry {
+        kingdom: KingdomId::VerdantWoodlands,
+        plan: BodyPlan::BotanicalAmbulatory,
+    };
+    let specimen = author(AUTHOR_SEED, 0, entry, DevelopmentalStage::Dormant)
+        .map_err(|_| PageError::Authoring(entry))?;
+    let org = &specimen.organism;
+    let palette = generate_bio_palette(
+        entry.kingdom,
+        org.hue_primary_deg,
+        org.hue_accent_deg,
+        org.blueprint.affliction.as_ref(),
+    );
+    let clip = CreatureClip::Rest;
+    let posed = evaluate_creature_pose(org, clip, 0);
+    let scene = build_organism_sdf(org, &palette, &posed.hints, YAW, posed.root_world_x);
+    let (cfg, pivot_px) = camera(std::slice::from_ref(&scene));
+    let image = bake_creature_ortho(&scene, &cfg, &palette).sprite;
+    if !clean_content(&image) {
+        return Err(PageError::RootedBotanicalFrame);
+    }
+    Ok((
+        AtlasFrame {
+            name: format!("{}_dormant_rest_0", org.blueprint.names.species_code),
+            clip: clip.name().into(),
+            frame_index: 0,
+            facing: "east",
+            rect: [0, 0, CONTENT, CONTENT],
+            pivot_px,
+            duration_ms: clip.frame_duration_ms(),
+            anchors: vec![("world_origin", pivot_px)],
+            image,
+        },
+        pivot_px,
+    ))
+}
+
+fn camera(scenes: &[OrganismSdf]) -> (BakeConfig, [f32; 2]) {
     let mut lo = [0.0f32; 2];
     let mut hi = [0.0f32; 2];
     let basis = Mat3::look_at(Vec3::new(0., 1.35, 5.), Vec3::ZERO, Vec3::Y);
@@ -215,7 +314,6 @@ fn clean_content(sprite: &ImageRgba) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eidolith_ethelia::taxonomy::{BodyPlan, KingdomId};
 
     #[test]
     fn native_archetype_page_has_exact_layout_margins_motion_and_repeatability() {
@@ -225,6 +323,7 @@ mod tests {
         assert_eq!(first.image.data.len(), 512 * 512 * 4);
         assert_eq!(first.image.data, second.image.data);
         assert_eq!(first.pivots, second.pivots);
+        assert_eq!(first.rooted_pivot, second.rooted_pivot);
 
         let mut motion_pairs = 0;
         for (index, entry) in catalogue().enumerate() {
@@ -269,7 +368,44 @@ mod tests {
             }
         }
         assert!(motion_pairs >= 40, "distinct walk pairs: {motion_pairs}");
-        for i in FRAME_COUNT..COLUMNS * COLUMNS {
+        let rooted = first.rooted_botanical_frame().unwrap();
+        assert_eq!(rooted.rect, [386, 386, 28, 28]);
+        assert_eq!(rooted.duration_ms, CreatureClip::Rest.frame_duration_ms());
+        let mature = first
+            .frame(
+                CatalogEntry {
+                    kingdom: KingdomId::VerdantWoodlands,
+                    plan: BodyPlan::BotanicalAmbulatory,
+                },
+                SpeciesPose::IdleA,
+            )
+            .unwrap();
+        let alpha_mask = |f: FrameRef| {
+            let [x, y, w, h] = f.rect;
+            (0..h)
+                .flat_map(|row| (0..w).map(move |col| (x + col, y + row)))
+                .map(|(px, py)| first.image.get(px, py)[3])
+                .collect::<Vec<_>>()
+        };
+        let dormant_mask = alpha_mask(rooted);
+        assert!(dormant_mask.iter().filter(|&&alpha| alpha > 128).count() >= 8);
+        assert_ne!(dormant_mask, alpha_mask(mature));
+        let arch_first = crate::settlement_architecture::FIRST_SLOT;
+        for culture in crate::settlement_architecture::CULTURES {
+            for tier in crate::settlement_architecture::Tier::ALL {
+                let art = first.architecture_frame(culture, tier);
+                let exact = crate::settlement_architecture::bake(culture, tier);
+                let [x, y, w, h] = art.rect;
+                for yy in 0..h {
+                    for xx in 0..w {
+                        assert_eq!(first.image.get(x + xx, y + yy), exact.get(xx, yy));
+                    }
+                }
+            }
+        }
+        for i in (PACKED_FRAME_COUNT..COLUMNS * COLUMNS)
+            .filter(|i| !(arch_first..arch_first + 15).contains(i))
+        {
             let x = i % COLUMNS * SLOT;
             let y = i / COLUMNS * SLOT;
             for py in y..y + SLOT {

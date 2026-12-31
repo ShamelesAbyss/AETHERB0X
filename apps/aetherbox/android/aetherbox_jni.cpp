@@ -27,6 +27,7 @@ void ab_android_destroy(AppWorld*);
 AppWorld* ab_android_reopen(const uint8_t*,size_t);
 size_t ab_android_save(AppWorld*,uint8_t*,size_t);
 size_t ab_android_atlas(AppWorld*,uint32_t*,uint32_t*,uint8_t*,size_t);
+void ab_android_scene_ready(AppWorld*,bool);
 size_t ab_android_frame(AppWorld*,uint32_t,uint32_t,float*,int32_t*,size_t);
 int32_t ab_android_action(AppWorld*,uint32_t,uint32_t,uint32_t,float,float,float);
 }
@@ -45,10 +46,15 @@ struct Host {
     std::vector<float> cue_buffer;
     std::vector<int32_t> flags=std::vector<int32_t>(kMaxQuads);
     int w{}, h{}, gallery_pose{-1};
-    bool surface{}, playing{}, scene_queued{};
+    bool surface{}, playing{}, scene_queued{}, scene_ready{};
+    uint64_t gallery_start_count{};
     ~Host() { if (world) ab_android_destroy(world); }
 };
 Host* host(jlong ptr) { return reinterpret_cast<Host*>(static_cast<intptr_t>(ptr)); }
+void setSceneReady(Host& h,bool ready) {
+    h.scene_ready=ready;
+    ab_android_scene_ready(h.world,ready);
+}
 std::pair<int,int> pane(int w,int h) {
     const auto max_axis=std::max(w,h);
     if (max_axis<=2048) return {std::max(w,1),std::max(h,1)};
@@ -106,6 +112,7 @@ extern "C" JNIEXPORT jboolean JNICALL APP(detach)(JNIEnv*,jclass,jlong key) {
     auto* h=host(key);
     if(!h)return JNI_FALSE;
     h->surface=false;
+    setSceneReady(*h,false);
     h->renderer->detachSurface();
     if(!h->fallback_renderer)return JNI_TRUE;
     // The Activity has retired its old Surface before calling this. The new
@@ -192,6 +199,7 @@ extern "C" JNIEXPORT jint JNICALL APP(newWorld)(JNIEnv*,jclass,jlong key,jlong s
         const auto admitted=ab_android_population_count(candidate.get());
         ab_android_destroy(h->world);
         h->world=candidate.release();
+        ab_android_scene_ready(h->world,h->scene_ready);
         return static_cast<jint>(admitted);
     } catch (...) { return -1; }
 }
@@ -209,6 +217,7 @@ extern "C" JNIEXPORT jboolean JNICALL APP(restore)(JNIEnv* env,jclass,jlong key,
         if (!candidate || !uploadAtlas(*h->renderer,candidate.get())) return JNI_FALSE;
         ab_android_destroy(h->world);
         h->world=candidate.release();
+        ab_android_scene_ready(h->world,h->scene_ready);
         return JNI_TRUE;
     } catch (...) { return JNI_FALSE; }
 }
@@ -315,6 +324,7 @@ extern "C" JNIEXPORT jboolean JNICALL APP(specimenStudio)(JNIEnv*,jclass,jlong k
             h->fallback_journal=std::move(bytes);
             h->fallback_renderer=std::move(fresh);
             h->gallery_pose=-1;
+            setSceneReady(*h,false);
             h->renderer->setPaused(true);
             return JNI_TRUE;
         }
@@ -324,6 +334,16 @@ extern "C" JNIEXPORT jboolean JNICALL APP(specimenStudio)(JNIEnv*,jclass,jlong k
             if(ab_android_gallery_atlas(rgba.data(),bytes)!=bytes||
                 !h->renderer->uploadSceneAtlas(rgba.data(),static_cast<int32_t>(bytes)))return JNI_FALSE;
             h->scene_queued=true;
+        }
+        uint64_t proof[4]{};
+        h->renderer->proofSnapshot(proof);
+        if(pose==-1) {
+            // Only a current gallery epoch may prove the already queued page.
+            setSceneReady(*h,h->surface&&h->gallery_pose>=0&&h->scene_queued&&
+                proof[0]!=0&&proof[2]!=0&&proof[3]>h->gallery_start_count);
+        }else {
+            h->gallery_start_count=proof[3];
+            setSceneReady(*h,false);
         }
         h->gallery_pose=pose;
         // Revoke previous frame proof before changing interpretation of the same

@@ -386,6 +386,28 @@ fn command(
                 return Ok(format!("OK changed={} blocked={}\n", p.changed, p.blocked).into_bytes());
             }
         }
+        ["SETTLE", culture, x, y] => {
+            use aetherbox::civilizations::Culture;
+            let culture = match *culture {
+                "human" => Culture::Dawnfolk,
+                "dwarf" => Culture::Stonekin,
+                "elf" => Culture::Verdant,
+                "orc" => Culture::Emberborn,
+                _ => return Err("invalid culture".into()),
+            };
+            let result = journal.commit(
+                state,
+                Command::SendSettlers {
+                    x: x.parse()?,
+                    y: y.parse()?,
+                    culture,
+                },
+            )?;
+            return Ok(format!("OK {result:?}\n").into_bytes());
+        }
+        ["CANCEL_SETTLERS", id] => {
+            journal.commit(state, Command::CancelSettlers { id: id.parse()? })?;
+        }
         ["FOUND", w, h, x, y, culture] => {
             use aetherbox::civilizations::Culture;
             let p = pane(w, h)?;
@@ -871,19 +893,12 @@ fn command(
             if studio.is_none() {
                 *studio = Some(aetherbox::studio::StudioAtlas::bake(state.seed())?);
             }
-            let mut frame = aetherbox::presentation::styled_frame(
+            let frame = aetherbox::presentation::scene_page_frame(
                 state,
                 studio.as_ref().ok_or("atlas unavailable")?,
-                c,
-                p,
-            );
-            aetherbox::specimen_gallery::append_field(
-                state,
                 aetherbox::specimen_gallery::page()?,
                 c,
                 p,
-                1.0,
-                &mut frame,
             );
             return Ok(packet_for(frame, p));
         }
@@ -1034,6 +1049,19 @@ fn file_packet(magic: &[u8; 4], payload: &[u8]) -> Vec<u8> {
 }
 
 fn inspect_tile(state: &World, x: u16, y: u16) -> Result<Vec<u8>, Box<dyn Error>> {
+    if let Some(party) = state
+        .settlers()
+        .and_then(|s| s.parties().iter().find(|p| p.tile() == (x, y)))
+    {
+        return Ok(format!(
+            "OK charter #{} {} path_steps={} issued={}\n",
+            party.id(),
+            party.culture().name(),
+            party.path().len() - 1,
+            party.issued_tick()
+        )
+        .into_bytes());
+    }
     let c = state.cell(x, y).ok_or("outside world")?;
     if let Some(actor) = state
         .field()

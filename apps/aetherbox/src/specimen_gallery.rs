@@ -16,6 +16,11 @@ pub fn page() -> Result<&'static SpeciesPage, PageError> {
         .map_err(|err| *err)
 }
 
+/// Never bakes on the render path. Returns None before explicit preparation.
+pub fn cached_page() -> Option<&'static SpeciesPage> {
+    PAGE.get().and_then(|page| page.as_ref().ok())
+}
+
 pub fn frame(page: &SpeciesPage, pane: [u16; 2], pose: SpeciesPose) -> Vec<LumenQuadInstance> {
     if pane.contains(&0) {
         return Vec::new();
@@ -125,7 +130,11 @@ pub fn append_field(
         } else {
             SpeciesPose::IdleB
         };
-        let Some(source) = page.frame(actor.entry(), pose) else {
+        let Some(source) = (if actor.motion() == Rooted {
+            page.rooted_botanical_frame()
+        } else {
+            page.frame(actor.entry(), pose)
+        }) else {
             continue;
         };
         let px = f32::from(old_x) + (f32::from(x) - f32::from(old_x)) * progress + 0.50;
@@ -160,4 +169,59 @@ pub fn append_field(
         ));
     }
     out.len() - start
+}
+
+/// Draw only the built stages the population has actually reached. Fort is
+/// explicitly reserved for future simulation rules, not inferred or minted.
+pub fn append_architecture(
+    world: &crate::World,
+    page: &SpeciesPage,
+    camera: crate::view::Camera,
+    pane: [u16; 2],
+    out: &mut Vec<LumenQuadInstance>,
+) {
+    let pitch = camera.pitch();
+    if pitch < 2.0 || pane.contains(&0) {
+        return;
+    }
+    let origin = camera.origin(pane);
+    let [w, h] = pane.map(f32::from);
+    let mut towns: Vec<_> = world
+        .civilizations()
+        .towns()
+        .iter()
+        .filter(|t| t.residents > 0)
+        .collect();
+    towns.sort_unstable_by_key(|t| (t.y, t.x, t.id));
+    for town in towns {
+        if out.len() >= crate::view::MAX_FRAME_QUADS {
+            return;
+        }
+        use crate::settlement_architecture::Tier;
+        let tier = if town.houses >= 2 {
+            Tier::Hall
+        } else {
+            Tier::Hut
+        };
+        let frame = page.architecture_frame(town.culture, tier);
+        let size = (pitch * if tier == Tier::Hall { 1.65 } else { 1.28 }).max(5.0);
+        let [px, py] = frame.pivot_px;
+        let x0 = origin[0] + (f32::from(town.x) + 0.5) * pitch - size * px / 28.0;
+        let y0 = origin[1] + (f32::from(town.y) + 0.93) * pitch - size * py / 28.0;
+        if x0 >= w || y0 >= h || x0 + size <= 0.0 || y0 + size <= 0.0 {
+            continue;
+        }
+        let l = x0.max(0.0);
+        let r = (x0 + size).min(w);
+        let t = y0.max(0.0);
+        let b = (y0 + size).min(h);
+        let [u0, v0, u1, v1] = frame.uv();
+        let uv = [
+            u0 + (u1 - u0) * (l - x0) / size,
+            v0 + (v1 - v0) * (t - y0) / size,
+            u0 + (u1 - u0) * (r - x0) / size,
+            v0 + (v1 - v0) * (b - y0) / size,
+        ];
+        out.push(quad([l, t, r, b], uv, [1.0; 4], u32::from(TEX_SELECTOR)));
+    }
 }

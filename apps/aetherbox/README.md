@@ -85,3 +85,15 @@ Tide Call redirects existing surface water without creating any. Native
 water, lava and ice remain authoritative. Aethermire is an original bounded
 fictional overlay: it can lower native terrain durability, dissipates and
 is neutralized by water. Neither affects the stock engine's formats.
+
+Towns offers immediate founding and a distinct traveling charter. A charter
+moves over the actual map, avoids cliffs and hazards, and waits for a
+fertile, resource-adjacent destination. It is not a counted resident or
+settlement until the native civilization registration succeeds. Alliance,
+truce, trade and war marks reflect their actual distinct states.
+
+The optional scene page includes five different cultural architecture
+families. Living towns use the build stage they really reached. Fort artwork
+in the library does not itself upgrade a town. On Android the expanded
+world artwork is enabled only after current-surface Vulkan proof for the
+Specimen Studio; loss of that renderer clears the proof.

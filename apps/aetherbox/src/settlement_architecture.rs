@@ -1,0 +1,392 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Original isometric miniature masonry and architecture. The tier is supplied
+//! by the caller from real settlement state; this module changes no world data.
+use crate::civilizations::Culture;
+use eidolith_prometheus::png::ImageRgba;
+
+pub const CONTENT: usize = 28;
+pub const GUTTER: usize = 2;
+pub const PIVOT: [f32; 2] = [14., 25.];
+pub const FIRST_SLOT: usize = 208;
+const COLUMNS: usize = 16;
+const CELL: usize = CONTENT + 2 * GUTTER;
+
+pub const CULTURES: [Culture; 5] = [
+    Culture::Dawnfolk,
+    Culture::Stonekin,
+    Culture::Verdant,
+    Culture::Emberborn,
+    Culture::Mycelial,
+];
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(usize)]
+pub enum Tier {
+    Hut,
+    Hall,
+    Fort,
+}
+impl Tier {
+    pub const ALL: [Self; 3] = [Self::Hut, Self::Hall, Self::Fort];
+}
+
+pub const fn slot(culture: Culture, tier: Tier) -> usize {
+    FIRST_SLOT + culture as usize * 3 + tier as usize
+}
+pub const fn rect(culture: Culture, tier: Tier) -> [usize; 4] {
+    let i = slot(culture, tier);
+    [
+        i % COLUMNS * CELL + GUTTER,
+        i / COLUMNS * CELL + GUTTER,
+        CONTENT,
+        CONTENT,
+    ]
+}
+
+type Color = [u8; 3];
+type Pt = [i32; 2];
+
+struct Paint(ImageRgba);
+impl Paint {
+    fn dot(&mut self, x: i32, y: i32, c: Color, a: u8) {
+        if !(2..=25).contains(&x) || !(2..=25).contains(&y) {
+            return;
+        }
+        // A two-step integer pigment texture preserves silhouette and exact
+        // byte stability, with no generated file or dependence on platform FP.
+        let d = ((x.wrapping_mul(29) ^ y.wrapping_mul(61)) & 7) - 3;
+        let [r, g, b] = c.map(|v| (i32::from(v) + d).clamp(0, 255) as u8);
+        self.0.set(x as usize, y as usize, [r, g, b, a]);
+    }
+    fn poly(&mut self, ps: &[Pt], color: Color) {
+        let min_x = ps.iter().map(|p| p[0]).min().unwrap_or(0).max(2);
+        let max_x = ps.iter().map(|p| p[0]).max().unwrap_or(0).min(25);
+        let min_y = ps.iter().map(|p| p[1]).min().unwrap_or(0).max(2);
+        let max_y = ps.iter().map(|p| p[1]).max().unwrap_or(0).min(25);
+        for y in min_y..=max_y {
+            let v = 2 * y + 1;
+            for x in min_x..=max_x {
+                let u = 2 * x + 1;
+                let mut inside = false;
+                for i in 0..ps.len() {
+                    let [a, b] = ps[i].map(|k| 2 * k);
+                    let [c, d] = ps[(i + 1) % ps.len()].map(|k| 2 * k);
+                    if (b > v) != (d > v) {
+                        let dx = (u - a) * (d - b);
+                        let side = (c - a) * (v - b);
+                        if if d > b { dx < side } else { dx > side } {
+                            inside = !inside;
+                        }
+                    }
+                }
+                if inside {
+                    self.dot(x, y, color, 255);
+                }
+            }
+        }
+    }
+    fn box_fill(&mut self, l: i32, t: i32, w: i32, h: i32, c: Color) {
+        for y in t..t + h {
+            for x in l..l + w {
+                self.dot(x, y, c, 255);
+            }
+        }
+    }
+    fn stroke(&mut self, a: Pt, b: Pt, c: Color) {
+        let step = (a[0] - b[0]).abs().max((a[1] - b[1]).abs()).max(1);
+        for tick in 0..=step {
+            self.dot(
+                a[0] + (b[0] - a[0]) * tick / step,
+                a[1] + (b[1] - a[1]) * tick / step,
+                c,
+                255,
+            );
+        }
+    }
+    fn ellipse(&mut self, x: i32, y: i32, rx: i32, ry: i32, c: Color, a: u8) {
+        for yy in -ry..=ry {
+            for xx in -rx..=rx {
+                if xx * xx * ry * ry + yy * yy * rx * rx <= rx * rx * ry * ry {
+                    self.dot(x + xx, y + yy, c, a);
+                }
+            }
+        }
+    }
+    fn door(&mut self, x: i32, y: i32, w: i32, h: i32, trim: Color, dark: Color) {
+        self.box_fill(x - 1, y - h + 1, w + 2, h, trim);
+        self.box_fill(x, y - h + 2, w, h - 1, dark);
+        self.stroke([x, y - h + 1], [x + w - 1, y - h + 1], trim);
+    }
+    fn house(&mut self, l: i32, r: i32, wall: i32, ground: i32, roof: i32, colors: [Color; 5]) {
+        let [front, side, bright, dark, ridge] = colors;
+        let m = (l + r) / 2;
+        self.poly(
+            &[
+                [r, wall],
+                [r + 3, wall - 2],
+                [r + 3, ground - 3],
+                [r, ground],
+            ],
+            side,
+        );
+        self.box_fill(l, wall, r - l, ground - wall, front);
+        self.poly(
+            &[
+                [l - 1, wall],
+                [m, wall - roof],
+                [m + 3, wall - roof - 2],
+                [r + 4, wall - 2],
+                [r + 1, wall],
+            ],
+            dark,
+        );
+        self.poly(&[[l - 1, wall], [m, wall - roof], [r + 1, wall]], bright);
+        self.stroke([l, wall - 1], [m, wall - roof], ridge);
+        self.stroke([l + 1, ground - 2], [r - 1, ground - 2], side);
+    }
+}
+
+const BLACK: Color = [22, 27, 32];
+
+/// Synthesize the original 28px content. The same front floor anchor y=25
+/// is shared across all cultures and tiers; no shadow touches the frame guard.
+pub fn bake(culture: Culture, tier: Tier) -> ImageRgba {
+    let mut p = Paint(ImageRgba::new(CONTENT, CONTENT, [0; 4]));
+    let n = tier as i32;
+    p.ellipse(14, 23, 8 + n * 2, 2, [20, 25, 30], 78);
+    match culture {
+        Culture::Dawnfolk => {
+            // Oak beams below an asymmetrical clay roof, later a chimneystack
+            // and a walled market compound with its own watch shelter.
+            let color = [
+                [164, 140, 97],
+                [105, 93, 72],
+                [151, 70, 46],
+                [92, 49, 40],
+                [220, 117, 66],
+            ];
+            if n > 0 {
+                p.house(14, 22, 15, 22, 4, color);
+                p.box_fill(18, 6 - n, 2, 7, [107, 82, 68]);
+                p.box_fill(17, 6 - n, 4, 1, [193, 153, 110]);
+            }
+            p.house(7 - n * 2, 18 + n, 15 - n, 24, 5 + n, color);
+            p.door(12, 23, 3 + n, 5, [124, 90, 58], BLACK);
+            if n > 0 {
+                p.box_fill(8 - n, 18, 2, 2, [236, 185, 100]);
+            }
+            if n == 2 {
+                p.house(16, 22, 11, 20, 4, color);
+                p.stroke([4, 19], [4, 23], [180, 156, 113]);
+                p.stroke([5, 20], [22, 20], [190, 158, 106]);
+                p.stroke([19, 21], [24, 18], [114, 96, 67]);
+                p.box_fill(5, 21, 2, 3, [113, 80, 54]);
+                p.box_fill(21, 19, 2, 4, [113, 80, 54]);
+                p.door(12, 23, 4, 4, [177, 142, 90], BLACK);
+            }
+        }
+        Culture::Stonekin => {
+            // Slate terraces with flat-carved lintels; large halls and actual
+            // fort tier use layered buttresses and angular crenellations.
+            let (l, r, y) = (8 - 2 * n, 19 + 2 * n, 15 - 3 * n);
+            p.poly(
+                &[[l, y], [r, y], [r + 3, y - 3], [l + 3, y - 3]],
+                [137, 163, 165],
+            );
+            p.poly(
+                &[[r, y], [r + 3, y - 3], [r + 3, 21], [r, 24]],
+                [56, 77, 90],
+            );
+            p.box_fill(l, y, r - l, 24 - y, [105, 130, 138]);
+            for sy in (y + 3..23).step_by(3) {
+                p.stroke([l + 1, sy], [r - 2, sy], [81, 104, 118]);
+            }
+            p.door(12, 23, 3 + n, 5 + n, [164, 170, 153], BLACK);
+            p.box_fill(6 - n, 22, 14 + 2 * n, 2, [74, 96, 95]);
+            if n > 0 {
+                p.box_fill(l - 1, y + 1, 3, 21 - y, [128, 149, 145]);
+                p.box_fill(r - 2, y + 1, 2, 21 - y, [115, 139, 144]);
+                p.box_fill(13, y + 2, 2, 2, [100, 213, 200]);
+            }
+            if n == 2 {
+                for x in (l..r).step_by(4) {
+                    p.box_fill(x, y - 3, 3, 4, [163, 178, 175]);
+                }
+                p.box_fill(12, 18, 5, 5, BLACK);
+            }
+        }
+        Culture::Verdant => {
+            // Raised living-wood decks and an organic crown rather than
+            // masonry. Taller tiers add more supports, canopy tiers and stairs.
+            let trunk = [109, 86, 65];
+            for i in 0..=n {
+                let x = 9 + i * 4;
+                p.stroke([x, 23], [x + 1, 12 - n], trunk);
+                p.stroke([x + 1, 23], [x + 2, 12 - n], [145, 109, 70]);
+            }
+            p.poly(
+                &[[6 - n, 17], [19 + n, 17], [23, 14], [9, 14]],
+                [135, 104, 67],
+            );
+            p.poly(
+                &[[6 - n, 17], [19 + n, 17], [21 + n, 19], [6 - n, 19]],
+                [77, 58, 47],
+            );
+            p.poly(
+                &[[9, 16], [11, 11 - n], [17 + n, 11 - n], [21, 16]],
+                [50, 80, 63],
+            );
+            p.ellipse(13, 11 - n, 6 + n, 4 + n, [65, 112, 61], 255);
+            p.ellipse(11, 10 - n, 4 + n, 3 + n, [107, 152, 74], 255);
+            p.ellipse(16, 12 - n, 4 + n, 2 + n, [66, 113, 57], 255);
+            p.stroke([8, 10 - n], [11, 8 - n], [160, 182, 86]);
+            p.door(13, 16, 2 + n, 4, [117, 93, 67], BLACK);
+            p.stroke([7, 19], [4, 24], [139, 103, 64]);
+            p.stroke([9, 19], [6, 24], [153, 117, 76]);
+            for y in 20..24 {
+                p.dot(6 + (23 - y) / 2, y, [170, 123, 75], 255);
+            }
+            if n > 0 {
+                p.ellipse(21, 12, 3 + n, 3, [68, 112, 68], 255);
+                p.stroke([21, 20], [22, 13], [103, 85, 63]);
+                p.dot(9, 16, [222, 192, 95], 255);
+            }
+            if n == 2 {
+                p.ellipse(16, 5, 4, 3, [121, 156, 78], 255);
+                p.stroke([16, 9], [16, 5], [146, 108, 65]);
+                p.stroke([5, 16], [22, 14], [192, 143, 85]);
+                p.ellipse(6, 14, 4, 2, [57, 97, 64], 255);
+            }
+        }
+        Culture::Emberborn => {
+            // Obsidian fins, copper hardware, muted fired-glass light. The
+            // red panels are materials and windows, not authoritative fire.
+            let (l, r, roof) = (8 - 2 * n, 20 + 2 * n, 8 - 2 * n);
+            p.poly(
+                &[
+                    [l, 24],
+                    [l + 1, 15 - n],
+                    [13, roof],
+                    [18, roof + 2],
+                    [r, 15 - n],
+                    [r, 23],
+                ],
+                [67, 52, 61],
+            );
+            p.poly(
+                &[[l + 1, 15 - n], [13, roof], [14, 15], [12, 24], [l, 24]],
+                [111, 76, 67],
+            );
+            p.poly(
+                &[[14, 15], [18, roof + 2], [r, 15 - n], [r - 1, 23], [15, 24]],
+                [47, 42, 56],
+            );
+            p.stroke([l + 1, 15 - n], [13, roof], [192, 106, 69]);
+            p.door(13, 23, 3 + n, 6, [132, 71, 53], BLACK);
+            p.stroke([13, 13 - n], [17, 14 - n], [237, 141, 72]);
+            if n > 0 {
+                p.poly(
+                    &[[22, 13], [23, 8 - n], [25, 12], [25, 21], [22, 22]],
+                    [102, 64, 62],
+                );
+                p.stroke([23, 12], [23, 16], [228, 119, 67]);
+                p.stroke([5, 20], [22, 20], [151, 89, 69]);
+            }
+            if n == 2 {
+                p.poly(&[[3, 23], [4, 10], [6, 6], [9, 12], [9, 23]], [110, 71, 68]);
+                p.stroke([5, 11], [5, 19], [221, 121, 63]);
+                p.stroke([4, 23], [23, 23], [84, 56, 54]);
+            }
+        }
+        Culture::Mycelial => {
+            // Fungal living halls, with broad overlapping caps and low
+            // bioluminescent-warm porches instead of gabled building shells.
+            if n > 0 {
+                p.box_fill(20, 13, 3, 9, [112, 87, 108]);
+                p.ellipse(21, 12, 4, 3, [111, 69, 122], 255);
+                p.stroke([18, 12], [23, 11], [180, 117, 176]);
+            }
+            p.poly(
+                &[[9 - n, 24], [10, 14 - n], [19, 14 - n], [20 + n, 24]],
+                [113, 91, 119],
+            );
+            p.poly(
+                &[[10, 24], [11, 14 - n], [15, 14 - n], [14, 24]],
+                [154, 126, 147],
+            );
+            p.ellipse(14, 14 - n, 8 + n, 3, [84, 60, 107], 255);
+            p.ellipse(14, 12 - n, 8 + n, 5 + n, [137, 77, 132], 255);
+            p.ellipse(12, 10 - n, 5 + n, 3 + n, [186, 112, 168], 255);
+            p.stroke([7 - n, 13 - n], [20 + n, 13 - n], [218, 138, 188]);
+            p.door(13, 23, 3 + n, 6, [190, 130, 143], BLACK);
+            p.dot(11, 18, [169, 229, 219], 255);
+            p.dot(17 + n, 18, [205, 230, 176], 255);
+            if n > 0 {
+                p.dot(11, 8 - n, [241, 173, 200], 255);
+                p.dot(15, 9 - n, [225, 159, 189], 255);
+                p.stroke([18, 20], [23, 18], [183, 136, 123]);
+            }
+            if n == 2 {
+                p.box_fill(6, 15, 3, 8, [141, 106, 126]);
+                p.ellipse(6, 14, 3, 3, [156, 80, 133], 255);
+                p.ellipse(17, 5, 4, 3, [180, 105, 175], 255);
+                p.stroke([6, 21], [18, 21], [232, 165, 168]);
+            }
+        }
+    }
+    p.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn mask(img: &ImageRgba) -> Vec<bool> {
+        img.data.chunks_exact(4).map(|a| a[3] == 255).collect()
+    }
+    #[test]
+    fn widths_and_atlas_slots_keep_earlier_species_and_floor_anchor_fixed() {
+        for (i, c) in CULTURES.into_iter().enumerate() {
+            for t in Tier::ALL {
+                let k = slot(c, t);
+                assert_eq!(k, 208 + i * 3 + t as usize);
+                let [x, y, w, h] = rect(c, t);
+                assert_eq!([w, h], [28, 28]);
+                assert!(x > 0 && y > 0 && x + w + 2 <= 512 && y + h + 2 <= 512);
+                let img = bake(c, t);
+                assert_eq!(img, bake(c, t));
+                assert_eq!((img.width, img.height), (28, 28));
+                assert!(img.data.chunks_exact(4).any(|p| p[3] == 78));
+                let has_floor = (0..28).any(|x| img.get(x, 23)[3] == 255);
+                assert!(has_floor, "missing floor at {c:?}/{t:?}");
+                for u in 0..28 {
+                    assert_eq!(img.get(u, 0)[3] + img.get(u, 27)[3], 0);
+                    assert_eq!(img.get(0, u)[3] + img.get(27, u)[3], 0);
+                }
+            }
+        }
+        assert_eq!(PIVOT, [14., 25.]);
+    }
+
+    #[test]
+    fn all_tiers_and_cultures_use_distinct_geometry_not_recolors() {
+        let mut seen = Vec::<Vec<bool>>::new();
+        for c in CULTURES {
+            let mut coverage = 0;
+            for t in Tier::ALL {
+                let m = mask(&bake(c, t));
+                let filled = m.iter().filter(|&&a| a).count();
+                assert!(
+                    filled > coverage + 22,
+                    "weak tier expansion {c:?}/{t:?} {coverage} -> {filled}"
+                );
+                coverage = filled;
+                for prior in &seen {
+                    assert!(
+                        m.iter().zip(prior).filter(|(a, b)| a != b).count() > 24,
+                        "copied alpha profile in {c:?}/{t:?}"
+                    );
+                }
+                seen.push(m);
+            }
+        }
+    }
+}

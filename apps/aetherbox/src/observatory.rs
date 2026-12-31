@@ -190,6 +190,7 @@ enum TimelineEvent {
     Age(AgeChange),
     Leadership(LeadershipEvent),
     Accord(AccordEvent),
+    Charter(crate::settlers::Receipt, Option<u32>),
 }
 impl TimelineEvent {
     fn tick(self) -> u64 {
@@ -201,6 +202,7 @@ impl TimelineEvent {
             Self::Age(e) => e.tick,
             Self::Leadership(e) => e.tick,
             Self::Accord(e) => e.tick,
+            Self::Charter(e, _) => e.tick,
         }
     }
     fn source(self) -> &'static str {
@@ -212,6 +214,7 @@ impl TimelineEvent {
             Self::Age(_) => "ages",
             Self::Leadership(_) => "leadership",
             Self::Accord(_) => "diplomacy",
+            Self::Charter(..) => "settlers",
         }
     }
     fn label(self) -> &'static str {
@@ -226,6 +229,16 @@ impl TimelineEvent {
                 AccordEventKind::AllianceDissolved => "alliance_dissolved",
                 AccordEventKind::TruceExpired => "truce_expired",
                 AccordEventKind::AlliedAid => "allied_aid",
+            },
+            Self::Charter(e, _) => match e.kind {
+                crate::settlers::ReceiptKind::Moved => "charter_moved",
+                crate::settlers::ReceiptKind::Proposed => "charter_proposed",
+                crate::settlers::ReceiptKind::Stranded => "charter_stranded",
+                crate::settlers::ReceiptKind::Hazard => "charter_hazard",
+                crate::settlers::ReceiptKind::TravelLimit => "charter_travel_limit",
+                crate::settlers::ReceiptKind::Cancelled => "charter_cancelled",
+                crate::settlers::ReceiptKind::Registered => "charter_registered",
+                crate::settlers::ReceiptKind::RejectedByCiv => "charter_declined",
             },
             Self::Civic(e) => label(e.kind),
             Self::Maritime(e) => match (e.purpose, e.kind) {
@@ -285,6 +298,17 @@ impl TimelineEvent {
                     out,
                     ",\"town_a\":{},\"town_b\":{},\"value\":{}",
                     e.a, e.b, e.value
+                );
+            }
+            Self::Charter(e, town) => {
+                let _ = write!(
+                    out,
+                    ",\"charter\":\"{:016x}\",\"culture\":\"{}\",\"site\":[{},{}],\"town\":{}",
+                    e.id,
+                    e.culture.name(),
+                    e.tile.0,
+                    e.tile.1,
+                    town.map_or_else(|| "null".into(), |id| id.to_string())
                 );
             }
             Self::Civic(e) => {
@@ -377,6 +401,19 @@ impl TimelineEvent {
             Self::Accord(e) => {
                 let _ = write!(out, " | towns {} and {} | value {}", e.a, e.b, e.value);
             }
+            Self::Charter(e, town) => {
+                let _ = write!(
+                    out,
+                    " | {} charter {:016x} | tile {},{}",
+                    e.culture.name(),
+                    e.id,
+                    e.tile.0,
+                    e.tile.1
+                );
+                if let Some(id) = town {
+                    let _ = write!(out, " | town {id}");
+                }
+            }
             Self::Civic(e) => {
                 let _ = write!(
                     out,
@@ -409,7 +446,7 @@ impl TimelineEvent {
 // Fixed source order breaks same-tick ties without claiming an unobserved
 // cross-system sequence. Within each source newest inserted receipt wins.
 fn history(world: &World) -> impl Iterator<Item = TimelineEvent> {
-    let mut rows = Vec::with_capacity(HISTORY * 7);
+    let mut rows = Vec::with_capacity(HISTORY * 8);
     let mut append = |rank, iter: &mut dyn Iterator<Item = TimelineEvent>| {
         rows.extend(
             iter.take(HISTORY)
@@ -472,6 +509,14 @@ fn history(world: &World) -> impl Iterator<Item = TimelineEvent> {
             .rev()
             .copied()
             .map(TimelineEvent::Accord),
+    );
+    append(
+        7,
+        &mut world
+            .settler_receipts()
+            .rev()
+            .filter(|(r, _)| r.kind != crate::settlers::ReceiptKind::Moved)
+            .map(|(r, town)| TimelineEvent::Charter(*r, *town)),
     );
     rows.sort_unstable_by_key(|(tick, source, index, _)| {
         (std::cmp::Reverse(*tick), *source, *index)
@@ -592,7 +637,7 @@ impl Observatory {
                 e.value
             );
         }
-        out.push_str("],\"timeline_order\":\"newest_tick_then_source_civilization_maritime_calamity_ethelia_bestiary_ages_leadership_diplomacy\",\"timeline\":[");
+        out.push_str("],\"timeline_order\":\"newest_tick_then_source_civilization_maritime_calamity_ethelia_bestiary_ages_leadership_diplomacy_settlers\",\"timeline\":[");
         for (i, event) in history(world).enumerate() {
             if i != 0 {
                 out.push(',');

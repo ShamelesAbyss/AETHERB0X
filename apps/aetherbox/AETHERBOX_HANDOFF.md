@@ -72,3 +72,10 @@ mandatory milestone gates must pass before the first Android delivery.
   19 exports, ELF/ZIP 16 KiB alignment and nine passing host ABI tests.
   No physical device was used, including the new surface/renderer recovery
   path. Desktop mixed Vulkan evidence does not substitute for Android.
+
+Frozen 4045523 passed 154 host tests, all 25 paired CLI cases
+(75 complete outputs), paired rehearsal, independent upstream Prometheus
+and ETHELIA reconstruction, software Vulkan texture ablation, and exact
+source stability. Interactive window and Android hardware gates were
+explicitly skipped. Later internal work adds actual traveling charters,
+non-instant founding and verified different settlement art by culture.

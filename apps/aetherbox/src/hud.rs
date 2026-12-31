@@ -97,6 +97,7 @@ pub enum Action {
     Aethermire,
     TideCall,
     Found(Culture),
+    SendSettlers(Culture),
     Naval(VoyagePurpose),
     Diplomacy(Decree),
     Summon(CalamityKind),
@@ -193,6 +194,7 @@ pub enum ActionResult {
     Aethermire(u16),
     Tide(TideReceipt),
     Settlement(u32),
+    Settlers(u64),
     NavalOrigin(u32),
     NavalLaunched(VoyagePurpose),
     DiplomacyOrigin(u32),
@@ -517,6 +519,11 @@ fn entries(category: Category, paused: bool) -> Vec<Entry> {
                 (Select(Action::Diplomacy(Decree::Alliance)), "Alliance"),
                 (Select(Action::Diplomacy(Decree::Dissolve)), "Dissolve pact"),
             ])
+            .chain(
+                Culture::ALL
+                    .into_iter()
+                    .map(|c| (Select(Action::SendSettlers(c)), settler_label(c))),
+            )
             .collect(),
         Category::Ages => Age::ALL
             .into_iter()
@@ -537,6 +544,16 @@ fn entries(category: Category, paused: bool) -> Vec<Entry> {
                 if paused { "Play" } else { "Pause" },
             ),
         ],
+    }
+}
+
+fn settler_label(culture: Culture) -> &'static str {
+    match culture {
+        Culture::Dawnfolk => "Send Dawnfolk",
+        Culture::Stonekin => "Send Stonekin",
+        Culture::Verdant => "Send Verdant",
+        Culture::Emberborn => "Send Emberborn",
+        Culture::Mycelial => "Lantern Kin", // intentionally not a charter action
     }
 }
 
@@ -721,6 +738,7 @@ impl Hud {
             Aethermire => "Aethermire",
             TideCall => "Tide call",
             Found(c) => c.name(),
+            SendSettlers(c) => settler_label(c),
             Naval(VoyagePurpose::Migration) => "Migration",
             Naval(VoyagePurpose::Raid) => "Raid",
             Diplomacy(Decree::Truce) => "Truce",
@@ -744,6 +762,7 @@ impl Hud {
             Ward | ReleaseControl => "Tap boss part",
             Drive => "Tap Flintskitter to steer",
             TideCall => "Aim then tap existing water",
+            SendSettlers(_) => "Travels before founding",
             _ => "Tap world",
         };
         format!("{name} / {hint}")
@@ -1057,6 +1076,9 @@ impl Hud {
             Action::Found(culture) => world
                 .found(culture, x, y)
                 .map_or(ActionResult::Rejected, ActionResult::Settlement),
+            Action::SendSettlers(culture) => {
+                ActionResult::Settlers(world.send_settlers(culture, x, y)?)
+            }
             Action::Naval(_) => match self.naval_tap(world, x, y) {
                 NavalTap::Origin(id) => ActionResult::NavalOrigin(id),
                 NavalTap::Destination {
@@ -2498,5 +2520,75 @@ mod tests {
         assert_eq!(world.surface.total_h2o_mu(), total);
         assert!(world.cell(10, 11).unwrap().water_mu > 0);
         assert_eq!(world.cell(11, 10), Some(dry));
+    }
+    #[test]
+    fn sending_settlers_creates_travelers_not_an_instant_town() {
+        let pane = [420, 390];
+        let mut hud = Hud::default();
+        let mut world = World::new(21, Preset::BoxWorld, 32).unwrap();
+        let soil = EntropyCell {
+            material: EntropyMaterial::Soil,
+            vegetation_mu: 450,
+            ..EntropyCell::default()
+        };
+        for y in 12..=21 {
+            for x in 12..=21 {
+                world.surface.set_cell(x, y, soil).unwrap();
+            }
+        }
+        hit(
+            TargetMatching(|t| matches!(t, Target::Category(Category::Towns))),
+            &mut hud,
+            pane,
+        );
+        for _ in 0..4 {
+            if hud.layout(pane).unwrap().buttons.iter().any(|b| {
+                matches!(
+                    b.target,
+                    Target::Select(Action::SendSettlers(Culture::Dawnfolk))
+                )
+            }) {
+                break;
+            }
+            hit(
+                TargetMatching(|t| matches!(t, Target::Next)),
+                &mut hud,
+                pane,
+            );
+        }
+        hit(
+            TargetMatching(|t| {
+                matches!(t, Target::Select(Action::SendSettlers(Culture::Dawnfolk)))
+            }),
+            &mut hud,
+            pane,
+        );
+        assert_eq!(
+            hud.active_heading(),
+            "Send Dawnfolk / Travels before founding"
+        );
+        let ActionResult::Settlers(id) = hud.dispatch(&mut world, 16, 16).unwrap() else {
+            panic!("missing real charter receipt");
+        };
+        assert!(world.civilizations().towns().is_empty());
+        let party = world
+            .settlers()
+            .unwrap()
+            .parties()
+            .iter()
+            .find(|p| p.id() == id)
+            .unwrap();
+        assert_eq!(party.path(), &[(16, 16)]);
+        assert!(!party.proposed());
+        world.advance().unwrap();
+        assert!(world.civilizations().towns().is_empty());
+        let party = world
+            .settlers()
+            .unwrap()
+            .parties()
+            .iter()
+            .find(|p| p.id() == id)
+            .unwrap();
+        assert!(party.path().len() > 1);
     }
 }

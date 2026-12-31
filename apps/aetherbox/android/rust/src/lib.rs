@@ -280,10 +280,27 @@ fn append_worker(
     }
 }
 
+/// Host-side proof gate; does not modify the world or its journal.
+#[no_mangle]
+pub unsafe extern "C" fn ab_android_scene_ready(p:*mut Host, ready:bool) {
+    boundary((), || {
+        if let Some(host) = unsafe { own(p) } {
+            host.ui.set_scene_page_ready(ready);
+        }
+    });
+}
+
 fn inspection(world:&World, x:u16, y:u16) -> Option<String> {
     let cell=world.cell(x,y)?;
     let mut out=String::with_capacity(1024);
     let _=writeln!(out,"Tile {x}, {y} · Snapshot tick {}",world.tick());
+
+    if let Some(actor) = world.field().and_then(|f| f.individuals()
+        .filter(|a| a.tile()==(x,y)&&a.health()>0).min_by_key(|a|a.id())) {
+        let organism=actor.organism();
+        let _=write!(out,"\nField specimen · {:?} #{}\nAge: {} ticks  ·  Health: {}\nMotion: {:?}  ·  Gait family: {:?}\n",
+            actor.entry(),actor.id(),actor.age_ticks(),actor.health(),actor.motion(),organism.locomotion);
+    }
 
     if let Some(exotic) = world.exotics().and_then(|e| e.individuals()
         .filter(|a| a.x==x&&a.y==y&&a.health>0).min_by_key(|a|a.id)) {
