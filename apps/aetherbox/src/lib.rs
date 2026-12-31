@@ -221,6 +221,14 @@ pub struct AgeChange {
     pub next: powers::Age,
 }
 
+const CIVIC_RENDEZVOUS_TICKS: u64 = 6;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CivicRendezvous {
+    source: u32,
+    worker: u32,
+    last_tick: u64,
+}
+
 pub struct World {
     seed: u64,
     preset: Preset,
@@ -270,6 +278,7 @@ pub struct World {
     farmhand_history: bool,
     civic_expansion: bool,
     civic_expansion_history: bool,
+    civic_rendezvous: Option<CivicRendezvous>,
     crop_receipts: VecDeque<crop_plots::CropReceipt>,
     settler_receipts: VecDeque<(settlers::Receipt, Option<u32>)>,
     fx: world_fx::WorldFx,
@@ -374,6 +383,7 @@ impl World {
             farmhand_history: false,
             civic_expansion: false,
             civic_expansion_history: false,
+            civic_rendezvous: None,
             crop_receipts: VecDeque::with_capacity(48),
             settler_receipts: VecDeque::with_capacity(48),
             fx: world_fx::WorldFx::default(),
@@ -593,6 +603,12 @@ impl World {
         // There is at most one slot per real stock-bounded native town.
         self.farmhands.insert(town, order);
         self.farmhand_history = true;
+        if self
+            .civic_rendezvous
+            .is_some_and(|ticket| ticket.worker == order.worker)
+        {
+            self.civic_rendezvous = None;
+        }
         Ok((town, order))
     }
 
@@ -707,24 +723,16 @@ impl World {
         }
         self.civic_expansion = enabled;
         self.civic_expansion_history = true;
+        if !enabled {
+            self.civic_rendezvous = None;
+        }
         Ok(())
     }
 
-    fn consider_civic_expansion(&mut self, tick: u64) -> Option<u32> {
+    fn civic_candidate(&self, at_home: bool) -> Option<(civilizations::Town, u32)> {
         use civilizations::{Relation, MIGRATION_FOOD, MIGRATION_WOOD};
-        const COUNCIL_INTERVAL: u64 = 32;
-        const MAX_PREVIEWS: usize = 6;
-        if !self.civic_expansion
-            || tick == 0
-            || tick % COUNCIL_INTERVAL != 0
-            || self.migration_status().is_some()
-        {
-            return None;
-        }
-
         let civ = &self.civilizations;
-        let (sponsor, worker) = civ
-            .towns()
+        civ.towns()
             .iter()
             .filter_map(|town| {
                 let reserve = 2 * u16::from(town.residents);
@@ -746,9 +754,16 @@ impl World {
                     .workers()
                     .iter()
                     .filter(|w| {
+                        let distance =
+                            u32::from(w.x.abs_diff(town.x)) + u32::from(w.y.abs_diff(town.y));
+                        let location_ok = if at_home {
+                            distance == 0
+                        } else {
+                            (1..=CIVIC_RENDEZVOUS_TICKS as u32).contains(&distance)
+                        };
                         w.town == town.id
+                            && location_ok
                             && w.hp >= 70
-                            && (w.x, w.y) == (town.x, town.y)
                             && w.id != leader.worker_id
                             && !civ.worker_away(w.id)
                             && !assigned.is_some_and(|assignment| assignment.worker == w.id)
@@ -757,8 +772,69 @@ impl World {
                     .min()?;
                 Some((*town, worker))
             })
-            .min_by_key(|(town, _)| (std::cmp::Reverse(town.food), town.id))?;
+            .min_by_key(|(town, _)| (std::cmp::Reverse(town.food), town.id))
+    }
 
+    fn consider_civic_expansion(&mut self, tick: u64) -> Option<u32> {
+        const COUNCIL_INTERVAL: u64 = 32;
+        if !self.civic_expansion || self.migration_status().is_some() {
+            self.civic_rendezvous = None;
+            return None;
+        }
+        if let Some(ticket) = self.civic_rendezvous {
+            let possible = !self
+                .farmhand(ticket.source)
+                .is_some_and(|f| f.worker == ticket.worker)
+                && self
+                    .civilizations
+                    .council_home_step(ticket.source, ticket.worker, |x, y| self.cell(x, y))
+                    .is_some();
+            if !possible || tick > ticket.last_tick {
+                self.civic_rendezvous = None;
+                return None;
+            }
+            let sponsor = self
+                .civilizations
+                .towns()
+                .iter()
+                .find(|t| t.id == ticket.source)
+                .copied()?;
+            if self
+                .civilizations
+                .workers()
+                .iter()
+                .any(|w| w.id == ticket.worker && (w.x, w.y) == (sponsor.x, sponsor.y))
+            {
+                self.civic_rendezvous = None;
+                return self.survey_civic_expansion(sponsor, ticket.worker);
+            }
+            if tick == ticket.last_tick {
+                self.civic_rendezvous = None;
+            }
+            return None;
+        }
+        if tick == 0 || tick % COUNCIL_INTERVAL != 0 {
+            return None;
+        }
+        if let Some((sponsor, worker)) = self.civic_candidate(true) {
+            // The existing same-tick on-center outcome remains unchanged.
+            return self.survey_civic_expansion(sponsor, worker);
+        }
+        let (sponsor, worker) = self.civic_candidate(false)?;
+        // No reservation, escrow, transfer, or launch receipt exists yet.
+        self.civilizations
+            .council_home_step(sponsor.id, worker, |x, y| self.cell(x, y))?;
+        let last_tick = tick.checked_add(CIVIC_RENDEZVOUS_TICKS)?;
+        self.civic_rendezvous = Some(CivicRendezvous {
+            source: sponsor.id,
+            worker,
+            last_tick,
+        });
+        None
+    }
+
+    fn survey_civic_expansion(&mut self, sponsor: civilizations::Town, worker: u32) -> Option<u32> {
+        const MAX_PREVIEWS: usize = 6;
         // Cheap fixed local survey. Rank by distance and native soil before
         // requesting six at most of the full bounded civic route previews.
         let mut sites = Vec::with_capacity(64);
@@ -861,7 +937,7 @@ impl World {
         self.civilizations.migration_status()
     }
 
-    /// Journal-owned explicit charter. No default/autonomous caller.
+    /// Exact paid charter: explicit journal action or enabled native council.
     pub(crate) fn launch_migration(
         &mut self,
         town: u32,
@@ -871,11 +947,14 @@ impl World {
     ) -> Result<u32, WorldError> {
         self.migration_site_precheck(worker, x, y)?;
         let surface = &self.surface;
-        self.civilizations
+        let lease = self
+            .civilizations
             .launch_migration(town, worker, (x, y), |tx, ty| {
                 surface.get_cell(i32::from(tx), i32::from(ty))
             })
-            .map_err(WorldError::MigrationRejected)
+            .map_err(WorldError::MigrationRejected)?;
+        self.civic_rendezvous = None;
+        Ok(lease)
     }
 
     /// Record recall intent. The existing worker traverses the legal return
@@ -2110,6 +2189,9 @@ impl World {
             let mut road_error = None;
             let plots = self.crops.as_ref();
             let orders = &self.farmhands;
+            let council = self
+                .civic_rendezvous
+                .filter(|a| self.civic_expansion && a.last_tick >= tick);
             self.civilizations.step_with_farmhands(
                 tick,
                 |x, y| terrain.borrow().get_cell(i32::from(x), i32::from(y)),
@@ -2130,12 +2212,23 @@ impl World {
                 },
                 bridge_paths,
                 |town, worker| {
-                    let order = orders.get(&town).filter(|order| order.worker == worker)?;
-                    plots?
-                        .plots()
-                        .iter()
-                        .find(|p| p.id() == order.plot && p.town() == town)
-                        .map(crop_plots::CropPlot::tile)
+                    use civilizations::CivicWorkOrder;
+                    let farm = orders
+                        .get(&town)
+                        .filter(|o| o.worker == worker)
+                        .and_then(|o| {
+                            plots?
+                                .plots()
+                                .iter()
+                                .find(|p| p.id() == o.plot && p.town() == town)
+                        });
+                    if let Some(plot) = farm {
+                        Some(CivicWorkOrder::Farmhand(plot.tile()))
+                    } else if council.is_some_and(|a| a.source == town && a.worker == worker) {
+                        Some(CivicWorkOrder::CouncilRendezvous)
+                    } else {
+                        None
+                    }
                 },
             );
             let civ = &self.civilizations;
@@ -2400,6 +2493,12 @@ impl World {
         if self.civic_expansion_history {
             out.extend_from_slice(b"CEXP");
             out.push(u8::from(self.civic_expansion));
+        }
+        if let Some(ticket) = self.civic_rendezvous {
+            out.extend_from_slice(b"CRDV");
+            out.extend_from_slice(&ticket.source.to_le_bytes());
+            out.extend_from_slice(&ticket.worker.to_le_bytes());
+            out.extend_from_slice(&ticket.last_tick.to_le_bytes());
         }
         Ok(out)
     }

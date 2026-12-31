@@ -115,6 +115,80 @@ fn peaceful_and_fed(civ: &Civilizations, parent: Town) -> bool {
         })
 }
 
+/// Unpaid council movement only. Recompute on native cells, and never treat
+/// an off-center resident as already present at the charter's origin.
+pub(super) fn rendezvous_step(
+    civ: &Civilizations,
+    source: u32,
+    worker: u32,
+    terrain: impl Fn(u16, u16) -> TerrainCell,
+) -> Option<Tile> {
+    use std::collections::{BTreeSet, VecDeque};
+    const RANGE: u32 = 6;
+    let town = civ.towns[civ.index(source)?];
+    let home = (town.x, town.y);
+    let actor = civ
+        .workers
+        .iter()
+        .find(|w| w.id == worker && w.town == source && w.hp >= 70)?;
+    let leader = civ.leader(source)?;
+    if civ.migration.active().is_some()
+        || actor.id == leader.worker_id
+        || civ.cortex.stable_id(actor.brain) != Ok(u64::from(worker))
+        || civ.worker_away(worker)
+        || other_transport(civ, source, worker)
+        || !peaceful_and_fed(civ, town)
+        || town.food < MIGRATION_FOOD + u16::from(town.residents) * 2
+        || town.wood < MIGRATION_WOOD
+    {
+        return None;
+    }
+    let start = (actor.x, actor.y);
+    let good = |p: Tile| {
+        p.0 < civ.side
+            && p.1 < civ.side
+            && distance(home, p) <= RANGE
+            && terrain(p.0, p.1).is_some_and(|c| route_ground(&c, town))
+    };
+    if !good(start) || !good(home) {
+        return None;
+    }
+    if start == home {
+        return Some(home);
+    }
+    // A radius-six diamond has at most 85 cells. Fixed neighbor order makes
+    // tied paths deterministic; hop count never exceeds the six-tick window.
+    let mut visited = BTreeSet::from([start]);
+    let mut queue = VecDeque::from([(start, start, 0u8)]);
+    while let Some((at, first, depth)) = queue.pop_front() {
+        if u32::from(depth) == RANGE {
+            continue;
+        }
+        for (dx, dy) in [(1i16, 0i16), (0, 1), (-1, 0), (0, -1)] {
+            let (Some(x), Some(y)) = (at.0.checked_add_signed(dx), at.1.checked_add_signed(dy))
+            else {
+                continue;
+            };
+            let next = (x, y);
+            if visited.contains(&next)
+                || x >= civ.side
+                || y >= civ.side
+                || distance(home, next) > RANGE
+                || !edge_ok(town, at, next, &terrain)
+            {
+                continue;
+            }
+            visited.insert(next);
+            let first = if at == start { next } else { first };
+            if next == home {
+                return Some(first);
+            }
+            queue.push_back((next, first, depth + 1));
+        }
+    }
+    None
+}
+
 fn eligible_site(
     civ: &Civilizations,
     parent: Town,
@@ -529,6 +603,59 @@ mod tests {
                 destination: (16, 10),
             },
         )
+    }
+
+    #[test]
+    fn unpaid_council_walk_reuses_native_edges_and_holds_at_home_without_a_lease() {
+        use super::super::CivicWorkOrder;
+        let (mut civic, charter) = provisioned();
+        let worker = charter.worker;
+        let leader = civic.leader(charter.source).unwrap().worker_id;
+        assert_ne!(worker, leader);
+        // Component fixture starts an existing resident three legal squares
+        // away. Only the actual production civic tick commits home steps.
+        civic.workers.iter_mut().find(|w| w.id == worker).unwrap().x = 13;
+        let stores = civic.towns[0];
+        let blocked = |x, y| {
+            dry(x, y).map(|mut c| {
+                if x == 11 {
+                    c.ice_mu = 120;
+                }
+                c
+            })
+        };
+        assert_eq!(
+            rendezvous_step(&civic, charter.source, worker, blocked),
+            None
+        );
+        assert_eq!(rendezvous_step(&civic, charter.source, leader, dry), None);
+        assert_eq!(
+            rendezvous_step(&civic, charter.source, worker, dry),
+            Some((12, 10))
+        );
+        for (tick, expected) in [(1, 12), (2, 11), (3, 10), (4, 10)] {
+            civic.step_with_farmhands(
+                tick,
+                dry,
+                |_| crate::industry::Equipment::default(),
+                |_, _, _, _| 0,
+                |_, _| {},
+                None,
+                |town, id| {
+                    (town == charter.source && id == worker)
+                        .then_some(CivicWorkOrder::CouncilRendezvous)
+                },
+            );
+            let a = civic.workers.iter().find(|w| w.id == worker).unwrap();
+            assert_eq!((a.x, a.y, a.town), (expected, 10, charter.source));
+            assert!(!civic.worker_away(worker));
+            assert!(civic.migration_status().is_none());
+            let t = civic.towns[0];
+            assert_eq!(
+                (t.food, t.wood, t.residents),
+                (stores.food, stores.wood, stores.residents)
+            );
+        }
     }
 
     #[test]

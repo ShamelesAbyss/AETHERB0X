@@ -594,6 +594,12 @@ fn safe(c: &EntropyCell, traits: Traits) -> bool {
         && c.temp_d10 <= traits.heat_limit
         && c.material.is_solid()
 }
+#[derive(Clone, Copy)]
+pub(crate) enum CivicWorkOrder {
+    Farmhand(Tile),
+    CouncilRendezvous,
+}
+
 // A farmhand never routes globally, crosses an unvalidated tile, or
 // persists a path that could become stale after a terrain edit.
 const FARM_ROUTE_RADIUS: i32 = 6;
@@ -1520,6 +1526,15 @@ impl Civilizations {
         })
     }
 
+    pub(crate) fn council_home_step(
+        &self,
+        source: u32,
+        worker: u32,
+        terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
+    ) -> Option<Tile> {
+        migrant_custody::rendezvous_step(self, source, worker, terrain)
+    }
+
     pub(crate) fn can_launch_migration(
         &self,
         town: u32,
@@ -1894,7 +1909,7 @@ impl Civilizations {
         mut harvest: impl FnMut(u16, u16, Job, u16) -> u16,
         crossed: impl FnMut((u16, u16), (u16, u16)),
         bridge_paths: Option<BridgePermissions<'_>>,
-        farmhand: impl Fn(u32, u32) -> Option<Tile>,
+        civic_order: impl Fn(u32, u32) -> Option<CivicWorkOrder>,
     ) {
         if tick <= self.tick {
             return;
@@ -1935,14 +1950,23 @@ impl Civilizations {
                 .min_by_key(|o| (distance(tile, (o.x, o.y)), o.id))
                 .copied();
             let order = if caution.is_none() && !vulnerable {
-                farmhand(worker.town, worker.id)
+                civic_order(worker.town, worker.id)
             } else {
                 None
             };
             let home = (t.x, t.y);
-            let at_plot = order == Some(tile);
-            let to_plot =
-                order.and_then(|target| farm_step(self.side, home, tile, target, traits, &terrain));
+            let at_plot = matches!(order, Some(CivicWorkOrder::Farmhand(target)) if target==tile);
+            let to_plot = match order {
+                Some(CivicWorkOrder::Farmhand(target)) => {
+                    farm_step(self.side, home, tile, target, traits, &terrain)
+                }
+                _ => None,
+            };
+            let to_council = if matches!(order, Some(CivicWorkOrder::CouncilRendezvous)) {
+                self.council_home_step(worker.town, worker.id, &terrain)
+            } else {
+                None
+            };
             let need = t.food < u16::from(t.residents) * 6 + 8;
             let mask = if at_plot {
                 // A cultivated plot is itself a Forage site. No ordinary FOOD
@@ -2026,7 +2050,7 @@ impl Civilizations {
             // Wander only along current legal cardinal cells, or approach a
             // real enemy settlement if this worker chose to patrol.
             let shelter_here = caution.is_some() && tile == home && !vulnerable;
-            if let Some((x, y)) = to_plot {
+            if let Some((x, y)) = to_plot.or(to_council) {
                 self.workers[i].x = x;
                 self.workers[i].y = y;
             } else if !at_plot
@@ -2553,7 +2577,9 @@ mod tests {
                 },
                 |_, _| {},
                 None,
-                |town, worker| (town == 1 && worker == id).then_some(plot),
+                |town, worker| {
+                    (town == 1 && worker == id).then_some(CivicWorkOrder::Farmhand(plot))
+                },
             );
             let assigned = civ.workers().iter().find(|w| w.id == id).unwrap();
             let next = (assigned.x, assigned.y);
