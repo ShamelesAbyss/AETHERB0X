@@ -22,6 +22,13 @@ public final class WorldSlotsTest {
         assert !alpha.equals(beta)&&ws.list().size()==3;
         assert ws.list().get(0).label.contains("18446744073709551615");
         final WorldSlots reopened=new WorldSlots(root.toFile());
+        byte[] importBearing=Arrays.copyOf(header(9L,1),32+32+228);
+        importBearing[3]='2'; importBearing[24]=1;
+        Files.write(reopened.path(beta).toPath(),importBearing);
+        assert reopened.list().stream().anyMatch(e->e.id.equals(beta)&&!e.recover);
+        Files.write(reopened.path(beta).toPath(),Arrays.copyOf(importBearing,importBearing.length-1));
+        assert reopened.list().stream().anyMatch(e->e.id.equals(beta)&&e.recover);
+
         Files.write(reopened.path(beta).toPath(),header(9L,3));
         assert Arrays.equals(Files.readAllBytes(reopened.path(alpha).toPath()),old);
         assert Arrays.equals(Files.readAllBytes(reopened.path(WorldSlots.LEGACY).toPath()),legacy);

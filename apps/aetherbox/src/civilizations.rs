@@ -8,7 +8,7 @@ use eidolith::{
     },
     entropy::{EntropyCell, EntropyMaterial},
     hyperion::ChunkCoord,
-    mnemosyne::{MemoryBudgetConfig, MemoryStore, WorkingEntry},
+    mnemosyne::{EpisodeRecord, MemoryBudgetConfig, MemoryStore, WorkingEntry},
     synapse::{inspect_agent, FlightRecord, FlightRecorder, NeuralSnapshot},
 };
 use std::collections::VecDeque;
@@ -263,11 +263,18 @@ pub enum VoyageError {
     Harbor,
     NoSeaLane,
     NoPassenger,
+    NotAtWar,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VoyagePhase {
     Outbound,
     Returning,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VoyagePurpose {
+    #[default]
+    Migration,
+    Raid,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MaritimeKind {
@@ -279,6 +286,7 @@ pub enum MaritimeKind {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MaritimeEvent {
+    pub purpose: VoyagePurpose,
     pub tick: u64,
     pub origin: u32,
     pub destination: u32,
@@ -287,6 +295,7 @@ pub struct MaritimeEvent {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Voyage {
+    pub purpose: VoyagePurpose,
     pub origin: u32,
     pub destination: u32,
     pub passenger: u32,
@@ -366,6 +375,81 @@ pub struct Civilizations {
     flight: FlightRecorder,
     voyages: Vec<Voyage>,
     maritime_events: VecDeque<MaritimeEvent>,
+}
+
+const INCIDENT_COOLDOWN: u64 = 28;
+const CAUTION_TICKS: u64 = 14;
+const CAUTION_RADIUS: u32 = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnvironmentalIncident {
+    Fire,
+    Flood,
+}
+impl EnvironmentalIncident {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Fire => "fire",
+            Self::Flood => "flood",
+        }
+    }
+    const fn memory_code(self) -> u16 {
+        match self {
+            Self::Fire => 0x401,
+            Self::Flood => 0x402,
+        }
+    }
+    fn from_cell(cell: EntropyCell) -> Option<Self> {
+        if cell.burning {
+            Some(Self::Fire)
+        } else if cell.water_mu > 32 {
+            Some(Self::Flood)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EnvironmentalMemory {
+    pub tick: u64,
+    pub kind: EnvironmentalIncident,
+    pub x: u16,
+    pub y: u16,
+}
+impl EnvironmentalMemory {
+    fn from_episode(record: &EpisodeRecord) -> Option<Self> {
+        let kind = match record.kind_id {
+            0x401 => EnvironmentalIncident::Fire,
+            0x402 => EnvironmentalIncident::Flood,
+            _ => return None,
+        };
+        Some(Self {
+            tick: record.tick,
+            kind,
+            x: u16::try_from(record.cell_x).ok()?,
+            y: u16::try_from(record.cell_y).ok()?,
+        })
+    }
+}
+
+fn incident_near(
+    tile: Tile,
+    side: u16,
+    terrain: &impl Fn(u16, u16) -> Option<EntropyCell>,
+) -> Option<(EnvironmentalIncident, Tile)> {
+    [(0i16, 0i16), (-1, 0), (0, -1), (1, 0), (0, 1)]
+        .into_iter()
+        .find_map(|(dx, dy)| {
+            let (x, y) = (
+                tile.0.checked_add_signed(dx)?,
+                tile.1.checked_add_signed(dy)?,
+            );
+            if x >= side || y >= side {
+                return None;
+            }
+            Some((EnvironmentalIncident::from_cell(terrain(x, y)?)?, (x, y)))
+        })
 }
 
 fn safe(c: &EntropyCell, traits: Traits) -> bool {
@@ -590,6 +674,40 @@ impl Civilizations {
         Some(self.relations[self.index(a)?][self.index(b)?])
     }
 
+    /// Typed direct observations from this worker's native MNEMOSYNE bank,
+    /// oldest to newest. No player/other actor is identified by terrain data.
+    pub fn environment_memories(
+        &self,
+        worker_id: u32,
+    ) -> impl DoubleEndedIterator<Item = EnvironmentalMemory> + '_ {
+        self.memory
+            .inspect_readonly(u64::from(worker_id))
+            .into_iter()
+            .flat_map(|agent| agent.episodic.iter())
+            .filter_map(EnvironmentalMemory::from_episode)
+    }
+
+    fn remember_incident(&mut self, id: u32, kind: EnvironmentalIncident, (x, y): Tile) {
+        if self
+            .environment_memories(id)
+            .any(|record| self.tick.saturating_sub(record.tick) < INCIDENT_COOLDOWN)
+        {
+            return;
+        }
+        let _ = self.memory.record_episode(
+            u64::from(id),
+            EpisodeRecord {
+                tick: self.tick,
+                kind_id: kind.memory_code(),
+                cell_x: i32::from(x),
+                cell_y: i32::from(y),
+                other_actor: 0,
+                valence: -0.72,
+                significance: 8,
+            },
+        );
+    }
+
     pub fn neural_snapshot(&self, id: u32) -> Option<NeuralSnapshot> {
         let worker = self.workers.iter().find(|w| w.id == id)?;
         let culture = self.towns[self.index(worker.town)?].culture;
@@ -740,17 +858,46 @@ impl Civilizations {
         destination_town: u32,
         terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
     ) -> Result<(), VoyageError> {
+        self.launch_tidecraft(
+            origin_town,
+            destination_town,
+            VoyagePurpose::Migration,
+            terrain,
+        )
+    }
+
+    /// Board one existing resident on a paid route toward a currently hostile
+    /// harbor. Landing never transfers allegiance, claims territory or deals damage.
+    pub fn launch_raid(
+        &mut self,
+        origin_town: u32,
+        destination_town: u32,
+        terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
+    ) -> Result<(), VoyageError> {
+        self.launch_tidecraft(origin_town, destination_town, VoyagePurpose::Raid, terrain)
+    }
+
+    fn launch_tidecraft(
+        &mut self,
+        origin_town: u32,
+        destination_town: u32,
+        purpose: VoyagePurpose,
+        terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
+    ) -> Result<(), VoyageError> {
         let from = self.index(origin_town).ok_or(VoyageError::MissingTown)?;
         let to = self
             .index(destination_town)
             .ok_or(VoyageError::MissingTown)?;
         let (origin, landing) = (self.towns[from], self.towns[to]);
         if from == to
-            || origin.culture != landing.culture
+            || (purpose == VoyagePurpose::Migration && origin.culture != landing.culture)
             || origin.residents < 2
             || landing.residents == 0
         {
             return Err(VoyageError::IncompatibleTowns);
+        }
+        if purpose == VoyagePurpose::Raid && self.relations[from][to] != Relation::War {
+            return Err(VoyageError::NotAtWar);
         }
         if self.voyages.len() >= MAX_VOYAGES
             || self.voyages.iter().any(|v| {
@@ -760,7 +907,7 @@ impl Civilizations {
         {
             return Err(VoyageError::Busy);
         }
-        if landing.residents >= landing.houses * 4 {
+        if purpose == VoyagePurpose::Migration && landing.residents >= landing.houses * 4 {
             return Err(VoyageError::NoBed);
         }
         if origin.wood < VOYAGE_WOOD || origin.food < u16::from(origin.residents) * 2 + VOYAGE_FOOD
@@ -787,6 +934,7 @@ impl Civilizations {
         self.towns[from].wood -= VOYAGE_WOOD;
         self.towns[from].food -= VOYAGE_FOOD;
         self.voyages.push(Voyage {
+            purpose,
             origin: origin_town,
             destination: destination_town,
             passenger,
@@ -801,6 +949,7 @@ impl Civilizations {
             destination_town,
             passenger,
             MaritimeKind::Launched,
+            purpose,
         );
         Ok(())
     }
@@ -819,11 +968,13 @@ impl Civilizations {
         destination: u32,
         passenger: u32,
         kind: MaritimeKind,
+        purpose: VoyagePurpose,
     ) {
         if self.maritime_events.len() == MAX_MARITIME_EVENTS {
             self.maritime_events.pop_front();
         }
         self.maritime_events.push_back(MaritimeEvent {
+            purpose,
             tick: self.tick,
             origin,
             destination,
@@ -845,6 +996,19 @@ impl Civilizations {
             let to = v.destination as usize - 1;
             let traits = self.towns[from].culture.traits();
             let last = v.route.len() - 1;
+            if v.purpose == VoyagePurpose::Raid
+                && v.phase == VoyagePhase::Outbound
+                && (self.relations[from][to] != Relation::War || self.towns[to].residents == 0)
+            {
+                v.phase = VoyagePhase::Returning;
+                self.maritime_receipt(
+                    v.origin,
+                    v.destination,
+                    v.passenger,
+                    MaritimeKind::TurningBack,
+                    v.purpose,
+                );
+            }
             let next = match v.phase {
                 VoyagePhase::Outbound => v.cursor + 1,
                 VoyagePhase::Returning if v.cursor > 0 => v.cursor - 1,
@@ -854,6 +1018,7 @@ impl Civilizations {
                         v.destination,
                         v.passenger,
                         MaritimeKind::Returned,
+                        v.purpose,
                     );
                     continue;
                 }
@@ -874,15 +1039,23 @@ impl Civilizations {
                     navigable(&c)
                 }
             });
-            let bed_available = self.towns[to].residents > 0
-                && self.towns[to].residents < self.towns[to].houses * 4;
-            if !afloat || !live || (next == last && !bed_available) {
+            let may_land = match v.purpose {
+                VoyagePurpose::Migration => {
+                    self.towns[to].residents > 0
+                        && self.towns[to].residents < self.towns[to].houses * 4
+                }
+                VoyagePurpose::Raid => {
+                    self.towns[to].residents > 0 && self.relations[from][to] == Relation::War
+                }
+            };
+            if !afloat || !live || (next == last && !may_land) {
                 if v.blocked == 0 {
                     self.maritime_receipt(
                         v.origin,
                         v.destination,
                         v.passenger,
                         MaritimeKind::Blocked,
+                        v.purpose,
                     );
                 }
                 v.blocked = v.blocked.saturating_add(1);
@@ -893,6 +1066,7 @@ impl Civilizations {
                         v.destination,
                         v.passenger,
                         MaritimeKind::TurningBack,
+                        v.purpose,
                     );
                 }
                 self.voyages.push(v);
@@ -904,12 +1078,28 @@ impl Civilizations {
             self.workers[worker].x = x;
             self.workers[worker].y = y;
             if next == last {
-                self.workers[worker].town = v.destination;
-                self.towns[from].residents = self.towns[from].residents.saturating_sub(1);
-                self.towns[to].residents += 1;
-                self.maritime_receipt(v.origin, v.destination, v.passenger, MaritimeKind::Arrived);
+                if v.purpose == VoyagePurpose::Migration {
+                    self.workers[worker].town = v.destination;
+                    self.towns[from].residents = self.towns[from].residents.saturating_sub(1);
+                    self.towns[to].residents += 1;
+                }
+                // The raider is again eligible for ordinary land CORTEX
+                // decisions; the first job and native strike aren't scripted.
+                self.maritime_receipt(
+                    v.origin,
+                    v.destination,
+                    v.passenger,
+                    MaritimeKind::Arrived,
+                    v.purpose,
+                );
             } else if next == 0 {
-                self.maritime_receipt(v.origin, v.destination, v.passenger, MaritimeKind::Returned);
+                self.maritime_receipt(
+                    v.origin,
+                    v.destination,
+                    v.passenger,
+                    MaritimeKind::Returned,
+                    v.purpose,
+                );
             } else {
                 self.voyages.push(v);
             }
@@ -968,6 +1158,20 @@ impl Civilizations {
             let tile = (worker.x, worker.y);
             let cell = terrain(tile.0, tile.1).filter(|c| safe(c, traits));
             let vulnerable = cell.is_none();
+            let observed = incident_near(tile, self.side, &terrain);
+            if let Some((kind, point)) = observed {
+                self.remember_incident(worker.id, kind, point);
+            }
+            let remembered = self
+                .environment_memories(worker.id)
+                .rev()
+                .find(|m| {
+                    tick.saturating_sub(m.tick) <= CAUTION_TICKS
+                        && distance(tile, (m.x, m.y)) <= CAUTION_RADIUS
+                })
+                .map(|m| (m.x, m.y));
+            let caution = observed.map(|(_, p)| p).or(remembered);
+
             if vulnerable {
                 self.workers[i].hp = worker.hp.saturating_sub(8);
             }
@@ -978,13 +1182,17 @@ impl Civilizations {
                 .min_by_key(|o| (distance(tile, (o.x, o.y)), o.id))
                 .copied();
             let need = t.food < u16::from(t.residents) * 6 + 8;
-            let mask = [
-                cell.as_ref().is_some_and(food),
-                !need && cell.as_ref().is_some_and(wood),
-                !need && cell.as_ref().is_some_and(stone),
-                !need && rival.is_some() && !vulnerable,
-                true,
-            ];
+            let mask = if caution.is_some() {
+                [false, false, false, false, true]
+            } else {
+                [
+                    cell.as_ref().is_some_and(food),
+                    !need && cell.as_ref().is_some_and(wood),
+                    !need && cell.as_ref().is_some_and(stone),
+                    !need && rival.is_some() && !vulnerable,
+                    true,
+                ]
+            };
             let inputs = [
                 f32::from(t.food.min(64)) / 64.0,
                 f32::from(t.wood.min(32)) / 32.0,
@@ -993,7 +1201,11 @@ impl Civilizations {
                 f32::from(u8::from(mask[0])),
                 f32::from(u8::from(mask[1])),
                 f32::from(u8::from(mask[2])),
-                f32::from(u8::from(mask[3])),
+                if caution.is_some() {
+                    -1.0
+                } else {
+                    f32::from(u8::from(mask[3]))
+                },
             ];
             let inferred = self
                 .cortex
@@ -1046,11 +1258,18 @@ impl Civilizations {
             );
             // Wander only along current legal cardinal cells, or approach a
             // real enemy settlement if this worker chose to patrol.
-            if vulnerable || action == Job::Patrol || (tick + u64::from(worker.id)) % 3 == 0 {
-                let goal = if action == Job::Patrol {
+            let home = (t.x, t.y);
+            let shelter_here = caution.is_some() && tile == home && !vulnerable;
+            if !shelter_here
+                && (caution.is_some()
+                    || vulnerable
+                    || action == Job::Patrol
+                    || (tick + u64::from(worker.id)) % 3 == 0)
+            {
+                let goal = if caution.is_some() || vulnerable {
+                    Some(home)
+                } else if action == Job::Patrol {
                     rival.map(|r| (r.x, r.y))
-                } else if vulnerable {
-                    Some((t.x, t.y))
                 } else {
                     None
                 };
@@ -1073,6 +1292,12 @@ impl Civilizations {
                     if goal.is_none() && distance((x, y), (t.x, t.y)) > u32::from(t.radius) {
                         continue;
                     }
+                    // A freshly observed or recently remembered incident
+                    // must not become the committed safety destination.
+                    if caution == Some((x, y)) {
+                        continue;
+                    }
+
                     let chunk = ChunkCoord::from_cell(i32::from(x), i32::from(y));
                     let rank = if let Some(g) = goal {
                         u64::from(distance((x, y), g))
@@ -1090,6 +1315,16 @@ impl Civilizations {
                     self.workers[i].x = x;
                     self.workers[i].y = y;
                 }
+            }
+            if caution.is_some() {
+                let w = self.workers[i];
+                let reached_safe = terrain(w.x, w.y).is_some_and(|c| safe(&c, traits));
+                let reward = if reached_safe { 0.20 } else { -0.25 };
+                // Under the safety mask CORTEX exposes only rest (action 4),
+                // then the host may make that a validated shelter move.
+                let _ = self
+                    .cortex
+                    .record_outcome(worker.brain, Job::Rest as usize, reward, tick);
             }
         }
         self.step_voyages(&terrain);
@@ -1183,7 +1418,11 @@ impl Civilizations {
             if t.residents == 0 {
                 continue;
             }
-            let reserved = u8::from(self.voyages.iter().any(|v| v.destination == t.id));
+            let reserved = u8::from(
+                self.voyages
+                    .iter()
+                    .any(|v| v.destination == t.id && v.purpose == VoyagePurpose::Migration),
+            );
             let away = self
                 .voyages
                 .iter()
@@ -1302,6 +1541,20 @@ impl Civilizations {
             h = (h ^ v).wrapping_mul(0x1000_0000_01b3);
         };
         mix(self.memory.state_hash());
+        // Native hash covers episode timing, type and valence but not cell
+        // coordinates. Include the payload that changes routing decisions.
+        for (&id, agent) in self.memory.iter() {
+            for event in agent
+                .episodic
+                .iter()
+                .filter_map(EnvironmentalMemory::from_episode)
+            {
+                mix(id);
+                mix(event.x.into());
+                mix(event.y.into());
+            }
+        }
+
         mix(u64::from(self.next_id));
         for t in &self.towns {
             for value in [
@@ -1375,6 +1628,9 @@ impl Civilizations {
             }
         }
         for v in &self.voyages {
+            if v.purpose == VoyagePurpose::Raid {
+                mix(0x52414944);
+            }
             for n in [
                 v.origin.into(),
                 v.destination.into(),
@@ -1391,6 +1647,9 @@ impl Civilizations {
             }
         }
         for e in &self.maritime_events {
+            if e.purpose == VoyagePurpose::Raid {
+                mix(0x52414944);
+            }
             for n in [
                 e.tick,
                 e.origin.into(),
@@ -1408,6 +1667,97 @@ impl Civilizations {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_caution_remembers_actual_flood_and_retires_to_safe_work_path() {
+        let trial = |wet: bool| {
+            let mut c = Civilizations::new(241, 64);
+            c.found(Culture::Dawnfolk, 20, 20, meadow).unwrap();
+            let id = c.workers[0].id;
+            c.workers[0].x = 22;
+            let threat = |x, y| {
+                meadow(x, y).map(|mut cell| {
+                    if wet && (x, y) == (23, 20) {
+                        cell.water_mu = 600;
+                    }
+                    cell
+                })
+            };
+            c.step(1, threat);
+            let first = c.workers.iter().find(|w| w.id == id).unwrap().x;
+            let remembered: Vec<_> = c.environment_memories(id).collect();
+            let brain = c.neural_snapshot(id).unwrap();
+            if wet {
+                assert_eq!(
+                    remembered,
+                    [EnvironmentalMemory {
+                        tick: 1,
+                        kind: EnvironmentalIncident::Flood,
+                        x: 23,
+                        y: 20
+                    }]
+                );
+                assert_eq!(first, 21);
+                assert_eq!(brain.inputs[7], -1.0);
+                assert_eq!(brain.proposed_action, Some(Job::Rest as usize));
+                assert_eq!(brain.executed_action, Some(Job::Rest as usize));
+                assert_eq!(c.workers[0].job, Job::Rest);
+            } else {
+                assert!(remembered.is_empty());
+                assert!(brain.inputs[7] >= 0.0);
+            }
+            // Same-tick and sustained visibility do not add incident rows.
+            let freeze = c.state_hash();
+            c.step(1, threat);
+            assert_eq!(c.state_hash(), freeze);
+            c.workers[0].x = 22;
+            c.step(2, threat);
+            assert_eq!(c.environment_memories(id).count(), usize::from(wet));
+            // The observed dry control has no retreat; the first dry step of
+            // the formerly wet realm can still react to its real episode.
+            c.workers[0].x = 22;
+            c.step(3, meadow);
+            assert_eq!(c.neural_snapshot(id).unwrap().inputs[7] == -1.0, wet);
+            c.step(CAUTION_TICKS + 2, meadow);
+            assert!(c.neural_snapshot(id).unwrap().inputs[7] >= 0.0);
+            assert_eq!(c.environment_memories(id).count(), usize::from(wet));
+            c.state_hash()
+        };
+        assert_eq!(trial(true), trial(true));
+        assert_ne!(trial(true), trial(false));
+    }
+
+    #[test]
+    fn same_hazard_respects_cooldown_and_native_episode_bank_cap() {
+        let mut c = Civilizations::new(242, 64);
+        c.found(Culture::Dawnfolk, 20, 20, meadow).unwrap();
+        let id = c.workers[0].id;
+        let fire = |x, y| {
+            meadow(x, y).map(|mut cell| {
+                if (x, y) == (21, 20) {
+                    cell.burning = true;
+                }
+                cell
+            })
+        };
+        c.step(1, fire);
+        c.step(INCIDENT_COOLDOWN, fire);
+        assert_eq!(c.environment_memories(id).count(), 1);
+        for n in 1..=5 {
+            c.step(1 + n * INCIDENT_COOLDOWN, fire);
+        }
+        let records: Vec<_> = c.environment_memories(id).collect();
+        assert_eq!(records.len(), 4);
+        assert!(records
+            .iter()
+            .all(|r| r.kind == EnvironmentalIncident::Fire && (r.x, r.y) == (21, 20)));
+        assert_eq!(records[0].tick, 1 + 2 * INCIDENT_COOLDOWN);
+        assert_eq!(records[3].tick, 1 + 5 * INCIDENT_COOLDOWN);
+        assert_eq!(
+            c.memory.inspect_readonly(u64::from(id)).unwrap().episodic[0].other_actor,
+            0
+        );
+    }
+
     #[test]
     fn decreed_truce_stops_real_strike_then_native_grievance_can_resume_war() {
         let run = || {
@@ -1527,6 +1877,12 @@ mod tests {
     }
 
     fn harbor_fixture() -> (Civilizations, eidolith::entropy::EntropyWorld) {
+        harbor_fixture_pair(Culture::Dawnfolk)
+    }
+
+    fn harbor_fixture_pair(
+        destination: Culture,
+    ) -> (Civilizations, eidolith::entropy::EntropyWorld) {
         use eidolith::entropy::{EdgePolicy, EntropyGeometry, EntropyWorld};
         let mut w = EntropyWorld::new(
             32,
@@ -1550,11 +1906,145 @@ mod tests {
         let mut c = Civilizations::new(13, 32);
         let cell = |x, y| w.get_cell(i32::from(x), i32::from(y));
         assert_eq!(c.found(Culture::Dawnfolk, 6, 10, cell), Some(1));
-        assert_eq!(c.found(Culture::Dawnfolk, 12, 10, cell), Some(2));
+        assert_eq!(c.found(destination, 12, 10, cell), Some(2));
         c.towns[0].wood = 10;
         (c, w)
     }
 
+    #[test]
+    fn hostile_landing_moves_one_existing_worker_with_original_allegiance() {
+        let run = || {
+            let (mut c, w) = harbor_fixture_pair(Culture::Emberborn);
+            let terrain = |x, y| w.get_cell(i32::from(x), i32::from(y));
+            let peace = c.state_hash();
+            assert_eq!(c.launch_raid(1, 2, terrain), Err(VoyageError::NotAtWar));
+            assert_eq!(c.state_hash(), peace);
+            c.towns[1].hungry_ticks = Culture::Emberborn.territorial_pressure().hunger_trigger;
+            c.diplomacy(&terrain);
+            assert_eq!(c.relation(1, 2), Some(Relation::War));
+            let before = c.towns[0];
+            c.launch_raid(1, 2, terrain).unwrap();
+            let v = &c.voyages()[0];
+            assert_eq!(v.purpose, VoyagePurpose::Raid);
+            let id = v.passenger;
+            let brain = c.workers.iter().find(|w| w.id == id).unwrap().brain;
+            assert_eq!(
+                (before.wood - c.towns[0].wood, before.food - c.towns[0].food),
+                (VOYAGE_WOOD, VOYAGE_FOOD)
+            );
+            for t in 1..=5 {
+                c.step(t, terrain);
+                assert_eq!(c.voyages()[0].position, (6 + t as u16, 10));
+            }
+            c.step(6, terrain);
+            assert!(c.voyages().is_empty());
+            let worker = c.workers.iter().find(|w| w.id == id).unwrap();
+            assert_eq!(
+                (worker.town, worker.x, worker.y, worker.brain),
+                (1, 12, 10, brain)
+            );
+            assert_eq!(
+                (c.towns[0].residents, c.towns[1].residents, c.workers.len()),
+                (3, 3, 6)
+            );
+            let last = c.maritime_events().next_back().unwrap();
+            assert_eq!(
+                (last.kind, last.purpose, last.passenger),
+                (MaritimeKind::Arrived, VoyagePurpose::Raid, id)
+            );
+            c.step(7, terrain);
+            assert_eq!(c.neural_snapshot(id).unwrap().stable_agent_id, id.into());
+            c.state_hash()
+        };
+        assert_eq!(run(), run());
+    }
+
+    #[test]
+    fn flooded_or_ice_barred_hostile_route_never_pays_and_ceasefire_returns() {
+        let (mut c, mut w) = harbor_fixture_pair(Culture::Emberborn);
+        c.towns[1].hungry_ticks = 8;
+        c.diplomacy(&|x, y| w.get_cell(x.into(), y.into()));
+        let dry = w.get_cell(12, 10).unwrap();
+        let mut flooded = dry;
+        flooded.water_mu = 650;
+        w.set_cell(12, 10, flooded).unwrap();
+        let before = c.state_hash();
+        assert_eq!(
+            c.launch_raid(1, 2, |x, y| w.get_cell(x.into(), y.into())),
+            Err(VoyageError::Harbor)
+        );
+        assert_eq!(c.state_hash(), before);
+        w.set_cell(12, 10, dry).unwrap();
+        for y in 8..=14 {
+            let mut water = w.get_cell(9, y).unwrap();
+            water.ice_mu = 96;
+            w.set_cell(9, y, water).unwrap();
+        }
+        assert_eq!(
+            c.launch_raid(1, 2, |x, y| w.get_cell(x.into(), y.into())),
+            Err(VoyageError::NoSeaLane)
+        );
+        assert_eq!(c.state_hash(), before);
+        for y in 8..=14 {
+            let mut water = w.get_cell(9, y).unwrap();
+            water.ice_mu = 0;
+            w.set_cell(9, y, water).unwrap();
+        }
+        let terrain = |x, y| w.get_cell(i32::from(x), i32::from(y));
+        c.launch_raid(1, 2, terrain).unwrap();
+        let id = c.voyages()[0].passenger;
+        c.step(1, terrain);
+        c.step(2, terrain);
+        c.decree(1, 2, Decree::Truce).unwrap();
+        c.step(3, terrain);
+        assert_eq!(
+            (c.voyages()[0].phase, c.voyages()[0].position),
+            (VoyagePhase::Returning, (7, 10))
+        );
+        c.step(4, terrain);
+        let returned = c.workers.iter().find(|a| a.id == id).unwrap();
+        assert_eq!((returned.town, returned.x, returned.y), (1, 6, 10));
+        assert!(c.voyages().is_empty());
+        assert!(c
+            .maritime_events()
+            .any(|e| e.kind == MaritimeKind::Returned && e.purpose == VoyagePurpose::Raid));
+        assert!(!c.maritime_events().any(|e| e.kind == MaritimeKind::Arrived));
+    }
+
+    #[test]
+    fn hostile_boat_holds_then_returns_from_a_flooded_live_landing() {
+        let (mut c, mut w) = harbor_fixture_pair(Culture::Emberborn);
+        c.towns[1].hungry_ticks = 8;
+        c.diplomacy(&|x, y| w.get_cell(x.into(), y.into()));
+        c.launch_raid(1, 2, |x, y| w.get_cell(x.into(), y.into()))
+            .unwrap();
+        let id = c.voyages()[0].passenger;
+        for t in 1..=5 {
+            c.step(t, |x, y| w.get_cell(x.into(), y.into()));
+        }
+        let mut harbor = w.get_cell(12, 10).unwrap();
+        harbor.water_mu = 650;
+        w.set_cell(12, 10, harbor).unwrap();
+        for t in 6..=8 {
+            c.step(t, |x, y| w.get_cell(x.into(), y.into()));
+            assert_eq!(c.voyages()[0].position, (11, 10));
+        }
+        assert_eq!(c.voyages()[0].phase, VoyagePhase::Returning);
+        assert!(c
+            .maritime_events()
+            .any(|e| e.kind == MaritimeKind::Blocked && e.purpose == VoyagePurpose::Raid));
+        for t in 9..=13 {
+            c.step(t, |x, y| w.get_cell(x.into(), y.into()));
+        }
+        let w = c.workers.iter().find(|w| w.id == id).unwrap();
+        assert_eq!((w.town, w.x, w.y), (1, 6, 10));
+        assert!(c.voyages().is_empty());
+        assert_eq!(
+            c.maritime_events().next_back().unwrap().kind,
+            MaritimeKind::Returned
+        );
+        assert!(!c.maritime_events().any(|r| r.kind == MaritimeKind::Arrived));
+    }
     #[test]
     fn tidecraft_crosses_real_entropy_tiles_and_moves_exactly_one_existing_identity() {
         let (mut c, w) = harbor_fixture();

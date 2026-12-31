@@ -2,11 +2,15 @@
 //! layout. No fonts, texture uploads, or platform-specific UI dependencies.
 use crate::{
     bestiary::{AfflictionEffect, Kind},
+    biome_brush::Profile,
     calamities::CalamityKind,
     civilizations::Culture,
+    exotics::Recipe,
+    gales::Spin,
     journal::Brush,
     powers::{self, Age, BrushShape, Direction, Intensity, Power, PowerInput},
-    Input, Tool, World, WorldError,
+    runic_patterns::{Rule, Stamp},
+    GaleReceipt, Input, Tool, World, WorldError,
 };
 use eidolith::{
     boss_engine::BossActionState,
@@ -50,7 +54,12 @@ impl Category {
 pub enum Action {
     Power(Power),
     Paint(EntropyMaterial),
+    Biome(Profile),
+    Gale(Spin),
     Spawn(Kind),
+    SpawnExotic(Recipe),
+    Rune(Rule, Stamp),
+    ClearRune,
     Found(Culture),
     Summon(CalamityKind),
     Ward,
@@ -83,6 +92,11 @@ pub enum ControlRequest {
 pub enum ActionResult {
     Changed(powers::PowerReceipt),
     Creature(u64),
+    ExoticCreature(u32),
+    BiomePainted(bool),
+    Gale(GaleReceipt),
+    RunesSeeded(u16),
+    RunesCleared(bool),
     Settlement(u32),
     Summoned(u32),
     Warded(u16),
@@ -142,6 +156,17 @@ fn boss_target(world: &World, x: u16, y: u16, kind: Option<CalamityKind>) -> Opt
         })
         .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)))
         .map(|(_, id, _)| id)
+}
+
+/// Registered finite rune aperture. Near a realm edge, shift the entire
+/// patch inward while keeping the clicked tile inside it.
+pub fn rune_window(side: u16, x: u16, y: u16) -> Option<([u16; 2], [u8; 2])> {
+    if side == 0 || x >= side || y >= side {
+        return None;
+    }
+    let width = side.min(8);
+    let origin = [x, y].map(|p| p.saturating_sub(width / 2).min(side - width));
+    Some((origin, [width as u8; 2]))
 }
 
 pub fn run_command(world: &mut World, command: HudCommand) -> Result<bool, WorldError> {
@@ -306,7 +331,23 @@ fn entries(category: Category, paused: bool) -> Vec<Entry> {
             (Select(Paint(EntropyMaterial::Sand)), "Sand"),
             (Select(Paint(EntropyMaterial::Stone)), "Stone"),
             (Select(Paint(EntropyMaterial::Timber)), "Timber"),
-        ],
+            (
+                Select(Action::Rune(Rule::Life, Stamp::Blinker)),
+                "Rune Life",
+            ),
+            (
+                Select(Action::Rune(Rule::Parity, Stamp::Cross)),
+                "Rune parity",
+            ),
+            (Select(Action::ClearRune), "Clear rune"),
+        ]
+        .into_iter()
+        .chain(
+            Profile::ALL
+                .into_iter()
+                .map(|p| (Select(Action::Biome(p)), p.label())),
+        )
+        .collect(),
         Category::Weather => vec![
             power(Power::RainHalo, "Rain"),
             power(Power::QuenchHalo, "Quench"),
@@ -319,6 +360,8 @@ fn entries(category: Category, paused: bool) -> Vec<Entry> {
             power(Power::RimeVeil, "Rime"),
             power(Power::Dryspell, "Dryspell"),
             power(Power::Thawtouch, "Thaw"),
+            (Select(Action::Gale(Spin::Clockwise)), "Gale CW"),
+            (Select(Action::Gale(Spin::CounterClockwise)), "Gale CCW"),
         ],
         Category::Life => vec![
             power(Power::SeedBlessing, "Seed bless"),
@@ -337,6 +380,24 @@ fn entries(category: Category, paused: bool) -> Vec<Entry> {
                 "Lantern surge",
             ),
             (Select(Afflict(AfflictionEffect::Clear)), "Clear effect"),
+            (
+                Select(Action::SpawnExotic(Recipe::CanopySkimmer)),
+                "Skimmer",
+            ),
+            (Select(Action::SpawnExotic(Recipe::MireJelly)), "Mire jelly"),
+            (
+                Select(Action::SpawnExotic(Recipe::QuartzSerpent)),
+                "Quartz snake",
+            ),
+            (
+                Select(Action::SpawnExotic(Recipe::AbyssLantern)),
+                "Abyss lamp",
+            ),
+            (
+                Select(Action::SpawnExotic(Recipe::CinderShell)),
+                "Cinder shell",
+            ),
+            (Select(Action::SpawnExotic(Recipe::Suncrest)), "Suncrest"),
         ],
         Category::Towns => Culture::ALL
             .into_iter()
@@ -402,6 +463,12 @@ impl Hud {
     /// Guiding Stream uses its independent directional reach.
     pub fn brush(self) -> Option<Brush> {
         self.brush
+    }
+
+    /// Gale uses size only; direction is baked into the selected CW/CCW
+    /// action. A Point brush still gives a one-tile gale radius.
+    pub fn gale_radius(self) -> u8 {
+        self.brush().map_or(3, |b| b.radius.clamp(1, 7))
     }
 
     fn brush_setting(self) -> Brush {
@@ -683,9 +750,20 @@ impl Hud {
                     blocked: false,
                 })
             }
+            Action::Biome(profile) => ActionResult::BiomePainted(world.paint_biome(profile, x, y)?),
+            Action::Gale(spin) => ActionResult::Gale(world.gale(x, y, self.gale_radius(), spin)?),
             Action::Spawn(kind) => world
                 .spawn(kind, x, y)
                 .map_or(ActionResult::Rejected, ActionResult::Creature),
+            Action::SpawnExotic(recipe) => {
+                ActionResult::ExoticCreature(world.spawn_exotic(recipe, x, y)?)
+            }
+            Action::Rune(rule, stamp) => {
+                let (origin, size) =
+                    rune_window(world.side(), x, y).ok_or(WorldError::OutOfBounds)?;
+                ActionResult::RunesSeeded(world.seed_runes(origin, size, rule, stamp)?)
+            }
+            Action::ClearRune => ActionResult::RunesCleared(world.clear_runes()),
             Action::Found(culture) => world
                 .found(culture, x, y)
                 .map_or(ActionResult::Rejected, ActionResult::Settlement),
@@ -1385,5 +1463,178 @@ mod tests {
         assert_eq!(hud.effective_scale(compact), 1.0);
         hud.set_accessibility_scale(None);
         assert_eq!(hud.effective_scale(fold), 2.8);
+    }
+    #[test]
+    fn exotic_and_rune_menu_tools_execute_actual_world_commands() {
+        fn paged(hud: &mut Hud, pane: [u16; 2], test: fn(Target) -> bool) {
+            for _ in 0..8 {
+                if hud
+                    .layout(pane)
+                    .unwrap()
+                    .buttons
+                    .iter()
+                    .any(|b| test(b.target))
+                {
+                    assert_eq!(hit(TargetMatching(test), hud, pane), HudHit::Consumed);
+                    return;
+                }
+                hit(TargetMatching(|t| matches!(t, Target::Next)), hud, pane);
+            }
+            panic!("paged action missing");
+        }
+        let mut hud = Hud::default();
+        let pane = [420, 390];
+        let mut w = World::new(8, Preset::BoxWorld, 32).unwrap();
+        let fertile = EntropyCell {
+            material: EntropyMaterial::Soil,
+            vegetation_mu: 350,
+            ..EntropyCell::default()
+        };
+        for y in 23..32 {
+            for x in 23..32 {
+                w.surface.set_cell(x, y, fertile).unwrap();
+            }
+        }
+        paged(&mut hud, pane, |t| {
+            matches!(t, Target::Select(Action::Rune(Rule::Life, Stamp::Blinker)))
+        });
+        assert_eq!(rune_window(32, 31, 31), Some(([24, 24], [8, 8])));
+        assert_eq!(rune_window(32, 0, 0), Some(([0, 0], [8, 8])));
+        assert_eq!(rune_window(32, 32, 0), None);
+        assert_eq!(
+            hud.dispatch(&mut w, 31, 31).unwrap(),
+            ActionResult::RunesSeeded(3)
+        );
+        assert!(w.runes().is_active(28, 28));
+        paged(&mut hud, pane, |t| {
+            matches!(t, Target::Select(Action::Rune(Rule::Parity, Stamp::Cross)))
+        });
+        assert_eq!(
+            hud.dispatch(&mut w, 31, 31).unwrap(),
+            ActionResult::RunesSeeded(5)
+        );
+        paged(&mut hud, pane, |t| {
+            matches!(t, Target::Select(Action::ClearRune))
+        });
+        assert_eq!(
+            hud.dispatch(&mut w, 31, 31).unwrap(),
+            ActionResult::RunesCleared(true)
+        );
+        assert!(!w.runes().is_active(28, 28));
+
+        hit(
+            TargetMatching(|t| matches!(t, Target::Category(Category::Life))),
+            &mut hud,
+            pane,
+        );
+        paged(&mut hud, pane, |t| {
+            matches!(t, Target::Select(Action::SpawnExotic(Recipe::AbyssLantern)))
+        });
+        let before = w.canonical_bytes().unwrap();
+        assert!(matches!(
+            hud.dispatch(&mut w, 30, 30),
+            Err(WorldError::ExoticRejected(_))
+        ));
+        assert_eq!(before, w.canonical_bytes().unwrap());
+        paged(&mut hud, pane, |t| {
+            matches!(
+                t,
+                Target::Select(Action::SpawnExotic(Recipe::CanopySkimmer))
+            )
+        });
+        assert!(matches!(hud.dispatch(&mut w,30,30),Ok(ActionResult::ExoticCreature(id)) if id>0));
+        let mut occupied = World::new(8, Preset::BoxWorld, 32).unwrap();
+        occupied.surface.set_cell(16, 16, fertile).unwrap();
+        occupied.spawn(Kind::VerdantStag, 16, 16).unwrap();
+        let before = occupied.canonical_bytes().unwrap();
+        assert!(matches!(
+            hud.dispatch(&mut occupied, 16, 16),
+            Err(WorldError::ExoticRejected(
+                crate::exotics::ExtraError::Occupied
+            ))
+        ));
+        assert_eq!(occupied.canonical_bytes().unwrap(), before);
+        occupied.surface.set_cell(17, 16, fertile).unwrap();
+        assert!(matches!(
+            hud.dispatch(&mut occupied, 17, 16),
+            Ok(ActionResult::ExoticCreature(_))
+        ));
+        assert_eq!(occupied.bestiary().individuals().len(), 1);
+        assert_eq!(occupied.exotics().unwrap().individuals().len(), 1);
+    }
+    #[test]
+    fn paged_biome_and_gale_tools_apply_real_cells_and_native_actor_motion() {
+        fn paged(hud: &mut Hud, pane: [u16; 2], test: fn(Target) -> bool) {
+            for _ in 0..8 {
+                if hud
+                    .layout(pane)
+                    .unwrap()
+                    .buttons
+                    .iter()
+                    .any(|b| test(b.target))
+                {
+                    assert_eq!(hit(TargetMatching(test), hud, pane), HudHit::Consumed);
+                    return;
+                }
+                hit(TargetMatching(|t| matches!(t, Target::Next)), hud, pane);
+            }
+            panic!("paged action missing");
+        }
+        let pane = [420, 390];
+        let mut hud = Hud::default();
+        let mut w = World::new(8, Preset::BoxWorld, 32).unwrap();
+        let bare = EntropyCell {
+            material: EntropyMaterial::Soil,
+            vegetation_mu: 200,
+            ..EntropyCell::default()
+        };
+        w.surface.set_cell(16, 16, bare).unwrap();
+        paged(&mut hud, pane, |t| {
+            matches!(t, Target::Select(Action::Biome(Profile::SedgeMire)))
+        });
+        assert_eq!(
+            hud.dispatch(&mut w, 16, 16).unwrap(),
+            ActionResult::BiomePainted(true)
+        );
+        let wet_soil = w.cell(16, 16).unwrap();
+        assert!(wet_soil.soil_moisture_mu > bare.soil_moisture_mu);
+        assert_eq!(wet_soil.water_mu, 0);
+        paged(&mut hud, pane, |t| {
+            matches!(t, Target::Select(Action::Biome(Profile::Tidemark)))
+        });
+        let saved = w.canonical_bytes().unwrap();
+        assert!(matches!(
+            hud.dispatch(&mut w, 16, 16),
+            Err(WorldError::BiomeRejected(
+                crate::biome_brush::BiomeReject::NeedsShallows
+            ))
+        ));
+        assert_eq!(saved, w.canonical_bytes().unwrap());
+
+        hit(
+            TargetMatching(|t| matches!(t, Target::Category(Category::Weather))),
+            &mut hud,
+            pane,
+        );
+        assert_eq!(hud.gale_radius(), 3);
+        hit(
+            TargetMatching(|t| matches!(t, Target::Shape)),
+            &mut hud,
+            pane,
+        );
+        assert_eq!(hud.gale_radius(), 1);
+        paged(&mut hud, pane, |t| {
+            matches!(t, Target::Select(Action::Gale(Spin::Clockwise)))
+        });
+        for y in 14..=20 {
+            for x in 14..=20 {
+                w.surface.set_cell(x, y, bare).unwrap();
+            }
+        }
+        let id = w.spawn(Kind::VerdantStag, 17, 16).unwrap();
+        let result = hud.dispatch(&mut w, 16, 16).unwrap();
+        assert!(matches!(result,ActionResult::Gale(r) if r.moved==1 && r.swept_contacts==0));
+        let animal = w.bestiary().get(id).unwrap();
+        assert_eq!((animal.x, animal.y), (17, 17));
     }
 }

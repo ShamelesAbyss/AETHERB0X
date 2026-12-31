@@ -1,6 +1,6 @@
 //! App-owned creature identity plus a separate ETHELIA reference ecology lab.
 //! Reference guild populations are not the game world's individual population.
-use crate::trait_cards::{TraitCard, TraitEdit};
+use crate::trait_cards::TraitCard;
 use eidolith::{
     aegis_governor::AegisProfile,
     entropy::{EntropyCell, EntropyMaterial},
@@ -265,25 +265,21 @@ impl Bestiary {
     }
 
     /// Edit one explicitly permitted fictional ETHELIA trait in place.
-    /// Slots: 0 silhouette, 1 glow, 2 sheen. Values are normalized permille.
+    /// Stable AETHERB0X trait slots; the first three keep their original meaning.
     pub fn edit_trait(&mut self, id: u64, slot: u8, permille: u16) -> Result<(), BestiaryError> {
         if permille > 1000 {
             return Err(BestiaryError::InvalidTrait);
         }
-        let value = f32::from(permille) / 1000.0;
-        let edit = match slot {
-            0 => TraitEdit::BodySilhouette(0.35 + (2.20 - 0.35) * value),
-            1 => TraitEdit::LanternGlow(value),
-            2 => TraitEdit::PrismSheen(value),
-            _ => return Err(BestiaryError::InvalidTrait),
-        };
+        let field =
+            crate::trait_book::TraitSlot::from_byte(slot).ok_or(BestiaryError::InvalidTrait)?;
         let i = self
             .entries
             .get_mut(&id)
             .ok_or(BestiaryError::MissingIndividual)?;
         let card = TraitCard::from_blueprint(&i.expressed.blueprint)
             .map_err(|_| BestiaryError::InvalidGenome)?;
-        let edited = card.edit(edit).map_err(|_| BestiaryError::InvalidTrait)?;
+        let edited = crate::trait_book::edit_permille(&card, field, permille)
+            .map_err(|_| BestiaryError::InvalidTrait)?;
         let reexpressed = express_kind(i.kind, edited.blueprint().clone())?;
         i.expressed = reexpressed;
         Ok(())
@@ -1935,7 +1931,7 @@ mod tests {
         let bytes = life.encode();
         assert_eq!(Bestiary::decode(&bytes, 123, 32).unwrap(), life);
         assert_eq!(
-            life.edit_trait(child, 7, 50),
+            life.edit_trait(child, 8, 50),
             Err(BestiaryError::InvalidTrait)
         );
         assert_eq!(

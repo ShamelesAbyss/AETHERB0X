@@ -41,6 +41,8 @@ final class SoundscapePlayer implements AutoCloseable {
         }
     }
 
+    boolean hasService() { return manager != null; }
+
     void resume() {
         synchronized (lock) {
             if (!closed) resumed = true;

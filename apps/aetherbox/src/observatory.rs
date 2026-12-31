@@ -3,7 +3,7 @@
 use crate::{
     bestiary::Kind,
     calamities::{Receipt, ReceiptKind},
-    civilizations::{EventKind, MaritimeEvent, MaritimeKind},
+    civilizations::{EventKind, MaritimeEvent, MaritimeKind, VoyagePurpose},
     powers::Age,
     World,
 };
@@ -166,12 +166,17 @@ impl TimelineEvent {
     fn label(self) -> &'static str {
         match self {
             Self::Civic(e) => label(e.kind),
-            Self::Maritime(e) => match e.kind {
-                MaritimeKind::Launched => "voyage_launched",
-                MaritimeKind::Blocked => "voyage_blocked",
-                MaritimeKind::TurningBack => "voyage_turning_back",
-                MaritimeKind::Arrived => "voyage_arrived",
-                MaritimeKind::Returned => "voyage_returned",
+            Self::Maritime(e) => match (e.purpose, e.kind) {
+                (VoyagePurpose::Migration, MaritimeKind::Launched) => "voyage_launched",
+                (VoyagePurpose::Raid, MaritimeKind::Launched) => "raid_launched",
+                (VoyagePurpose::Migration, MaritimeKind::Blocked) => "voyage_blocked",
+                (VoyagePurpose::Raid, MaritimeKind::Blocked) => "raid_blocked",
+                (VoyagePurpose::Migration, MaritimeKind::TurningBack) => "voyage_turning_back",
+                (VoyagePurpose::Raid, MaritimeKind::TurningBack) => "raid_turning_back",
+                (VoyagePurpose::Migration, MaritimeKind::Arrived) => "voyage_arrived",
+                (VoyagePurpose::Raid, MaritimeKind::Arrived) => "raid_arrived",
+                (VoyagePurpose::Migration, MaritimeKind::Returned) => "voyage_returned",
+                (VoyagePurpose::Raid, MaritimeKind::Returned) => "raid_returned",
             },
             Self::Calamity(e) => match e.kind {
                 ReceiptKind::Summoned => "calamity_summoned",

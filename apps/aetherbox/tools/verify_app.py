@@ -42,6 +42,12 @@ class Game:
         assert magic == b"ABSV" and 0 < count <= 262176
         return self.read(count)
 
+    def asset(self, command, expected):
+        self.write(command)
+        magic, count = struct.unpack("<4sI", self.read(8))
+        assert magic == expected and 0 < count <= 2 * 1024 * 1024
+        return self.read(count)
+
     def load(self, data, expect=b"OK"):
         return self.line(f"LOAD {len(data)}", data, expect)
 
@@ -63,6 +69,7 @@ def main(binary):
         assert 2 in {struct.unpack_from("<I", baseline, n)[0] for n in range(64, len(baseline), 68)}
         assert b"town=1" in g.line("FOUND 512 512 196 256 human")
         assert b"town=2" in g.line("FOUND 512 512 312 256 dwarf")
+        g.line("DECREE 1 2 alliance")
         assert b"creature=1" in g.line("SPAWN 512 512 256 256 0")
         assert b"Verdant Stag" in g.line("INSPECT 512 512 256 256")
         g.write("CARD 1")
@@ -72,6 +79,8 @@ def main(binary):
         g.line("AFFLICT 1 1")
         assert b"calamity=1" in g.line("CALAMITY 512 512 256 304 flintskitter")
         assert b"damage_tenths=" in g.line("WARD 512 512 256 304 1")
+        g.line("DRIVE 1 1 0")
+        assert b"seeded=" in g.line("RUNES 512 512 196 240 8 life blinker")
         g.line("CAST 512 512 220 250 rain-halo e disk 2 gentle")
         g.line("AGE Veilrain")
         g.line("STEP 12")
@@ -86,6 +95,9 @@ def main(binary):
         assert max(map(abs, struct.unpack(f"<{count}f", g.read(count * 4)))) > 0
         oracle = json.loads(g.line("ORACLE")[3:])
         assert oracle and b"tick=12" in g.line("STATUS")
+        assert g.asset("MAP_PNG 96", b"ABPN").startswith(b"\x89PNG\r\n\x1a\n")
+        assert g.asset("PORTRAIT_PNG 1 64", b"ABPN").startswith(b"\x89PNG\r\n\x1a\n")
+        assert len(g.asset("ORACLE_CSV", b"ABCV").splitlines()) > 2
         sealed = g.save()
         last = g.frame("FRAME 512 512")  # authoritative terrain; AEGIS presentation may adapt
         damaged = sealed[:-1] + bytes([sealed[-1] ^ 1])

@@ -31,6 +31,29 @@ pub struct Brush {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(clippy::large_enum_variant)] // Import owns fixed bytes; no borrowed data or extra allocation.
 pub enum Command {
+    Biome {
+        x: u16,
+        y: u16,
+        profile: crate::biome_brush::Profile,
+    },
+    Gale {
+        x: u16,
+        y: u16,
+        radius: u8,
+        spin: crate::gales::Spin,
+    },
+    SpawnExotic {
+        recipe: crate::exotics::Recipe,
+        x: u16,
+        y: u16,
+    },
+    SeedRunes {
+        origin: [u16; 2],
+        size: [u8; 2],
+        rule: crate::runic_patterns::Rule,
+        stamp: crate::runic_patterns::Stamp,
+    },
+    ClearRunes,
     Import {
         x: u16,
         y: u16,
@@ -116,6 +139,10 @@ pub enum Command {
         slot: u8,
         value_permille: u16,
     },
+    Raid {
+        origin: u32,
+        destination: u32,
+    },
     Voyage {
         origin: u32,
         destination: u32,
@@ -124,6 +151,11 @@ pub enum Command {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Receipt {
+    Biome(bool),
+    Gale(crate::GaleReceipt),
+    ExoticSpawned(u32),
+    RunesSeeded(u16),
+    RunesCleared(bool),
     Imported(u64),
     Decreed,
     Populated(u16),
@@ -392,6 +424,33 @@ fn check_budget(side: u16, tick: u64) -> Result<(), JournalError> {
 
 fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
     let (x, y) = match c {
+        Command::Biome { x, y, .. } => (x, y),
+        Command::Gale { x, y, radius, .. } => {
+            if !(1..=crate::gales::MAX_RADIUS).contains(&radius) {
+                return Err(JournalError::InvalidRecord);
+            }
+            (x, y)
+        }
+        Command::SpawnExotic { x, y, .. } => (x, y),
+        Command::ClearRunes => return Ok(()),
+        Command::SeedRunes {
+            origin: [x, y],
+            size: [w, h],
+            stamp,
+            ..
+        } => {
+            if w == 0
+                || h == 0
+                || w > crate::runic_patterns::MAX_SIDE
+                || h > crate::runic_patterns::MAX_SIDE
+                || x.saturating_add(u16::from(w)) > side
+                || y.saturating_add(u16::from(h)) > side
+                || matches!(stamp,crate::runic_patterns::Stamp::Scatter{density_permille,..} if density_permille>1000)
+            {
+                return Err(JournalError::InvalidRecord);
+            }
+            (x, y)
+        }
         Command::Import { x, y, ref card } => {
             crate::trait_cards::TraitCard::import_eth1(card)
                 .map_err(|_| JournalError::InvalidRecord)?;
@@ -459,13 +518,20 @@ fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
             slot,
             value_permille,
         } => {
-            return if id > 0 && slot <= 2 && value_permille <= 1000 {
+            return if id > 0
+                && crate::trait_book::TraitSlot::from_byte(slot).is_some()
+                && value_permille <= 1000
+            {
                 Ok(())
             } else {
                 Err(JournalError::InvalidRecord)
             };
         }
-        Command::Voyage {
+        Command::Raid {
+            origin,
+            destination,
+        }
+        | Command::Voyage {
             origin,
             destination,
         } => {
@@ -511,6 +577,18 @@ fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
 fn apply(w: &mut World, e: Entry) -> Result<Receipt, JournalError> {
     let tick = e.tick;
     Ok(match e.command {
+        Command::Biome { x, y, profile } => Receipt::Biome(w.paint_biome(profile, x, y)?),
+        Command::Gale { x, y, radius, spin } => Receipt::Gale(w.gale(x, y, radius, spin)?),
+        Command::SpawnExotic { recipe, x, y } => {
+            Receipt::ExoticSpawned(w.spawn_exotic(recipe, x, y)?)
+        }
+        Command::SeedRunes {
+            origin,
+            size,
+            rule,
+            stamp,
+        } => Receipt::RunesSeeded(w.seed_runes(origin, size, rule, stamp)?),
+        Command::ClearRunes => Receipt::RunesCleared(w.clear_runes()),
         Command::Import { x, y, ref card } => Receipt::Imported(w.import_creature(card, x, y)?),
         Command::Decree { a, b, kind } => {
             w.decree(a, b, kind)?;
@@ -564,6 +642,13 @@ fn apply(w: &mut World, e: Entry) -> Result<Receipt, JournalError> {
             w.edit_trait(id, slot, value_permille)?;
             Receipt::Trait
         }
+        Command::Raid {
+            origin,
+            destination,
+        } => {
+            w.launch_raid(origin, destination)?;
+            Receipt::Voyage
+        }
         Command::Voyage {
             origin,
             destination,
@@ -585,11 +670,20 @@ fn apply(w: &mut World, e: Entry) -> Result<Receipt, JournalError> {
                 power,
                 direction,
             };
-            Receipt::Power(if let Some(b) = brush {
+            let receipt = if let Some(b) = brush {
                 powers::apply_shaped(w, input, b.shape, b.radius, b.intensity)?
             } else {
                 powers::apply(w, input)?
-            })
+            };
+            use crate::world_fx::FxKind as F;
+            let fx = match power {
+                Power::RainHalo | Power::QuenchHalo | Power::GuidingStream => F::Splash,
+                Power::StormArc | Power::Starfall => F::Cinder,
+                Power::SeedBlessing | Power::RimeVeil | Power::Mendstone => F::Rune,
+                _ => F::Shock,
+            };
+            w.record_fx([x, y], fx, receipt.changed, None);
+            Receipt::Power(receipt)
         }
     })
 }
@@ -685,6 +779,45 @@ fn encode_entry(e: Entry) -> [u8; RECORD] {
     let mut out = [0u8; RECORD];
     out[..8].copy_from_slice(&e.tick.to_le_bytes());
     let (kind, x, y) = match e.command {
+        Command::Biome { x, y, profile } => {
+            out[13] = profile as u8;
+            (23, x, y)
+        }
+        Command::Gale { x, y, radius, spin } => {
+            out[13] = radius;
+            out[14] = spin as u8;
+            (22, x, y)
+        }
+        Command::SpawnExotic { recipe, x, y } => {
+            out[13] = recipe as u8;
+            (19, x, y)
+        }
+        Command::SeedRunes {
+            origin: [x, y],
+            size: [w, h],
+            rule,
+            stamp,
+        } => {
+            out[13] = rule as u8;
+            out[14] = w;
+            out[15] = h;
+            use crate::runic_patterns::Stamp;
+            out[16] = match stamp {
+                Stamp::Blinker => 0,
+                Stamp::Block => 1,
+                Stamp::Cross => 2,
+                Stamp::Scatter {
+                    seed,
+                    density_permille,
+                } => {
+                    out[17..25].copy_from_slice(&seed.to_le_bytes());
+                    out[25..27].copy_from_slice(&density_permille.to_le_bytes());
+                    3
+                }
+            };
+            (20, x, y)
+        }
+        Command::ClearRunes => (21, 0, 0),
         Command::Import { x, y, .. } => (IMPORT_TAG, x, y),
         Command::Decree { a, b, kind } => {
             out[13] = kind as u8;
@@ -780,6 +913,14 @@ fn encode_entry(e: Entry) -> [u8; RECORD] {
             out[16..24].copy_from_slice(&id.to_le_bytes());
             (6, 0, 0)
         }
+        Command::Raid {
+            origin,
+            destination,
+        } => {
+            out[16..20].copy_from_slice(&origin.to_le_bytes());
+            out[20..24].copy_from_slice(&destination.to_le_bytes());
+            (24, 0, 0)
+        }
         Command::Voyage {
             origin,
             destination,
@@ -857,6 +998,10 @@ fn decode_entry(bytes: &[u8]) -> Result<Entry, JournalError> {
             slot: bytes[13],
             value_permille: u16_at(bytes, 14),
         },
+        24 => Command::Raid {
+            origin: u32_at(bytes, 16),
+            destination: u32_at(bytes, 20),
+        },
         7 => Command::Voyage {
             origin: u32_at(bytes, 16),
             destination: u32_at(bytes, 20),
@@ -917,6 +1062,53 @@ fn decode_entry(bytes: &[u8]) -> Result<Entry, JournalError> {
                 2 => crate::civilizations::Decree::Dissolve,
                 _ => return Err(JournalError::InvalidRecord),
             },
+        },
+        19 => Command::SpawnExotic {
+            recipe: crate::exotics::Recipe::from_byte(bytes[13])
+                .ok_or(JournalError::InvalidRecord)?,
+            x,
+            y,
+        },
+        20 => {
+            use crate::runic_patterns::{Rule, Stamp};
+            let rule = match bytes[13] {
+                1 => Rule::Life,
+                2 => Rule::Parity,
+                _ => return Err(JournalError::InvalidRecord),
+            };
+            let stamp = match bytes[16] {
+                0 => Stamp::Blinker,
+                1 => Stamp::Block,
+                2 => Stamp::Cross,
+                3 => Stamp::Scatter {
+                    seed: u64_at(bytes, 17),
+                    density_permille: u16_at(bytes, 25),
+                },
+                _ => return Err(JournalError::InvalidRecord),
+            };
+            Command::SeedRunes {
+                origin: [x, y],
+                size: [bytes[14], bytes[15]],
+                rule,
+                stamp,
+            }
+        }
+        21 => Command::ClearRunes,
+        22 => Command::Gale {
+            x,
+            y,
+            radius: bytes[13],
+            spin: match bytes[14] {
+                0 => crate::gales::Spin::Clockwise,
+                1 => crate::gales::Spin::CounterClockwise,
+                _ => return Err(JournalError::InvalidRecord),
+            },
+        },
+        23 => Command::Biome {
+            x,
+            y,
+            profile: crate::biome_brush::Profile::from_wire(bytes[13])
+                .ok_or(JournalError::InvalidRecord)?,
         },
         _ => return Err(JournalError::InvalidRecord),
     };
@@ -1228,7 +1420,7 @@ mod tests {
             },
             Command::Trait {
                 id: 1,
-                slot: 3,
+                slot: 8,
                 value_permille: 0,
             },
             Command::Trait {

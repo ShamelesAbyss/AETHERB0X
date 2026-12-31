@@ -554,6 +554,15 @@ fn command(
             )
             .into_bytes());
         }
+        ["RAID", origin, destination] => {
+            journal.commit(
+                state,
+                Command::Raid {
+                    origin: origin.parse()?,
+                    destination: destination.parse()?,
+                },
+            )?;
+        }
         ["VOYAGE", origin, destination] => {
             journal.commit(
                 state,
@@ -674,6 +683,97 @@ fn command(
             )
             .into_bytes());
         }
+        ["EXOTIC", w, h, x, y, recipe] => {
+            let p = pane(w, h)?;
+            let [x, y] = with_camera(camera, p)
+                .hit(side, p, pair(x, y)?)
+                .ok_or("outside world")?;
+            let recipe =
+                aetherbox::exotics::Recipe::from_byte(recipe.parse()?).ok_or("unknown exotic")?;
+            let Receipt::ExoticSpawned(id) =
+                journal.commit(state, Command::SpawnExotic { recipe, x, y })?
+            else {
+                return Err("invalid receipt".into());
+            };
+            return Ok(format!("OK exotic={id}\n").into_bytes());
+        }
+        ["RUNES", w, h, x, y, size, rule, stamp] => {
+            use aetherbox::runic_patterns::{Rule, Stamp};
+            let p = pane(w, h)?;
+            let origin = with_camera(camera, p)
+                .hit(side, p, pair(x, y)?)
+                .ok_or("outside world")?;
+            let size = size.parse()?;
+            let rule = match *rule {
+                "life" => Rule::Life,
+                "parity" => Rule::Parity,
+                _ => return Err("unknown rule".into()),
+            };
+            let stamp = match *stamp {
+                "blinker" => Stamp::Blinker,
+                "block" => Stamp::Block,
+                "cross" => Stamp::Cross,
+                _ => return Err("unknown stamp".into()),
+            };
+            let Receipt::RunesSeeded(n) = journal.commit(
+                state,
+                Command::SeedRunes {
+                    origin,
+                    size: [size; 2],
+                    rule,
+                    stamp,
+                },
+            )?
+            else {
+                return Err("invalid receipt".into());
+            };
+            return Ok(format!("OK seeded={n}\n").into_bytes());
+        }
+        ["BIOME", w, h, x, y, id] => {
+            let p = pane(w, h)?;
+            let [x, y] = with_camera(camera, p)
+                .hit(side, p, pair(x, y)?)
+                .ok_or("outside world")?;
+            let profile =
+                aetherbox::biome_brush::Profile::from_wire(id.parse()?).ok_or("unknown biome")?;
+            let Receipt::Biome(changed) =
+                journal.commit(state, Command::Biome { x, y, profile })?
+            else {
+                return Err("invalid receipt".into());
+            };
+            return Ok(format!("OK biome={} changed={changed}\n", profile.label()).into_bytes());
+        }
+        ["CLEAR_RUNES"] => {
+            journal.commit(state, Command::ClearRunes)?;
+        }
+        ["GALE", w, h, x, y, radius, spin] => {
+            let p = pane(w, h)?;
+            let [x, y] = with_camera(camera, p)
+                .hit(side, p, pair(x, y)?)
+                .ok_or("outside world")?;
+            let spin = match *spin {
+                "cw" => aetherbox::gales::Spin::Clockwise,
+                "ccw" => aetherbox::gales::Spin::CounterClockwise,
+                _ => return Err("unknown spin".into()),
+            };
+            let Receipt::Gale(report) = journal.commit(
+                state,
+                Command::Gale {
+                    x,
+                    y,
+                    radius: radius.parse()?,
+                    spin,
+                },
+            )?
+            else {
+                return Err("invalid receipt".into());
+            };
+            return Ok(format!(
+                "OK moved={} engine_contacts={} stopped={}\n",
+                report.moved, report.swept_contacts, report.stopped
+            )
+            .into_bytes());
+        }
         ["GEOLOGY", x, y] => {
             let sample = state
                 .geology()
@@ -707,6 +807,18 @@ fn command(
                     value_permille: permille.parse()?,
                 },
             )?;
+        }
+        ["TRAITS", id] => {
+            let organism = state
+                .bestiary()
+                .get(id.parse()?)
+                .ok_or("creature not found")?
+                .organism();
+            let parts: Vec<_> = aetherbox::trait_book::TraitSlot::ALL
+                .iter()
+                .map(|s| format!("{}={:.3}", s.spec().label, s.expressed_value(organism)))
+                .collect();
+            return Ok(format!("OK {}\n", parts.join(" | ")).into_bytes());
         }
         ["SAVE"] => {
             let bytes = journal.encode();
@@ -759,6 +871,22 @@ fn file_packet(magic: &[u8; 4], payload: &[u8]) -> Vec<u8> {
 
 fn inspect_tile(state: &World, x: u16, y: u16) -> Result<Vec<u8>, Box<dyn Error>> {
     let c = state.cell(x, y).ok_or("outside world")?;
+    if let Some(a) = state
+        .exotics()
+        .and_then(|r| r.individuals().find(|a| a.x == x && a.y == y))
+    {
+        return Ok(format!(
+            "OK {} #{} HP={} energy={} age={} plan={:?} gait={:?}\n",
+            a.recipe.label(),
+            a.id,
+            a.health,
+            a.energy,
+            a.age_ticks,
+            a.organism().blueprint.plan,
+            a.organism().locomotion
+        )
+        .into_bytes());
+    }
     if let Some(p) = state.population() {
         if let Some(actor) = p
             .region_actors((x / 16) as u8, (y / 16) as u8)
@@ -811,8 +939,20 @@ fn inspect_tile(state: &World, x: u16, y: u16) -> Result<Vec<u8>, Box<dyn Error>
     }
     if let Some(worker) = civ.workers().iter().find(|a| a.x == x && a.y == y) {
         let brain = civ.neural_snapshot(worker.id);
+        let latest = civ.environment_memories(worker.id).last().map_or_else(
+            || "none".to_owned(),
+            |event| {
+                format!(
+                    "{}@{},{} tick={}",
+                    event.kind.label(),
+                    event.x,
+                    event.y,
+                    event.tick
+                )
+            },
+        );
         return Ok(format!(
-            "OK Worker #{} town={} HP={} actual={:?} intent={:?} memories={}\n",
+            "OK Worker #{} town={} HP={} actual={:?} intent={:?} memories={} latest={latest}\n",
             worker.id,
             worker.town,
             worker.hp,

@@ -28,6 +28,19 @@ fn world_frame(
         visible_overlays(state, camera, pane, progress),
     );
     let weather = state.age().weather();
+    append_runes(state, camera, pane, &mut frame);
+    if pressure < 4 {
+        state.fx().append(
+            1,
+            state.tick(),
+            progress,
+            state.side(),
+            camera,
+            pane,
+            crate::view::MAX_FRAME_QUADS,
+            &mut frame,
+        );
+    }
     if pressure < 3 {
         crate::shorecraft::append(
             state.side(),
@@ -89,6 +102,61 @@ fn world_frame(
         });
     }
     frame
+}
+
+fn append_runes(state: &World, camera: Camera, pane: [u16; 2], out: &mut Vec<LumenQuadInstance>) {
+    let Some(([x0, y0], [w, h])) = state.runes().bounds() else {
+        return;
+    };
+    let pitch = camera.pitch();
+    if pitch < 7.0 || pane.contains(&0) {
+        return;
+    }
+    let origin = camera.origin(pane);
+    let start = out.len();
+    for y in y0..y0 + u16::from(h) {
+        for x in x0..x0 + u16::from(w) {
+            if out.len() >= crate::view::MAX_FRAME_QUADS || out.len() - start >= 144 {
+                return;
+            }
+            if !state.runes().is_active(x, y) {
+                continue;
+            }
+            let px = origin[0] + (f32::from(x) + 0.5) * pitch;
+            let py = origin[1] + (f32::from(y) + 0.52) * pitch;
+            let radius = (pitch * 0.23).clamp(1.5, 7.0);
+            let (x0, x1) = (
+                (px - radius).max(0.0),
+                (px + radius).min(f32::from(pane[0])),
+            );
+            let (y0, y1) = (
+                (py - radius).max(0.0),
+                (py + radius).min(f32::from(pane[1])),
+            );
+            if x1 <= x0 || y1 <= y0 {
+                continue;
+            }
+            out.push(LumenQuadInstance {
+                x0,
+                y0,
+                x1,
+                y1,
+                u0: 0.,
+                v0: 0.,
+                u1: 0.,
+                v1: 0.,
+                tr: 0.80,
+                tg: 0.48,
+                tb: 0.99,
+                ta: 0.57,
+                br: 0.25,
+                bg: 0.35,
+                bb: 0.71,
+                ba: 0.30,
+                flags: 0,
+            });
+        }
+    }
 }
 
 pub fn scene_overlays(state: &World) -> Vec<crate::studio_view::StudioOverlay> {
@@ -198,6 +266,39 @@ fn phased_overlays(state: &World, progress: f32) -> Vec<crate::studio_view::Stud
             tint: [vigor, vigor, vigor, 1.0],
             stable_id,
         });
+    }
+    if let Some(registry) = state.exotics() {
+        for a in registry.individuals() {
+            let (frame, motion) = F::exotic(a.recipe);
+            let tick = state.tick();
+            let id = (10u64 << 60) | u64::from(a.id);
+            let old = state.exotic_previous_tile(a.id).unwrap_or((a.x, a.y));
+            let from = crate::motion::MotionObservation {
+                id,
+                epoch: 0,
+                tick: tick.saturating_sub(1),
+                tile: [old.0, old.1],
+                discontinuity: false,
+            };
+            let mut track = crate::motion::MotionTrack::new(from);
+            track.observe(crate::motion::MotionObservation {
+                tick,
+                tile: [a.x, a.y],
+                ..from
+            });
+            let q = track.frame(progress, progress >= 1.0);
+            overlays.push(StudioOverlay {
+                frame,
+                motion: Some(motion),
+                moving: q.moving,
+                phase: q.phase,
+                feet: [q.feet[0], q.feet[1] + 0.45],
+                size_tiles: 1.1,
+                facing_left: q.facing_left,
+                tint: [1.; 4],
+                stable_id: id,
+            });
+        }
     }
     use crate::calamities::CalamityKind;
     use eidolith::boss_engine::BossActionState;
@@ -509,6 +610,26 @@ impl WorldUi {
                 tool: crate::Tool::Paint(material),
             },
             Action::Spawn(kind) => Command::Spawn { x, y, kind },
+            Action::SpawnExotic(recipe) => Command::SpawnExotic { recipe, x, y },
+            Action::Rune(rule, stamp) => {
+                let Some((origin, size)) = crate::hud::rune_window(state.side(), x, y) else {
+                    return Ok(Tap::Outside);
+                };
+                Command::SeedRunes {
+                    origin,
+                    size,
+                    rule,
+                    stamp,
+                }
+            }
+            Action::ClearRune => Command::ClearRunes,
+            Action::Biome(profile) => Command::Biome { x, y, profile },
+            Action::Gale(spin) => Command::Gale {
+                x,
+                y,
+                radius: self.hud.gale_radius(),
+                spin,
+            },
             Action::Found(culture) => Command::Found { x, y, culture },
             Action::Summon(kind) => Command::Summon { kind, x, y },
             Action::Ward => {

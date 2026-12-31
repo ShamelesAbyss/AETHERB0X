@@ -111,13 +111,15 @@ final class WorldSlots {
                     pos+=n;
                 }
             }
-            if(head[0]!='A'||head[1]!='B'||head[2]!='J'||head[3]!='1'||(head[14]&255)>=PRESETS.length)
+            if(head[0]!='A'||head[1]!='B'||head[2]!='J'||(head[3]!='1'&&head[3]!='2')||(head[14]&255)>=PRESETS.length)
                 return new Entry(id,label,true);
             long seed=0;
             for(int i=0;i<8;i++)seed|=((long)head[4+i]&255)<<(8*i);
             long count=0;
             for(int i=0;i<4;i++)count|=((long)head[24+i]&255)<<(8*i);
-            if(count>8192||file.length()!=32+count*32)return new Entry(id,label,true);
+            long extra=file.length()-32-count*32;
+            if(count>8192||(head[3]=='1'?extra!=0:extra<=0||extra%228!=0||extra/228>count))
+                return new Entry(id,label,true);
             return new Entry(id,label+" · "+PRESETS[head[14]&255]+" · "+Long.toUnsignedString(seed),false);
         }catch(IOException failure){return new Entry(id,label,true);}
     }

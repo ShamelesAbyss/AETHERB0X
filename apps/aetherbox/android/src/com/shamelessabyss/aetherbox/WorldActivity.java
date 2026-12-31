@@ -3,6 +3,9 @@ package com.shamelessabyss.aetherbox;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -11,6 +14,7 @@ import android.os.SystemClock;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.util.AtomicFile;
+import android.view.Choreographer;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.Surface;
@@ -29,13 +33,19 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 public final class WorldActivity extends Activity implements SurfaceHolder.Callback {
     private static final int[] STEP_DELAY_MS={250,125,62,25,7};
     private static final String[] STEP_SPEED={"0.5×","1×","2×","5×","20×"};
     private static final int FRAME_RETRIES = 80;
+    private static final int SAF_WRITE=831, SAF_READ=832, MAX_PNG_BYTES=2*1024*1024, ETH1_BYTES=228;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private HandlerThread ownerThread;
     private Handler work;
@@ -53,6 +63,10 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private long lastMoveMs;
     private volatile int requestedGeneration;
     private volatile boolean destroyed, foreground, storagePending;
+    // Main-thread ticket only. The chooser is explicitly user-directed;
+    // process recreation cancels the in-memory ticket, never auto-writes.
+    private DocumentTicket pendingDocument;
+    private Uri returnedDocument;
 
     // Worker-thread only: all JNI calls, game clock and app-private file operations.
     private long nativeHost;
@@ -60,10 +74,16 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private int speed=1, retries, surfaceGeneration;
     private WorldSlots slots;
     private String activeSlot;
+    private long worldRevision=1;
+    private long pulseAttempts, vsyncCallbacks, frameRequests, gameplayReceipts, audioQueueAccepts;
+    private Choreographer choreographer;
+    private boolean drawPending;
+    private volatile long surfaceChanges, surfaceDestroys;
     private long nextStepMs, nextDrawMs, nextCueMs;
     private String baseNote="Starting native Vulkan host";
     private final Runnable pulse = new Runnable() {
         @Override public void run() {
+            ++pulseAttempts;
             if (!active()) return;
             long now=SystemClock.uptimeMillis();
             if (playing && now>=nextStepMs) {
@@ -78,21 +98,27 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 final long workCost=Math.max(1,finish-now);
                 nextStepMs=finish+Math.max(workCost,STEP_DELAY_MS[speed]-workCost);
             }
-            if (now>=nextDrawMs && (dirty || (!proof && retries>0))) {
-                boolean proven=frame(nativeHost);
-                if (proven!=proof) {
-                    proof=proven;
-                    publishStatus();
-                }
-                dirty=false;
-                nextDrawMs=SystemClock.uptimeMillis()+33;
-                if (!proven && --retries==0) publishStatus();
+            if (now>=nextDrawMs && wantsDraw() && !drawPending) {
+                drawPending=true;
+                choreographer.postFrameCallback(drawFrame);
             }
             long due=Long.MAX_VALUE;
             if (playing) due=nextStepMs;
-            if (dirty || (!proof && retries>0)) due=Math.min(due,nextDrawMs);
-            if (due!=Long.MAX_VALUE) work.postAtTime(this,Math.max(due,SystemClock.uptimeMillis()+1));
+            if (!drawPending&&wantsDraw()) due=Math.min(due,nextDrawMs);
+            if(due!=Long.MAX_VALUE)work.postAtTime(this,Math.max(due,SystemClock.uptimeMillis()+1));
         }
+    };
+    private final Choreographer.FrameCallback drawFrame=frameTimeNs->{
+        drawPending=false;
+        ++vsyncCallbacks;
+        if(!active())return;
+        ++frameRequests;
+        boolean proven=frame(nativeHost);
+        if(proven!=proof){proof=proven;publishStatus();}
+        dirty=false;
+        nextDrawMs=SystemClock.uptimeMillis()+33;
+        if(!proven&&retries>0&&--retries==0)publishStatus();
+        kick();
     };
 
     static { System.loadLibrary("aetherbox_android"); }
@@ -108,11 +134,24 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private static native int newWorld(long host,long seed,int preset,boolean ecology);
     private static native int populationCount(long host);
     private static native float[] cue(long host,boolean allow);
+    private static native long[] rendererDiagnostics(long host);
+    private static native int[] rehearse();
+    private static native byte[] prepareExport(long host,int kind);
+    private static native int inspectedTile(long host);
+    private static native boolean importEth1(long host,int tile,byte[] bytes);
 
     private boolean active() { return foreground && resumed && hasSurface && surfaceGeneration==requestedGeneration && nativeHost!=0 && !busy && !storagePending && !destroyed; }
+    private boolean wantsDraw() {return playing||dirty||(!proof&&retries>0);}
+    private void cancelDraw() {
+        if(drawPending&&choreographer!=null){
+            choreographer.removeFrameCallback(drawFrame);
+            drawPending=false;
+        }
+    }
     private void kick() {
         work.removeCallbacks(pulse);
         if(active()) work.post(pulse);
+        else cancelDraw();
     }
     private void changed() {dirty=true;kick();}
     private void maybeCue() {
@@ -122,7 +161,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         final float[] pcm=cue(nativeHost,true);
         if(pcm!=null){
             nextCueMs=now+500;
-            audio.submit(pcm);
+            if(audio.submit(pcm))++audioQueueAccepts;
         }else nextCueMs=now+125;
     }
     private void toggleAudio() {
@@ -203,6 +242,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         button(files,"New",this::showNewWorld);
         button(files,"Save",()->requestStorage(null));
         button(files,"Load",this::showWorldShelf);
+        button(files,"More",this::showMore);
         pinch=new ScaleGestureDetector(this,new ScaleGestureDetector.SimpleOnScaleGestureListener() {
             @Override public boolean onScaleBegin(ScaleGestureDetector detector) {
                 scaled=true;return uiSurface&&down;
@@ -216,6 +256,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         board.getHolder().addCallback(this);
         work.post(()->{
             if(destroyed)return;
+            choreographer=Choreographer.getInstance();
             nativeHost=create(4507,0);
             try {
                 slots=new WorldSlots(getFilesDir());
@@ -246,7 +287,11 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 playing=response==3;nextStepMs=0;updatePlay();
             }
             if(response!=0) {
-                if(op==0||response==4)maybeCue();
+                if(op==0||response==4){++gameplayReceipts;maybeCue();}
+                if(response==5){
+                    int token=inspectedTile(nativeHost);
+                    if(token>0)announce("Inspected tile "+((token-1)>>>16)+", "+((token-1)&65535)+" · files in More");
+                }
                 changed();
             }
         });
@@ -286,9 +331,233 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         return true;
     }
 
+    private void showMore() {
+        new AlertDialog.Builder(this).setTitle("World tools")
+            .setItems(new String[]{"Renderer & lifecycle report","Run separate rehearsal","Export map PNG",
+                "Export ORACLE diagnostics JSON","Export inspected creature portrait PNG",
+                "Export inspected creature ETH1","Import ETH1 at inspected tile"},(dialog,index)->{
+                if(index==0)showDiagnostics();
+                else if(index==1)new AlertDialog.Builder(this).setTitle("Run separate rehearsal?")
+                        .setMessage("Runs a six-tick scripted test in a temporary world. Your current world pauses. No checkpoint or live world is modified.")
+                        .setPositiveButton("Run",(d,which)->startRehearsal())
+                        .setNegativeButton("Cancel",null).show();
+                else if(index==2)stageExport(0);
+                else if(index==3)stageExport(3);
+                else if(index==4)stageExport(1);
+                else if(index==5)stageExport(2);
+                else if(index==6)stageImport();
+            }).setNegativeButton("Close",null).show();
+    }
+
+    private void showDiagnostics() {
+        work.post(()->{
+            if(destroyed)return;
+            final long[] info=nativeHost==0?null:rendererDiagnostics(nativeHost);
+            final String nativeLines=info==null||info.length!=6
+                ? "Native host: unavailable\n"
+                : "Native surface attachment accepted: "+(info[5]!=0?"YES":"NO")+"\n"+
+                  "Vulkan request epoch: "+Long.toUnsignedString(info[1])+"\n"+
+                  "Vulkan swapchain generation: "+Long.toUnsignedString(info[2])+"\n"+
+                  "Current Vulkan present accepted: "+(info[0]!=0?"PROVEN":"NOT PROVEN")+"\n"+
+                  "Cumulative Vulkan accepted presents: "+Long.toUnsignedString(info[3])+"\n"+
+                  "Authoritative logical tick (current world): "+Long.toUnsignedString(info[4])+"\n";
+            final String report="App Surface callback serial: "+requestedGeneration+"\n"+
+                "Surface changed / destroyed callbacks: "+surfaceChanges+" / "+surfaceDestroys+"\n"+
+                "Worker clock callbacks attempted: "+pulseAttempts+"\n"+
+                "Choreographer callbacks received: "+vsyncCallbacks+" (not measured FPS)\n"+
+                "JNI frame requests attempted: "+frameRequests+"\n"+
+                nativeLines+
+                "Accepted manual gameplay receipts (activity): "+gameplayReceipts+"\n"+
+                "Android audio service: "+(audio.hasService()?"PRESENT":"UNAVAILABLE")+"\n"+
+                "Audio toggle: "+(requestedAudio?"ON":"OFF")+"\n"+
+                "PCM clips accepted by queue: "+audioQueueAccepts+" (not proof of playback)\n"+
+                "Hardware playback, OLED scanout, FPS, GPU/thermal performance, and physical Fold behavior: UNMEASURED";
+            ui.post(()->showReport("Renderer & lifecycle",report));
+        });
+    }
+
+    private void startRehearsal() {
+        queueStorage(()->{
+            announce("Running isolated rehearsal…");
+            final int[] result=rehearse();
+            if(result==null||result.length!=4)throw new IOException("Rehearsal did not complete");
+            final boolean pass=result[0]==6&&result[1]==result[3]&&result[2]==1;
+            announce(pass?"Isolated rehearsal passed · current world paused":"Isolated rehearsal incomplete · current world paused");
+            final String report="Result: "+(pass?"PASS":"INCOMPLETE")+"\n"+
+                    "Temporary fixture: Continents · seed 4507 · 32 × 32\n"+
+                    "Authoritative fixture ticks: "+result[0]+"\n"+
+                    "Accepted scripted commands: "+result[1]+" / "+result[3]+"\n"+
+                    "Cold replay matched exact journal and canonical world bytes: "+(result[2]==1?"YES":"NO")+"\n"+
+                    "Current world and checkpoint files: unchanged\n"+
+                    "Vulkan, audio, device performance, and Fold transitions: not tested by this rehearsal.";
+            ui.post(()->showReport("Separate rehearsal",report));
+        },"Rehearsal failed · current world and files unchanged");
+    }
+
+    private void showReport(String title,String body) {
+        if(destroyed||!foreground||isFinishing())return;
+        final android.widget.ScrollView scroll=new android.widget.ScrollView(this);
+        final TextView text=new TextView(this);
+        text.setText(body);
+        text.setTextIsSelectable(true);
+        final int pad=Math.round(20*getResources().getDisplayMetrics().density);
+        text.setPadding(pad,pad,pad,pad);
+        scroll.addView(text);
+        new AlertDialog.Builder(this).setTitle(title).setView(scroll)
+                .setPositiveButton("Close",null).show();
+    }
+
+    private static final class DocumentTicket {
+        final int request,tile,kind;
+        final long world;
+        final byte[] payload;
+        DocumentTicket(int request,int tile,int kind,long world,byte[] payload) {
+            this.request=request;this.tile=tile;this.kind=kind;this.world=world;this.payload=payload;
+        }
+    }
+
+    private byte[] oracleJson() throws IOException {
+        final long[] nativeInfo=nativeHost==0?null:rendererDiagnostics(nativeHost);
+        try {
+            final JSONObject j=new JSONObject();
+            j.put("schema","aetherbox.android.oracle.v1");
+            j.put("provenance","in-app observation; accepted Vulkan present is not scanout");
+            j.put("surface_callback_serial",requestedGeneration);
+            j.put("surface_changed_callbacks",surfaceChanges);
+            j.put("surface_destroyed_callbacks",surfaceDestroys);
+            j.put("worker_clock_callbacks",pulseAttempts);
+            j.put("choreographer_callbacks",vsyncCallbacks);
+            j.put("requested_frames",frameRequests);
+            j.put("manual_gameplay_receipts",gameplayReceipts);
+            if(nativeInfo!=null&&nativeInfo.length==6){
+                j.put("current_vulkan_present_accepted",nativeInfo[0]!=0);
+                j.put("vulkan_request_epoch",Long.toUnsignedString(nativeInfo[1]));
+                j.put("vulkan_swapchain_generation",Long.toUnsignedString(nativeInfo[2]));
+                j.put("vulkan_queue_accepts",Long.toUnsignedString(nativeInfo[3]));
+                j.put("logical_tick",Long.toUnsignedString(nativeInfo[4]));
+                j.put("native_surface_attachment_accepted",nativeInfo[5]!=0);
+            }else j.put("native_observations",JSONObject.NULL);
+            j.put("android_audio_service_available",audio.hasService());
+            j.put("audio_requested",requestedAudio);
+            j.put("pcm_queue_accepts",audioQueueAccepts);
+            for(String key:new String[]{"hardware_playback","panel_scanout","fps","gpu_performance","thermal","physical_fold"})
+                j.put(key,"UNMEASURED");
+            final byte[] bytes=(j.toString(2)+"\n").getBytes(StandardCharsets.UTF_8);
+            if(bytes.length>16*1024)throw new IOException("Diagnostic report too large");
+            return bytes;
+        }catch(JSONException failure){throw new IOException("Diagnostic report unavailable",failure);}
+    }
+
+    private void stageExport(int kind) {
+        if(pendingDocument!=null||returnedDocument!=null)return;
+        queueStorage(()->{
+            final byte[] data=kind==3?oracleJson():prepareExport(nativeHost,kind);
+            if(!validDocument(kind,data))throw new IOException("Export unavailable");
+            final DocumentTicket ticket=new DocumentTicket(SAF_WRITE,0,kind,worldRevision,data);
+            ui.post(()->openDocument(ticket));
+        },kind==0?"Map export unavailable":kind==3?"Diagnostic export unavailable":
+            "Inspect a tile containing exactly one standard Bestiary creature first");
+    }
+
+    private void stageImport() {
+        if(pendingDocument!=null||returnedDocument!=null)return;
+        queueStorage(()->{
+            final int tile=inspectedTile(nativeHost);
+            if(tile==0)throw new IOException("Inspect a tile first");
+            final DocumentTicket ticket=new DocumentTicket(SAF_READ,tile,2,worldRevision,null);
+            ui.post(()->{
+                if(destroyed||!foreground)return;
+                final int cell=tile-1;
+                new AlertDialog.Builder(this).setTitle("Import ETH1 at "+(cell>>>16)+", "+(cell&65535)+"?")
+                        .setMessage("Choose a 228-byte ETH1 creature card. Habitat, lineage and world mode are checked. Import into a different world seed. No checkpoint is written.")
+                        .setPositiveButton("Choose card",(dialog,which)->openDocument(ticket))
+                        .setNegativeButton("Cancel",null).show();
+            });
+        },"Inspect a destination tile before importing ETH1");
+    }
+
+    private static boolean validDocument(int kind,byte[] data){
+        if(data==null)return false;
+        if(kind==3)return data.length>0&&data.length<=16*1024&&data[0]=='{';
+        if(kind==2)return data.length==ETH1_BYTES&&data[0]=='E'&&data[1]=='T'&&data[2]=='H'&&data[3]=='1';
+        return data.length>=8&&data.length<=MAX_PNG_BYTES&&(data[0]&255)==137
+                &&data[1]=='P'&&data[2]=='N'&&data[3]=='G'&&data[4]==13&&data[5]==10&&data[6]==26&&data[7]==10;
+    }
+
+    private void openDocument(DocumentTicket ticket) {
+        if(destroyed||!foreground||pendingDocument!=null)return;
+        Intent chooser=new Intent(ticket.request==SAF_WRITE?Intent.ACTION_CREATE_DOCUMENT:Intent.ACTION_OPEN_DOCUMENT);
+        chooser.addCategory(Intent.CATEGORY_OPENABLE);
+        if(ticket.request==SAF_WRITE){
+            chooser.setType(ticket.kind==3?"application/json":ticket.kind==2?"application/octet-stream":"image/png");
+            final String name=ticket.kind==0?"AETHERB0X-map.png":ticket.kind==1?"AETHERB0X-portrait.png":
+                ticket.kind==2?"AETHERB0X-creature.eth1":"AETHERB0X-oracle.json";
+            chooser.putExtra(Intent.EXTRA_TITLE,name);
+            chooser.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        }else{
+            chooser.setType("*/*");
+            chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        }
+        pendingDocument=ticket;
+        try{startActivityForResult(chooser,ticket.request);}
+        catch(ActivityNotFoundException|SecurityException unavailable){
+            pendingDocument=null;
+            work.post(()->announce("Android document chooser unavailable"));
+        }
+    }
+
+    @Override protected void onActivityResult(int request,int result,Intent data) {
+        super.onActivityResult(request,result,data);
+        if(pendingDocument==null||request!=pendingDocument.request)return;
+        final Uri uri=data==null?null:data.getData();
+        if(result!=RESULT_OK||uri==null||!"content".equals(uri.getScheme())){
+            pendingDocument=null;
+            returnedDocument=null;
+            return;
+        }
+        returnedDocument=uri;
+        dispatchReturnedDocument();
+    }
+
+    private void dispatchReturnedDocument() {
+        if(!foreground||destroyed||returnedDocument==null||pendingDocument==null||storagePending)return;
+        final Uri uri=returnedDocument;
+        final DocumentTicket ticket=pendingDocument;
+        returnedDocument=null;
+        pendingDocument=null;
+        queueStorage(()->{
+            if(ticket.request==SAF_WRITE){
+                if(!validDocument(ticket.kind,ticket.payload))throw new IOException("Export payload invalid");
+                try(OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
+                    if(out==null)throw new IOException("No document writer");
+                    out.write(ticket.payload);
+                }catch(RuntimeException providerFailure){throw new IOException("Provider rejected export",providerFailure);}
+                announce("Document exported to chosen destination");
+                return;
+            }
+            if(ticket.world!=worldRevision||ticket.tile!=inspectedTile(nativeHost))throw new IOException("Destination changed");
+            final byte[] card=new byte[ETH1_BYTES+1];
+            int len=0;
+            try(InputStream in=getContentResolver().openInputStream(uri)){
+                if(in==null)throw new IOException("No document reader");
+                while(len<card.length){
+                    int n=in.read(card,len,card.length-len);
+                    if(n<0)break;
+                    if(n==0)throw new IOException("Card stream stopped");
+                    len+=n;
+                }
+            }catch(RuntimeException providerFailure){throw new IOException("Provider rejected import",providerFailure);}
+            if(len!=ETH1_BYTES)throw new IOException("Expected exact ETH1 size");
+            final byte[] exact=Arrays.copyOf(card,ETH1_BYTES);
+            if(!validDocument(2,exact)||!importEth1(nativeHost,ticket.tile,exact))throw new IOException("Card or placement rejected");
+            ++gameplayReceipts;
+            announce("Creature card imported · Save to keep it");
+        },ticket.request==SAF_WRITE?"Document export failed":"ETH1 rejected · current world and checkpoints unchanged");
+    }
+
     private static boolean envelope(byte[] b) {
         return b!=null&&b.length>=32&&b.length<=WorldSlots.MAX_JOURNAL
-                &&b[0]=='A'&&b[1]=='B'&&b[2]=='J'&&b[3]=='1';
+                &&b[0]=='A'&&b[1]=='B'&&b[2]=='J'&&(b[3]=='1'||b[3]=='2');
     }
     private byte[] readExisting(File file) throws IOException {
         // AtomicFile.openRead can consume its recovery sidecars. Explicit
@@ -346,6 +615,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 final int admitted=newWorld(nativeHost,value,preset,mass);
                 if(admitted<0)throw new IOException("New world rejected");
                 activeSlot=null;
+                ++worldRevision;
                 announce(WorldSlots.PRESETS[preset]+" · Seed "+Long.toUnsignedString(value)+
                         (mass?" · Ecology "+admitted+" admitted":"")+" · not saved");
             },"New world failed · previous world kept");
@@ -400,7 +670,12 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             busy=true;
             try{job.run();}
             catch(IOException failure){announce(error);}
-            finally{busy=false;storagePending=false;if(foreground&&!destroyed)audio.resume();changed();}
+            finally{
+                busy=false;storagePending=false;
+                if(foreground&&!destroyed)audio.resume();
+                changed();
+                ui.post(this::dispatchReturnedDocument);
+            }
         }))storagePending=false;
     }
 
@@ -412,6 +687,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 byte[] bytes=readExisting(slots.path(loadSlot));
                 if(!envelope(bytes)||!restore(nativeHost,bytes))throw new IOException("Checkpoint rejected");
                 activeSlot=loadSlot;
+                ++worldRevision;
                 final int assigned=populationCount(nativeHost);
                 announce(assigned>0?"Saved ecology world reopened · "+assigned+" assigned · paused":"Saved world reopened · paused");
                 return;
@@ -442,6 +718,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
 
     @Override public void surfaceCreated(SurfaceHolder holder) {}
     @Override public void surfaceChanged(SurfaceHolder holder,int format,int w,int h) {
+        ++surfaceChanges;
         down=false;width=w;height=h;uiSurface=w>0&&h>0;
         final int generation=++requestedGeneration;
         final Surface screen=holder.getSurface();
@@ -454,6 +731,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         });
     }
     @Override public void surfaceDestroyed(SurfaceHolder holder) {
+        ++surfaceDestroys;
         uiSurface=down=false;
         ++requestedGeneration;
         work.post(()->{
@@ -470,6 +748,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             if(nativeHost!=0)pause(nativeHost,false);
             changed();
         });
+        dispatchReturnedDocument();
     }
     @Override protected void onPause(){
         down=false;foreground=false;
@@ -486,6 +765,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         board.getHolder().removeCallback(this);
         work.post(()->{
             work.removeCallbacks(pulse);
+            cancelDraw();
             if(nativeHost!=0){destroy(nativeHost);nativeHost=0;}
             ownerThread.quitSafely();
         });

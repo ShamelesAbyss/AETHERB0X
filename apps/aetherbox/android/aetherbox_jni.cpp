@@ -14,6 +14,12 @@ struct AppWorld;
 AppWorld* ab_android_create(uint64_t seed,uint32_t preset,bool ecology);
 size_t ab_android_cue(AppWorld*,float*,size_t);
 uint32_t ab_android_population_count(AppWorld*);
+uint64_t ab_android_tick(AppWorld*);
+size_t ab_android_prepare_export(AppWorld*,uint32_t);
+size_t ab_android_take_export(AppWorld*,uint8_t*,size_t);
+uint32_t ab_android_inspection(AppWorld*);
+bool ab_android_import_eth1(AppWorld*,uint32_t,const uint8_t*,size_t);
+bool ab_android_rehearse(uint32_t*,size_t);
 void ab_android_destroy(AppWorld*);
 AppWorld* ab_android_reopen(const uint8_t*,size_t);
 size_t ab_android_save(AppWorld*,uint8_t*,size_t);
@@ -189,4 +195,59 @@ extern "C" JNIEXPORT jfloatArray JNICALL APP(cue)(JNIEnv* env,jclass,jlong key,j
         env->SetFloatArrayRegion(result,0,static_cast<jsize>(pcm.size()),pcm.data());
         return env->ExceptionCheck()?nullptr:result;
     } catch (...) { return nullptr; }
+}
+
+
+extern "C" JNIEXPORT jlongArray JNICALL APP(rendererDiagnostics)(JNIEnv* env,jclass,jlong key) {
+    auto* h=host(key);
+    if (!h) return nullptr;
+    uint64_t proof[4]{};
+    h->renderer.proofSnapshot(proof);
+    jlong out[]{static_cast<jlong>(proof[0]),static_cast<jlong>(proof[1]),static_cast<jlong>(proof[2]),
+        static_cast<jlong>(proof[3]),static_cast<jlong>(ab_android_tick(h->world)),h->surface?1:0};
+    auto report=env->NewLongArray(sizeof(out)/sizeof(out[0]));
+    if (!report) return nullptr;
+    env->SetLongArrayRegion(report,0,sizeof(out)/sizeof(out[0]),out);
+    return env->ExceptionCheck()?nullptr:report;
+}
+
+extern "C" JNIEXPORT jintArray JNICALL APP(rehearse)(JNIEnv* env,jclass) {
+    uint32_t counters[4]{};
+    if (!ab_android_rehearse(counters,4)) return nullptr;
+    const jint out[]{static_cast<jint>(counters[0]),static_cast<jint>(counters[1]),
+        static_cast<jint>(counters[2]),static_cast<jint>(counters[3])};
+    const auto array=env->NewIntArray(4);
+    if(!array)return nullptr;
+    env->SetIntArrayRegion(array,0,4,out);
+    return env->ExceptionCheck()?nullptr:array;
+}
+
+
+extern "C" JNIEXPORT jbyteArray JNICALL APP(prepareExport)(JNIEnv* env,jclass,jlong key,jint kind) {
+    auto* h=host(key);
+    if(!h||kind<0||kind>2)return nullptr;
+    try {
+        const size_t n=ab_android_prepare_export(h->world,static_cast<uint32_t>(kind));
+        if(n==0||n>2u*1024u*1024u||(kind==2&&n!=228))return nullptr;
+        std::vector<uint8_t> data(n);
+        if(ab_android_take_export(h->world,data.data(),n)!=n)return nullptr;
+        auto array=env->NewByteArray(static_cast<jsize>(n));
+        if(!array)return nullptr;
+        env->SetByteArrayRegion(array,0,static_cast<jsize>(n),reinterpret_cast<const jbyte*>(data.data()));
+        return env->ExceptionCheck()?nullptr:array;
+    } catch (...) { return nullptr; }
+}
+
+extern "C" JNIEXPORT jint JNICALL APP(inspectedTile)(JNIEnv*,jclass,jlong key) {
+    auto* h=host(key);
+    return h?static_cast<jint>(ab_android_inspection(h->world)):0;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL APP(importEth1)(JNIEnv* env,jclass,jlong key,jint tile,jbyteArray source) {
+    auto* h=host(key);
+    if(!h||tile<=0||!source||env->GetArrayLength(source)!=228)return JNI_FALSE;
+    uint8_t card[228]{};
+    env->GetByteArrayRegion(source,0,228,reinterpret_cast<jbyte*>(card));
+    if(env->ExceptionCheck())return JNI_FALSE;
+    return ab_android_import_eth1(h->world,static_cast<uint32_t>(tile),card,sizeof(card));
 }

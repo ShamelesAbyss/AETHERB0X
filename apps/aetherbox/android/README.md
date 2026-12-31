@@ -23,6 +23,10 @@ The drawn HUD does not yet expose individual tab items to Android accessibility.
 presentation proof. Backgrounding stops simulation and retries. Speed selects 0.5×/1×/2×/5×/20×
 simulation cadence targets, not frame rates. A full step is always authoritative;
 the worker never catches up after a delay and backs off when a tick is expensive.
+Draw requests have a separate lifecycle-gated Choreographer callback with a bounded
+33 ms scheduling interval while playing (not FPS). The shared AEGIS-budgeted
+packet builder interpolates actual resident creature movement; it does not step
+simulation from presentation callbacks.
 
 New opens the six real generation presets and accepts an unsigned 64-bit seed.
 Optional **10k Ecology Mode** starts a 96×96 world and requests at most 10,000
@@ -66,3 +70,35 @@ packaging validation only; it is neither a signed candidate nor distributed arti
 `WorldSlotsTest.java` is a dependency-free JVM check for independent equal-seed
 slots, reopening by exact identity, preserved legacy bytes, recovery visibility,
 symlink and traversal rejection, unsigned seed bounds, and the slot cap.
+
+More → Renderer & lifecycle shows app callback serials, native epoch/generation,
+current accepted-present proof, cumulative queue accepts, Java pulse/frame requests,
+logical ticks and manual gameplay receipts. Audio-service and PCM-queue results are
+reported separately from actual playback; panel scanout, FPS, and production
+performance stay explicitly unmeasured. More → Run separate rehearsal is an explicit
+six-tick CPU/journal fixture. It pauses the current session, uses a newly created
+temporary world, and compares cold replay bytes without writing saves or rendering
+that fixture. This does not substitute for Android Vulkan/physical Fold testing.
+
+### Explicit file exchange
+More exports the actual top-down map (512×512 PNG), a selected standard Bestiary
+creature's procedural portrait (128×128 PNG), or its exact 228-byte ETH1 card.
+Inspect a tile with exactly one living standard creature before choosing
+its portrait/card; the captured individual identity is never inferred from
+the atlas artwork. PNGs are bounded to 2 MiB. ORACLE JSON reports only app
+observations, marking playback, panel scanout, FPS, GPU/thermal and physical Fold
+results `UNMEASURED`. It does not embed a world save or private filesystem paths.
+
+To import, first inspect the destination tile, then choose **More → Import ETH1**
+and confirm the displayed tile. Only an exact canonical 228-byte ETH1 record can
+reach the journal; a changed world/inspection, malformed card, duplicate lineage,
+or incompatible habitat/mode leaves the world untouched. The canonical importer
+also rejects cards from the same seed as the destination world. Imported creatures can
+be explicitly saved and reloaded as ABJ2; save selection still accepts legacy ABJ1.
+No automatic save runs after import.
+
+Every file passes through Android's Storage Access Framework with a user-chosen
+document/destination and temporary URI access. There is no automatic path access,
+upload, background sharing, or persisted provider permission. Activity/process
+recreation invalidates the in-memory chooser ticket rather than replaying it.
+Provider UI and file I/O on a physical Android device are not yet verified.

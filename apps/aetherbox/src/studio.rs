@@ -2,7 +2,8 @@
 //! Small seed-bounded native art atlas. Original source recipes, no packaged images.
 //! PROMETHEUS supplies material pigment, plant geometry and orthographic baking;
 //! ETHELIA supplies live bauplans, gait posing and shared species palette variants.
-use crate::bestiary::Kind;
+use crate::bestiary::{generate_procedural_specimen, Kind};
+use crate::exotics::Recipe;
 use eidolith::entropy::{EntropyCell, EntropyMaterial};
 use eidolith_ethelia::{
     anatomy::build_organism_sdf,
@@ -65,6 +66,18 @@ pub enum StudioFrame {
     Cindercoil,
     Flintskitter,
     CalamityGlint,
+    CanopySkimmer,
+    CanopySkimmerWingbeat,
+    MireJelly,
+    MireJellyPulse,
+    QuartzSerpent,
+    QuartzSerpentSlither,
+    AbyssLantern,
+    AbyssLanternPulse,
+    CinderShell,
+    CinderShellStride,
+    Suncrest,
+    SuncrestWingbeat,
 }
 
 const NAMES: &[&str] = &[
@@ -104,10 +117,22 @@ const NAMES: &[&str] = &[
     "cindercoil",
     "flintskitter",
     "calamity_glint",
+    "canopy_skimmer",
+    "canopy_skimmer_wingbeat",
+    "mire_jelly",
+    "mire_jelly_pulse",
+    "quartz_serpent",
+    "quartz_serpent_slither",
+    "abyss_lantern",
+    "abyss_lantern_pulse",
+    "cinder_shell",
+    "cinder_shell_stride",
+    "suncrest",
+    "suncrest_wingbeat",
 ];
 
 impl StudioFrame {
-    pub const ALL: [Self; 36] = [
+    pub const ALL: [Self; 48] = [
         Self::DeepWater,
         Self::Shallows,
         Self::Sand,
@@ -144,6 +169,18 @@ impl StudioFrame {
         Self::Cindercoil,
         Self::Flintskitter,
         Self::CalamityGlint,
+        Self::CanopySkimmer,
+        Self::CanopySkimmerWingbeat,
+        Self::MireJelly,
+        Self::MireJellyPulse,
+        Self::QuartzSerpent,
+        Self::QuartzSerpentSlither,
+        Self::AbyssLantern,
+        Self::AbyssLanternPulse,
+        Self::CinderShell,
+        Self::CinderShellStride,
+        Self::Suncrest,
+        Self::SuncrestWingbeat,
     ];
     pub fn name(self) -> &'static str {
         NAMES[self as usize]
@@ -158,6 +195,18 @@ impl StudioFrame {
             Kind::CrystalGrazer => (Self::CrystalGrazer, Self::CrystalHover),
             Kind::AetherDrift => (Self::AetherDrift, Self::AetherPulse),
             Kind::GloomStalker => (Self::GloomStalker, Self::GloomScuttle),
+        }
+    }
+
+    /// Stable representative poses of the actual recipe, not individual live genomes.
+    pub const fn exotic(recipe: Recipe) -> (Self, Self) {
+        match recipe {
+            Recipe::CanopySkimmer => (Self::CanopySkimmer, Self::CanopySkimmerWingbeat),
+            Recipe::MireJelly => (Self::MireJelly, Self::MireJellyPulse),
+            Recipe::QuartzSerpent => (Self::QuartzSerpent, Self::QuartzSerpentSlither),
+            Recipe::AbyssLantern => (Self::AbyssLantern, Self::AbyssLanternPulse),
+            Recipe::CinderShell => (Self::CinderShell, Self::CinderShellStride),
+            Recipe::Suncrest => (Self::Suncrest, Self::SuncrestWingbeat),
         }
     }
 
@@ -214,39 +263,63 @@ impl StudioAtlas {
     pub fn bake(seed: u64) -> Result<Self, StudioError> {
         let mut frames = Vec::with_capacity(StudioFrame::ALL.len());
         let mut pivots = [[INNER as f32 * 0.5; 2]; StudioFrame::ALL.len()];
+        let mut exotica: Option<(StudioFrame, ImageRgba)> = None;
         for key in StudioFrame::ALL {
             let i = key as usize;
-            let sprite = match key {
-                StudioFrame::DeepWater
-                | StudioFrame::Shallows
-                | StudioFrame::Sand
-                | StudioFrame::Meadow
-                | StudioFrame::Woodland
-                | StudioFrame::Stone
-                | StudioFrame::Snow
-                | StudioFrame::Lava
-                | StudioFrame::Ash => ground(key, seed),
-                StudioFrame::Oak
-                | StudioFrame::Spire
-                | StudioFrame::Willow
-                | StudioFrame::Mycelium => tree(key, seed),
-                StudioFrame::Grazer
-                | StudioFrame::GrazerWalk
-                | StudioFrame::Skimmer
-                | StudioFrame::SkimmerSwim
-                | StudioFrame::Mycelite
-                | StudioFrame::MyceliteWalk
-                | StudioFrame::CrystalGrazer
-                | StudioFrame::CrystalHover
-                | StudioFrame::AetherDrift
-                | StudioFrame::AetherPulse
-                | StudioFrame::GloomStalker
-                | StudioFrame::GloomScuttle => organism(key, seed),
-                StudioFrame::Boat => boat(),
-                StudioFrame::Cindercoil
-                | StudioFrame::Flintskitter
-                | StudioFrame::CalamityGlint => calamity(key),
-                _ => civic(key),
+            let sprite = if let Some((recipe, rest)) = Recipe::ALL.into_iter().find_map(|r| {
+                let (a, b) = StudioFrame::exotic(r);
+                if key == a || key == b {
+                    Some((r, a))
+                } else {
+                    None
+                }
+            }) {
+                if key == rest {
+                    let (idle, motion) = exotic_pair(recipe, seed)?;
+                    exotica = Some((StudioFrame::exotic(recipe).1, motion));
+                    idle
+                } else {
+                    let (motion, img) = exotica
+                        .take()
+                        .ok_or_else(|| StudioError::Frame(key.name().to_owned()))?;
+                    if motion != key {
+                        return Err(StudioError::Frame(key.name().to_owned()));
+                    }
+                    img
+                }
+            } else {
+                match key {
+                    StudioFrame::DeepWater
+                    | StudioFrame::Shallows
+                    | StudioFrame::Sand
+                    | StudioFrame::Meadow
+                    | StudioFrame::Woodland
+                    | StudioFrame::Stone
+                    | StudioFrame::Snow
+                    | StudioFrame::Lava
+                    | StudioFrame::Ash => ground(key, seed),
+                    StudioFrame::Oak
+                    | StudioFrame::Spire
+                    | StudioFrame::Willow
+                    | StudioFrame::Mycelium => tree(key, seed),
+                    StudioFrame::Grazer
+                    | StudioFrame::GrazerWalk
+                    | StudioFrame::Skimmer
+                    | StudioFrame::SkimmerSwim
+                    | StudioFrame::Mycelite
+                    | StudioFrame::MyceliteWalk
+                    | StudioFrame::CrystalGrazer
+                    | StudioFrame::CrystalHover
+                    | StudioFrame::AetherDrift
+                    | StudioFrame::AetherPulse
+                    | StudioFrame::GloomStalker
+                    | StudioFrame::GloomScuttle => organism(key, seed),
+                    StudioFrame::Boat => boat(),
+                    StudioFrame::Cindercoil
+                    | StudioFrame::Flintskitter
+                    | StudioFrame::CalamityGlint => calamity(key),
+                    _ => civic(key),
+                }
             };
             if sprite.width != INNER
                 || sprite.height != INNER
@@ -276,6 +349,12 @@ impl StudioAtlas {
                         | StudioFrame::AetherDrift
                         | StudioFrame::AetherPulse
                         | StudioFrame::CalamityGlint
+                        | StudioFrame::CanopySkimmer
+                        | StudioFrame::CanopySkimmerWingbeat
+                        | StudioFrame::AbyssLantern
+                        | StudioFrame::AbyssLanternPulse
+                        | StudioFrame::Suncrest
+                        | StudioFrame::SuncrestWingbeat
                 ) {
                     16.
                 } else {
@@ -514,6 +593,127 @@ fn organism(key: StudioFrame, seed: u64) -> ImageRgba {
         org.hue_primary_deg,
     );
     frame(template.instantiate_variant(hue, 0.0))
+}
+
+/// Bake a representative using the exact live species factory and biome
+/// recipe. Standard qualifying habitat samples establish art lineage, not
+/// spawned units or proof these habitats occurred on a particular map.
+fn exotic_pair(recipe: Recipe, seed: u64) -> Result<(ImageRgba, ImageRgba), StudioError> {
+    let (profile, king, plan, diet) = recipe.template();
+    let base = EntropyCell {
+        material: EntropyMaterial::Soil,
+        temp_d10: 210,
+        vegetation_mu: 500,
+        soil_moisture_mu: 470,
+        ..Default::default()
+    };
+    let (cell, art_hue, yaw) = match recipe {
+        Recipe::CanopySkimmer => (base, 121., -0.28),
+        Recipe::MireJelly => (
+            EntropyCell {
+                soil_moisture_mu: 815,
+                ..base
+            },
+            301.,
+            0.21,
+        ),
+        Recipe::QuartzSerpent => (
+            EntropyCell {
+                material: EntropyMaterial::Stone,
+                soil_moisture_mu: 190,
+                ..base
+            },
+            257.,
+            -0.51,
+        ),
+        Recipe::AbyssLantern => (
+            EntropyCell {
+                material: EntropyMaterial::Sand,
+                water_mu: 500,
+                soil_moisture_mu: 850,
+                ..base
+            },
+            213.,
+            -0.18,
+        ),
+        Recipe::CinderShell => (
+            EntropyCell {
+                material: EntropyMaterial::Stone,
+                temp_d10: 365,
+                soil_moisture_mu: 80,
+                ..base
+            },
+            37.,
+            -0.39,
+        ),
+        Recipe::Suncrest => (
+            EntropyCell {
+                material: EntropyMaterial::Stone,
+                elevation_cm: 1400,
+                temp_d10: 155,
+                ..base
+            },
+            59.,
+            0.63,
+        ),
+    };
+    let org =
+        generate_procedural_specimen(seed, [42, 42], recipe as u32, profile, king, plan, cell)
+            .map_err(|_| StudioError::Frame(format!("{} representative", recipe.label())))?
+            .organism;
+    if org.diet != diet || org.blueprint.plan != plan || org.blueprint.kingdom != king {
+        return Err(StudioError::Frame(format!("{} anatomy", recipe.label())));
+    }
+    let palette = generate_bio_palette(
+        king,
+        org.hue_primary_deg,
+        org.hue_accent_deg,
+        org.blueprint.affliction.as_ref(),
+    );
+    let idle_pose = evaluate_creature_pose(&org, CreatureClip::Idle, 0);
+    let idle_scene = build_organism_sdf(&org, &palette, &idle_pose.hints, yaw, 0.);
+    let (eye, at, span) = idle_scene.auto_camera(0.36);
+    let cfg = cfg(eye, at, span * 1.08);
+    let render = |scene: &eidolith_ethelia::anatomy::OrganismSdf| {
+        let sprite = bake_creature_ortho(scene, &cfg, &palette).sprite;
+        frame(
+            SharedSpeciesTemplate::from_baked(
+                org.blueprint.names.species_code.clone(),
+                sprite,
+                org.hue_primary_deg,
+            )
+            .instantiate_variant(art_hue, 0.05),
+        )
+    };
+    let idle = render(&idle_scene);
+    let mut best = None;
+    // Stock Ethelia clip poses, sampled under a single camera without
+    // baked root motion. Select a visible motion beat, not a color-only change.
+    for (clip, index) in [
+        (CreatureClip::Walk, 2),
+        (CreatureClip::Walk, 5),
+        (CreatureClip::Run, 3),
+        (CreatureClip::Curious, 2),
+    ] {
+        let pose = evaluate_creature_pose(&org, clip, index);
+        let scene = build_organism_sdf(&org, &palette, &pose.hints, yaw, 0.);
+        let candidate = render(&scene);
+        let delta = idle
+            .data
+            .chunks_exact(4)
+            .zip(candidate.data.chunks_exact(4))
+            .filter(|(a, b)| a[3] != b[3])
+            .count();
+        if delta >= 10 {
+            return Ok((idle, candidate));
+        }
+        if best.as_ref().map_or(true, |(d, _)| delta > *d) {
+            best = Some((delta, candidate));
+        }
+    }
+    let (_, motion) =
+        best.ok_or_else(|| StudioError::Frame(format!("{} motion", recipe.label())))?;
+    Ok((idle, motion))
 }
 
 /// A small clinker-built voyage boat. Upper hull, contrasting deck, mast,
@@ -945,7 +1145,7 @@ mod tests {
     #[test]
     fn calamity_frames_are_distinct_and_preserve_the_fixed_atlas() {
         let a = StudioAtlas::bake(52).unwrap();
-        assert_eq!((a.image.width, a.image.height), (216, 216));
+        assert_eq!((a.image.width, a.image.height), (216, 288));
         let frames = [
             StudioFrame::Cindercoil,
             StudioFrame::Flintskitter,
@@ -971,6 +1171,34 @@ mod tests {
                         > 64
                 );
             }
+        }
+    }
+
+    #[test]
+    fn exotic_pairs_append_without_reindexing_and_have_distinct_silhouettes() {
+        let a = StudioAtlas::bake(52).unwrap();
+        assert_eq!((a.image.width, a.image.height), (216, 288));
+        assert_eq!(a.rect(StudioFrame::CalamityGlint), [182, 182, 32, 32]);
+        let mask = |k| {
+            let [x, y, w, h] = a.rect(k);
+            (0..w * h)
+                .map(|i| a.image.get(x + i % w, y + i / w)[3])
+                .collect::<Vec<_>>()
+        };
+        let mut rests = Vec::new();
+        for (i, r) in Recipe::ALL.into_iter().enumerate() {
+            let (idle, active) = StudioFrame::exotic(r);
+            assert_eq!((idle as usize, active as usize), (36 + 2 * i, 37 + 2 * i));
+            let idle_mask = mask(idle);
+            assert_ne!(idle_mask, mask(active), "invisible motion for {r:?}");
+            assert_eq!(a.pivot(idle), a.pivot(active));
+            for prior in &rests {
+                assert!(
+                    idle_mask.iter().zip(prior).filter(|(l, r)| l != r).count() >= 12,
+                    "duplicated outline"
+                );
+            }
+            rests.push(idle_mask);
         }
     }
 
