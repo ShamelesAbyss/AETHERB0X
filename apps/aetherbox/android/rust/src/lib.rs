@@ -121,6 +121,25 @@ pub unsafe extern "C" fn ab_android_score_pcm(ticket:u64, out:*mut f32, cap:usiz
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InspectionSubject {
+    Bestiary(u64),
+    Worker(u32),
+    Field(u64),
+    Exotic(u32),
+}
+
+impl InspectionSubject {
+    fn label_and_id(self) -> (&'static str, u64) {
+        match self {
+            Self::Bestiary(id) => ("Specimen", id),
+            Self::Worker(id) => ("Worker", u64::from(id)),
+            Self::Field(id) => ("Field specimen", id),
+            Self::Exotic(id) => ("Exotic", u64::from(id)),
+        }
+    }
+}
+
 pub struct Host {
     owner: ThreadId,
     world: World,
@@ -130,6 +149,7 @@ pub struct Host {
     camera: Option<Camera>,
     inspected: Option<[u16; 2]>,
     selected_creature: Option<u64>,
+    auxiliary_watch: Option<InspectionSubject>,
     prepared_export: Vec<u8>,
     prepared_checkpoint: Vec<u8>,
 }
@@ -175,7 +195,7 @@ pub extern "C" fn ab_android_create_sized(
             ui.set_paused(true);
             return Box::into_raw(Box::new(Host {
                 owner:thread::current().id(), world, atlas, ui, journal, camera:None, inspected:None,
-                selected_creature:None,prepared_export:Vec::new(),prepared_checkpoint:Vec::new(),
+                selected_creature:None,auxiliary_watch:None,prepared_export:Vec::new(),prepared_checkpoint:Vec::new(),
             }));
         }
         let Some(preset) = [Preset::Continents, Preset::Archipelago, Preset::Ring, Preset::BoxWorld, Preset::Wasteland, Preset::Custom]
@@ -205,6 +225,7 @@ pub extern "C" fn ab_android_create_sized(
             camera: None,
             inspected: None,
             selected_creature: None,
+            auxiliary_watch: None,
             prepared_export: Vec::new(),
             prepared_checkpoint: Vec::new(),
         }))
@@ -235,6 +256,7 @@ pub unsafe extern "C" fn ab_android_reopen(data: *const u8, len: usize) -> *mut 
             camera: None,
             inspected: None,
             selected_creature: None,
+            auxiliary_watch: None,
             prepared_export: Vec::new(),
             prepared_checkpoint: Vec::new(),
         }))
@@ -260,7 +282,7 @@ pub unsafe extern "C" fn ab_android_reopen_local(
         let Ok(atlas) = StudioAtlas::bake(world.seed()) else { return ptr::null_mut(); };
         Box::into_raw(Box::new(Host {
             owner: thread::current().id(), world, atlas, ui: WorldUi::default(), journal,
-            camera: None, inspected: None, selected_creature: None, prepared_export: Vec::new(),
+            camera: None, inspected: None, selected_creature: None, auxiliary_watch: None, prepared_export: Vec::new(),
             prepared_checkpoint: Vec::new(),
         }))
     })
@@ -420,12 +442,33 @@ fn inspected_token(tile: [u16; 2]) -> u32 {
 }
 
 fn set_inspection(host: &mut Host, x: u16, y: u16) {
-    host.inspected=Some([x,y]);
-    let mut at=host.world.bestiary().individuals().filter(|c| c.x==x && c.y==y && c.health>0);
-    host.selected_creature=match (at.next(), at.next()) {
-        (Some(only),None)=>Some(only.id),
-        _=>None,
+    host.inspected = Some([x, y]);
+    host.auxiliary_watch = None;
+    let world = &host.world;
+    let mut standard = world.bestiary().individuals().filter(|c| c.x == x && c.y == y && c.health > 0);
+    let (first, second) = (standard.next(), standard.next());
+    host.selected_creature = match (first, second) {
+        (Some(only), None) => Some(only.id),
+        _ => None,
     };
+    // Preserve the existing standard specimen/export selection. Only when no
+    // standard specimen was hit, try one unambiguous non-standard actor.
+    if first.is_some() {
+        return;
+    }
+    let workers = world.civilizations().workers().iter()
+        .filter(|w| w.x == x && w.y == y && w.hp > 0)
+        .map(|w| InspectionSubject::Worker(w.id));
+    let field = world.field().into_iter().flat_map(|f| f.individuals())
+        .filter(|f| f.tile() == (x, y) && f.health() > 0)
+        .map(|f| InspectionSubject::Field(f.id()));
+    let exotics = world.exotics().into_iter().flat_map(|e| e.individuals())
+        .filter(|e| e.x == x && e.y == y && e.health > 0)
+        .map(|e| InspectionSubject::Exotic(e.id));
+    let mut candidates = workers.chain(field).chain(exotics);
+    if let (Some(only), None) = (candidates.next(), candidates.next()) {
+        host.auxiliary_watch = Some(only);
+    }
 }
 
 const INSPECTION_CAPACITY: usize = 4096;
@@ -489,40 +532,75 @@ fn workshop_status(blocker: aetherbox::industry::IndustryBlock) -> &'static str 
     }
 }
 
+#[cfg(test)]
 fn inspection(world:&World, x:u16, y:u16) -> Option<String> {
     inspection_subject(world,x,y,None)
 }
 
-fn inspection_subject(world:&World, anchor_x:u16, anchor_y:u16, watched:Option<u64>) -> Option<String> {
-    let creature = watched.and_then(|id|world.bestiary().get(id).filter(|c|c.health>0));
-    let (x,y)=creature.map_or((anchor_x,anchor_y),|c|(c.x,c.y));
+fn inspection_subject(world:&World, anchor_x:u16, anchor_y:u16, watched:Option<InspectionSubject>) -> Option<String> {
+    use InspectionSubject::*;
+    let civ = world.civilizations();
+    let creature = match watched {
+        Some(Bestiary(id)) => world.bestiary().get(id).filter(|c| c.health > 0),
+        _ => None,
+    };
+    let worker = match watched {
+        Some(Worker(id)) => civ.workers().iter().find(|w| w.id == id && w.hp > 0),
+        _ => None,
+    };
+    let field = match watched {
+        Some(Field(id)) => world.field().and_then(|f| f.get(id)).filter(|f| f.health() > 0),
+        _ => None,
+    };
+    let exotic = match watched {
+        Some(Exotic(id)) => world.exotics().and_then(|e| e.get(id)).filter(|e| e.health > 0),
+        _ => None,
+    };
+    let resolved = creature.map(|c| (c.x, c.y))
+        .or_else(|| worker.map(|w| (w.x, w.y)))
+        .or_else(|| field.map(|f| f.tile()))
+        .or_else(|| exotic.map(|e| (e.x, e.y)));
+    let (x, y) = resolved.unwrap_or((anchor_x, anchor_y));
     let cell=world.cell(x,y)?;
     let mut out=String::with_capacity(1024);
     let _=writeln!(out,"Tile {x}, {y} · Snapshot tick {}",world.tick());
-    if let Some(id)=watched {
-        if creature.is_some() {
-            let _=writeln!(out,"Tracking specimen #{id} · original selection {anchor_x}, {anchor_y}");
+    if let Some(subject)=watched {
+        let (label, id) = subject.label_and_id();
+        let tracking = match subject { Bestiary(_) => "specimen", _ => label };
+        if resolved.is_some() {
+            let _=writeln!(out,"Tracking {tracking} #{id} · original selection {anchor_x}, {anchor_y}");
         } else {
-            let _=writeln!(out,"Specimen #{id} is no longer present · showing original tile");
+            let _=writeln!(out,"{label} #{id} is no longer present · showing original tile");
         }
     }
 
-    if let Some(actor) = world.field().and_then(|f| f.individuals()
-        .filter(|a| a.tile()==(x,y)&&a.health()>0).min_by_key(|a|a.id())) {
+    let field = field.or_else(|| {
+        if watched.is_some() { return None; }
+        world.field().and_then(|f| f.individuals()
+            .filter(|a| a.tile()==(x,y)&&a.health()>0).min_by_key(|a|a.id()))
+    });
+    if let Some(actor) = field {
         let organism=actor.organism();
         let _=write!(out,"\nField specimen · {:?} #{}\nAge: {} ticks  ·  Health: {}\nMotion: {:?}  ·  Gait family: {:?}\n",
             actor.entry(),actor.id(),actor.age_ticks(),actor.health(),actor.motion(),organism.locomotion);
     }
 
-    if let Some(exotic) = world.exotics().and_then(|e| e.individuals()
-        .filter(|a| a.x==x&&a.y==y&&a.health>0).min_by_key(|a|a.id)) {
+    let exotic = exotic.or_else(|| {
+        if watched.is_some() { return None; }
+        world.exotics().and_then(|e| e.individuals()
+            .filter(|a| a.x==x&&a.y==y&&a.health>0).min_by_key(|a|a.id))
+    });
+    if let Some(exotic) = exotic {
         let organism=exotic.organism();
         let _=write!(out,"\nExotic · {} #{}\nAge: {} ticks  ·  Health: {}  ·  Energy: {}\nLife stage: {:?}  ·  Gait family: {:?}\n",
             exotic.recipe.label(),exotic.id,exotic.age_ticks,exotic.health,exotic.energy,
             organism.blueprint.stage,organism.locomotion);
     }
-    if let Some(actor) = world.population().and_then(|p|p.region_actors((x/16) as u8,(y/16) as u8))
-        .and_then(|rows|rows.filter(|a|a.x==x&&a.y==y&&a.health>0).min_by_key(|a|a.id)) {
+    let colony = if watched.is_none() {
+        world.population().and_then(|p|p.region_actors((x/16) as u8,(y/16) as u8))
+            .and_then(|rows|rows.filter(|a|a.x==x&&a.y==y&&a.health>0).min_by_key(|a|a.id))
+    } else { None };
+    if let Some(actor) = colony {
         let _=write!(out,"\nColony · {} #{}\nAge: {} ticks  ·  Health: {}  ·  Energy: {}\n",
             actor.kind.label(),actor.id,actor.age_ticks,actor.health,actor.energy);
     }
@@ -537,7 +615,6 @@ fn inspection_subject(world:&World, anchor_x:u16, anchor_y:u16, watched:Option<u
             creature.kind.label(),creature.id,creature.age_ticks,creature.health,creature.energy,
             organism.blueprint.stage,organism.locomotion,organism.diet,organism.leg_count);
     }
-    let civ=world.civilizations();
     let owned = civ.owner_at(x, y);
     if let Some(town) = civ.towns().iter().filter(|t| t.residents > 0)
         .find(|t| Some(t.id) == owned || (t.x == x && t.y == y))
@@ -584,7 +661,11 @@ fn inspection_subject(world:&World, anchor_x:u16, anchor_y:u16, watched:Option<u
             }
         }
     }
-    if let Some(worker)=civ.workers().iter().filter(|w|w.x==x&&w.y==y&&w.hp>0).min_by_key(|w|w.id) {
+    let worker = worker.or_else(|| {
+        if watched.is_some() { return None; }
+        civ.workers().iter().filter(|w|w.x==x&&w.y==y&&w.hp>0).min_by_key(|w|w.id)
+    });
+    if let Some(worker) = worker {
         append_worker(&mut out,civ,worker);
     }
     let _=write!(out,"\nTerrain · {:?}\nElevation: {} cm\nWater: {}  ·  Lava: {}  ·  Ice: {}\nTemperature (simulation tenths): {}\nSoil moisture: {}  ·  Vegetation: {}",
@@ -600,10 +681,8 @@ pub unsafe extern "C" fn ab_android_inspector(p:*mut Host, token:u32, out:*mut u
         let Some(host)=(unsafe {own(p)}) else{return 0};
         let Some([x,y])=host.inspected else{return 0};
         if out.is_null()||token!=inspected_token([x,y]){return 0}
-        let report = match host.selected_creature {
-            Some(id) => inspection_subject(&host.world,x,y,Some(id)),
-            None => inspection(&host.world,x,y),
-        };
+        let watched = host.selected_creature.map(InspectionSubject::Bestiary).or(host.auxiliary_watch);
+        let report = inspection_subject(&host.world, x, y, watched);
         let Some(report)=report else{return 0};
         if report.len()>cap{return 0}
         unsafe{ptr::copy_nonoverlapping(report.as_ptr(),out,report.len());}
@@ -628,7 +707,7 @@ pub unsafe extern "C" fn ab_android_import_eth1(p:*mut Host, token:u32, bytes:*c
         // operation; commit additionally checks habitat, bounds and lineage.
         if TraitCard::import_eth1(&card).is_err(){return false;}
         match host.journal.commit(&mut host.world, Command::Import{x,y,card}) {
-            Ok(Receipt::Imported(id))=>{host.selected_creature=Some(id);true},
+            Ok(Receipt::Imported(id))=>{host.selected_creature=Some(id);host.auxiliary_watch=None;true},
             _=>false,
         }
     })
@@ -1232,6 +1311,98 @@ mod tests {
             let gone=std::str::from_utf8(&output[..read]).unwrap();
             assert!(gone.starts_with("Tile 24, 26")&&gone.contains("no longer present"));
             assert!(!gone.contains(&format!("Verdant Stag #{other}")));
+            ab_android_destroy(owner);
+        }
+    }
+
+    #[test]
+    fn auxiliary_inspection_tracks_native_movers_without_retargeting_or_exporting() {
+        use aetherbox::{civilizations::Culture, exotics::Recipe};
+        let owner = ab_android_create(4507, 7, false);
+        assert!(!owner.is_null());
+        unsafe {
+            let host = own(owner).unwrap();
+            let (id, (x, y)) = host.world.field().unwrap().individuals()
+                .next().map(|a| (a.id(), a.tile())).unwrap();
+            set_inspection(host, x, y);
+            assert_eq!(host.auxiliary_watch, Some(InspectionSubject::Field(id)));
+            assert_eq!(host.selected_creature, None);
+            let token = inspected_token([x, y]);
+            assert_eq!(ab_android_prepare_export(owner, 1), 0);
+            assert_eq!(ab_android_prepare_export(owner, 2), 0);
+
+            let host = own(owner).unwrap();
+            for _ in 0..8 {
+                host.world.advance().unwrap();
+                if host.world.field().unwrap().get(id).unwrap().tile() != (x, y) { break; }
+            }
+            let (dx, dy) = host.world.field().unwrap().get(id).unwrap().tile();
+            assert_ne!((dx, dy), (x, y));
+            let before = host.world.canonical_bytes().unwrap();
+            let mut output = [0; INSPECTION_CAPACITY];
+            let n = ab_android_inspector(owner, token, output.as_mut_ptr(), output.len());
+            let report = std::str::from_utf8(&output[..n]).unwrap();
+            assert!(report.starts_with(&format!("Tile {dx}, {dy}")));
+            assert!(report.contains(&format!("Tracking Field specimen #{id}")));
+            assert_eq!(ab_android_inspection(owner), token);
+            assert_eq!(ab_android_inspector(owner, inspected_token([dx, dy]), output.as_mut_ptr(), output.len()), 0);
+            let host = own(owner).unwrap();
+            assert_eq!(host.world.canonical_bytes().unwrap(), before);
+
+            let ex = host.world.spawn_exotic(Recipe::AbyssLantern, 3, 19).unwrap();
+            set_inspection(host, 3, 19);
+            assert_eq!(host.auxiliary_watch, Some(InspectionSubject::Exotic(ex)));
+            for _ in 0..12 {
+                host.world.advance().unwrap();
+                let a = host.world.exotics().unwrap().get(ex).unwrap();
+                if (a.x, a.y) != (3, 19) { break; }
+            }
+            let a = host.world.exotics().unwrap().get(ex).unwrap();
+            assert_ne!((a.x, a.y), (3, 19));
+            let n = ab_android_inspector(owner, inspected_token([3, 19]), output.as_mut_ptr(), output.len());
+            let report = std::str::from_utf8(&output[..n]).unwrap();
+            assert!(report.contains(&format!("Tracking Exotic #{ex}")));
+            assert!(report.contains(&format!("Abyss Lantern #{ex}")));
+            assert!(!report.contains("Bestiary ·"));
+
+            let host = own(owner).unwrap();
+            let world = World::new(4507, Preset::BoxWorld, 64).unwrap();
+            host.world = world;
+            host.world.found(Culture::Dawnfolk, 27, 30).unwrap();
+            set_inspection(host, 27, 30);
+            assert_eq!(host.auxiliary_watch, None, "overlapping workers stay a tile inspection");
+            let mut observed = false;
+            for _ in 0..24 {
+                let ids: Vec<_> = host.world.civilizations().workers().iter()
+                    .filter(|w| w.hp > 0)
+                    .filter(|w| host.world.civilizations().workers().iter()
+                        .filter(|other| other.hp > 0 && (other.x, other.y) == (w.x, w.y)).count() == 1)
+                    .copied().collect();
+                let selected: Vec<_> = ids.into_iter().map(|worker| {
+                    set_inspection(host, worker.x, worker.y);
+                    assert_eq!(host.auxiliary_watch, Some(InspectionSubject::Worker(worker.id)));
+                    (worker, host.auxiliary_watch)
+                }).collect();
+                host.world.advance().unwrap();
+                for (worker, watched) in selected {
+                    if let Some(now) = host.world.civilizations().workers().iter().find(|w| w.id == worker.id) {
+                        if (now.x, now.y) != (worker.x, worker.y) {
+                            let report = inspection_subject(&host.world, worker.x, worker.y, watched).unwrap();
+                            assert!(report.starts_with(&format!("Tile {}, {}", now.x, now.y)));
+                            assert!(report.contains(&format!("Tracking Worker #{}", worker.id)));
+                            assert!(report.contains("Actual job:"));
+                            // Force the missing typed key, not a synthetic death.
+                            let gone = inspection_subject(&host.world, now.x, now.y, Some(InspectionSubject::Exotic(worker.id))).unwrap();
+                            assert!(gone.contains("no longer present"));
+                            assert!(!gone.contains("Actual job:"), "same numeric worker ID is not an exotic");
+                            observed = true;
+                            break;
+                        }
+                    }
+                }
+                if observed { break; }
+            }
+            assert!(observed, "a genuine isolated worker moves in the fixture");
             ab_android_destroy(owner);
         }
     }
