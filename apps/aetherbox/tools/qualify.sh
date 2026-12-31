@@ -10,19 +10,22 @@ usage() {
 Usage: qualify.sh --out NEW_DIRECTORY [--vulkan-cli EXECUTABLE]
                   [--cargo-target OUTSIDE_CACHE]
                   [--require-vulkan] [--require-headless-wsi]
+                  [--require-headless-ecology-wsi]
                   [--require-android] [--stop-on-failure]
 Outputs must be outside the checkout, in a nonexistent directory.
 Default runs every independent host gate and reports downstream skips.
 --require-vulkan makes an unavailable offscreen backend fatal.
 --require-headless-wsi requires real headless acquire/present and resize.
   It says nothing about a live display compositor or physical hardware.
+--require-headless-ecology-wsi additionally verifies the native 10,000
+  live-actor scene with budgeted updates, not FPS or 10,000 draws per frame.
 --require-android makes this run insufficient for release; this script cannot
   build, install, test, or qualify a physical Android target.
 --stop-on-failure stops at the first failed gate.
 An offscreen pass is not Vulkan WSI, GPU timing, or mobile/device proof.
 USAGE
 }
-out_arg='' native_arg='' target_arg='' require_vk=0 require_headless_wsi=0 require_android=0 stop=0
+out_arg='' native_arg='' target_arg='' require_vk=0 require_headless_wsi=0 require_ecology_wsi=0 require_android=0 stop=0
 while (($#)); do
   case "$1" in
     --out|--vulkan-cli|--cargo-target)
@@ -36,6 +39,7 @@ while (($#)); do
       shift ;;
     --require-vulkan) require_vk=1 ;;
     --require-headless-wsi) require_headless_wsi=1 ;;
+    --require-headless-ecology-wsi) require_ecology_wsi=1 ;;
     --require-android) require_android=1 ;;
     --stop-on-failure) stop=1 ;;
     -h|--help) usage; exit 0 ;;
@@ -264,6 +268,24 @@ if ((require_headless_wsi)); then
   fi
 else
   skip headless_swapchain 'separate opt-in proof; use --require-headless-wsi'
+fi
+
+if ((require_ecology_wsi)); then
+  if [[ -z "$native_arg" || ! -x "$native_arg" ]] || ((!built)); then
+    fail ecology_headless_present 'native proof program and app must be available'
+  elif timeout 90 env -u DISPLAY -u WAYLAND_DISPLAY "$native_arg" --headless-ecology-wsi "$cli" 4507 box       >"$out/logs/ecology_headless_present.log" 2>&1; then
+    if grep -Eq '^AETHERB0X_HEADLESS_ECOLOGY_WSI_PASS admitted=10000 alive_each=10000 accepted_ticks=8 advanced_sum=[1-9][0-9]* display=none android=unmeasured panel=unmeasured$' "$out/logs/ecology_headless_present.log" &&
+       grep -Eq '^AETHERB0X_HEADLESS_WSI_PASS accepted=8 generations=2 recreated_extent=yes ' "$out/logs/ecology_headless_present.log"; then
+      pass ecology_headless_present '10,000 admitted/live across eight presents; actor scheduler remains bounded'
+    else
+      fail ecology_headless_present 'native exit zero without ecology or resize receipt'
+    fi
+  else
+    rc=$?
+    fail ecology_headless_present "proof unavailable or failed (exit $rc); see logs/ecology_headless_present.log"
+  fi
+else
+  skip ecology_headless_present 'separate opt-in proof; use --require-headless-ecology-wsi'
 fi
 
 if fingerprint_app >"$out/app-input-end.sha256" &&

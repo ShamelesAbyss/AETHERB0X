@@ -1,12 +1,16 @@
 #![forbid(unsafe_code)]
 
 pub mod aethermire;
+pub mod atlas_projection;
 pub mod bestiary;
 pub mod biome_brush;
 pub mod biome_creep;
 pub mod calamities;
+pub mod calamity_tape;
+pub mod checkpoint_sections;
 pub mod civilizations;
 pub mod crop_plots;
+pub mod era_checkpoint;
 pub mod exotics;
 pub mod field_specimens;
 pub mod gales;
@@ -22,6 +26,7 @@ pub mod political;
 pub mod population;
 pub mod powers;
 pub mod presentation;
+pub mod realm_capsule;
 pub mod runic_patterns;
 pub mod settlement_architecture;
 pub mod settlers;
@@ -31,6 +36,7 @@ pub mod snapshots;
 pub mod soundscape;
 pub mod specimen_gallery;
 pub mod specimen_studio;
+pub mod staged_world_checkpoint;
 pub mod studio;
 pub mod studio_species_page;
 pub mod studio_view;

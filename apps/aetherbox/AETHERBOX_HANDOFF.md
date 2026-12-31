@@ -127,3 +127,17 @@ The Android host now shows the actual remaining replay budget and stops
 play and either Step control at the boundary without advancing or
 discarding the world. Inspection, saving, and local exports remain
 available. The budget was not silently increased.
+
+New internal staged capture can collect actual ground, town, era, atlas,
+biome, crop, society, creature, weather, and industry owners into a
+bounded container without mutating the source World. The test reopens
+the ground/civic/age sections and checks exact native hashes; no complete
+World restore is enabled. A separate optional CAL1 native transcript
+prototype replays two actual calamities and continues for 200 exact
+post-restore ticks. Staged World capture still deliberately rejects
+calamity histories until that transcript is wired and safely bound.
+
+The separate actual 10,000-actor headless WSI gate admits and observes
+10,000 live actors on each of eight presents across the two extents, with
+192 actors advanced per tick (1,536 summed budgeted steps). It is not
+10,000 drawn actors, not measured Android FPS, and not a panel timestamp.

@@ -39,6 +39,20 @@ impl BiomeCreep {
         }
     }
 
+    /// Capture the quantized native bake rather than rerunning floating-point
+    /// authoring during a future cross-platform checkpoint restore.
+    pub fn checkpoint_substrate(&self) -> &[u8; SIDE * SIDE] {
+        &self.substrate
+    }
+
+    /// Every byte is already quantized. Format version and seed binding are
+    /// the enclosing trusted checkpoint producer's responsibility.
+    pub fn decode_substrate(bytes: &[u8]) -> Option<Self> {
+        Some(Self {
+            substrate: bytes.try_into().ok()?,
+        })
+    }
+
     pub fn substrate_hash(&self) -> u64 {
         self.substrate.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
             (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
@@ -181,6 +195,22 @@ mod tests {
         (1..=9)
             .map(|x| u32::from(s.get_cell(x, 2).unwrap().soil_moisture_mu))
             .sum()
+    }
+
+    #[test]
+    fn quantized_checkpoint_keeps_the_actual_canopy_pass_without_rebaking() {
+        let controls = BiomeCreep::new(902);
+        let bytes = controls.checkpoint_substrate();
+        let restored = BiomeCreep::decode_substrate(bytes).unwrap();
+        assert_eq!(controls.substrate_hash(), restored.substrate_hash());
+        assert!(BiomeCreep::decode_substrate(&bytes[..1000]).is_none());
+        let mut warm = corridor();
+        let mut cold = corridor();
+        assert_eq!(
+            controls.step(&mut warm).unwrap(),
+            restored.step(&mut cold).unwrap()
+        );
+        assert_eq!(warm.encode_ent1().unwrap(), cold.encode_ent1().unwrap());
     }
 
     #[test]

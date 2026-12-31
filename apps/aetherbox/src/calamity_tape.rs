@@ -1,0 +1,542 @@
+//! Experimental global CAL1 replay, pinned to the current stock native boss
+//! stack. It is not an ABJ save, rolling snapshot, or cross-platform float claim.
+use crate::calamities::{Calamities, CalamityError, CalamityKind};
+use eidolith::{
+    entropy::{EntropyCell, EntropyMaterial},
+    nexus::crc32_ieee,
+};
+use std::cell::{Cell, RefCell};
+
+const MAX_BYTES: usize = 4 * 1024 * 1024;
+const MAX_FRAMES: u32 = 4096;
+const MAX_OBSERVATIONS: usize = 2048;
+const HEADER: usize = 4 + 2 + 8 + 8 + 4;
+const FOOTER: usize = 8 + 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TapeError {
+    Invalid,
+    Diverged,
+    UnsupportedHistory,
+}
+
+pub struct CalamityTape {
+    side: u16,
+    tick: u64,
+    baseline: u64,
+    frames: u32,
+    log: Vec<u8>,
+    scene: Calamities,
+    valid: bool,
+}
+
+type Observation = (u16, u16, Option<EntropyCell>);
+#[derive(Default)]
+struct Capture {
+    queries: RefCell<Vec<Observation>>,
+    overflow: Cell<bool>,
+}
+
+impl Capture {
+    fn observe(
+        &self,
+        x: u16,
+        y: u16,
+        terrain: &impl Fn(u16, u16) -> Option<EntropyCell>,
+    ) -> Option<EntropyCell> {
+        let answer = terrain(x, y);
+        let mut log = self.queries.borrow_mut();
+        if log.len() == MAX_OBSERVATIONS {
+            self.overflow.set(true);
+        } else {
+            log.push((x, y, answer));
+        }
+        answer
+    }
+    fn finish(self, frame: &mut Vec<u8>) -> bool {
+        if self.overflow.get() {
+            return false;
+        }
+        let queries = self.queries.into_inner();
+        num(frame, (queries.len() as u16).to_le_bytes());
+        for (x, y, answer) in queries {
+            num(frame, x.to_le_bytes());
+            num(frame, y.to_le_bytes());
+            frame.push(u8::from(answer.is_some()));
+            if let Some(c) = answer {
+                frame.extend([c.material as u8, u8::from(c.burning)]);
+                num(frame, c.elevation_cm.to_le_bytes());
+                num(frame, c.water_mu.to_le_bytes());
+                num(frame, c.lava_mu.to_le_bytes());
+                num(frame, c.ice_mu.to_le_bytes());
+            }
+        }
+        true
+    }
+}
+
+impl CalamityTape {
+    pub fn new(side: u16) -> Result<Self, TapeError> {
+        if !(16..=128).contains(&side) {
+            return Err(TapeError::Invalid);
+        }
+        Ok(Self {
+            side,
+            tick: 0,
+            baseline: 0,
+            frames: 0,
+            log: Vec::new(),
+            scene: Calamities::new(side),
+            valid: true,
+        })
+    }
+    pub fn scene(&self) -> &Calamities {
+        &self.scene
+    }
+    pub fn tick(&self) -> u64 {
+        self.tick
+    }
+    pub fn eligible(&self) -> bool {
+        self.valid
+    }
+    fn push(&mut self, frame: Vec<u8>) {
+        if self.frames == MAX_FRAMES || self.log.len() + frame.len() + HEADER + FOOTER > MAX_BYTES {
+            self.invalidate();
+        }
+        if self.valid {
+            self.frames += 1;
+            self.log.extend(frame);
+        }
+    }
+    fn invalidate(&mut self) {
+        self.valid = false;
+        self.log = Vec::new();
+    }
+
+    pub fn summon(
+        &mut self,
+        kind: CalamityKind,
+        x: u16,
+        y: u16,
+        terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
+    ) -> Result<u32, CalamityError> {
+        if !self.valid {
+            return self.scene.summon(kind, x, y, terrain);
+        }
+        let cap = Capture::default();
+        let id = self
+            .scene
+            .summon(kind, x, y, |x, y| cap.observe(x, y, &terrain))?;
+        let mut f = vec![
+            0,
+            match kind {
+                CalamityKind::Cindercoil => 0,
+                CalamityKind::Flintskitter => 1,
+            },
+        ];
+        num(&mut f, x.to_le_bytes());
+        num(&mut f, y.to_le_bytes());
+        num(&mut f, id.to_le_bytes());
+        if cap.finish(&mut f) {
+            self.push(f);
+        } else {
+            self.invalidate();
+        }
+        Ok(id)
+    }
+    pub fn drive(&mut self, id: u32, dx: i8, dy: i8) -> Result<(), CalamityError> {
+        self.scene.drive(id, dx, dy)?;
+        if self.valid {
+            let mut f = vec![1, dx as u8, dy as u8];
+            num(&mut f, id.to_le_bytes());
+            self.push(f);
+        }
+        Ok(())
+    }
+    pub fn release(&mut self, id: u32) -> Result<(), CalamityError> {
+        self.scene.release(id)?;
+        if self.valid {
+            let mut f = vec![2];
+            num(&mut f, id.to_le_bytes());
+            self.push(f);
+        }
+        Ok(())
+    }
+    pub fn strike(&mut self, id: u32, x: u16, y: u16) -> Result<f32, CalamityError> {
+        let hit = self.scene.strike(id, x, y)?;
+        if self.valid {
+            let mut f = vec![3];
+            num(&mut f, id.to_le_bytes());
+            num(&mut f, x.to_le_bytes());
+            num(&mut f, y.to_le_bytes());
+            num(&mut f, hit.to_bits().to_le_bytes());
+            self.push(f);
+        }
+        Ok(hit)
+    }
+    pub fn step(&mut self, tick: u64, terrain: impl Fn(u16, u16) -> Option<EntropyCell>) {
+        if tick <= self.tick {
+            return;
+        }
+        self.tick = tick;
+        if self.valid && self.frames == 0 {
+            // No successful summon yet: no actors, allocated projectiles,
+            // released slots or receipts. One jump to latest tick is exact.
+            self.scene.step(tick, terrain);
+            self.baseline = tick;
+            return;
+        }
+        if !self.valid {
+            self.scene.step(tick, terrain);
+            return;
+        }
+        let cap = Capture::default();
+        self.scene.step(tick, |x, y| cap.observe(x, y, &terrain));
+        let mut f = vec![4];
+        num(&mut f, tick.to_le_bytes());
+        if cap.finish(&mut f) {
+            self.push(f);
+        } else {
+            self.invalidate();
+        }
+    }
+    pub fn encode(&self) -> Result<Vec<u8>, TapeError> {
+        if !self.valid {
+            return Err(TapeError::UnsupportedHistory);
+        }
+        let mut bytes = b"CAL1".to_vec();
+        num(&mut bytes, self.side.to_le_bytes());
+        num(&mut bytes, self.baseline.to_le_bytes());
+        num(&mut bytes, self.tick.to_le_bytes());
+        num(&mut bytes, self.frames.to_le_bytes());
+        bytes.extend(&self.log);
+        num(&mut bytes, self.scene.state_hash().to_le_bytes());
+        let crc = crc32_ieee(&bytes);
+        num(&mut bytes, crc.to_le_bytes());
+        Ok(bytes)
+    }
+
+    pub fn decode(bytes: &[u8], side: u16, tick: u64) -> Result<Self, TapeError> {
+        if !(HEADER + FOOTER..=MAX_BYTES).contains(&bytes.len()) {
+            return Err(TapeError::Invalid);
+        }
+        let (body, crc) = bytes.split_at(bytes.len() - 4);
+        if crc32_ieee(body).to_le_bytes() != crc {
+            return Err(TapeError::Invalid);
+        }
+        let mut r = Reader(body);
+        if r.take(4)? != b"CAL1" || r.u16()? != side {
+            return Err(TapeError::Invalid);
+        }
+        let baseline = r.u64()?;
+        if r.u64()? != tick || baseline > tick {
+            return Err(TapeError::Invalid);
+        }
+        let frame_count = r.u32()?;
+        if frame_count > MAX_FRAMES {
+            return Err(TapeError::UnsupportedHistory);
+        }
+        let mut tape = Self::new(side)?;
+        tape.step(baseline, |_, _| None);
+        let orig = r.0;
+        for index in 0..frame_count {
+            let tag = r.u8()?;
+            if index == 0 && tag != 0 {
+                return Err(TapeError::Invalid);
+            }
+            match tag {
+                0 => {
+                    let kind = match r.u8()? {
+                        0 => CalamityKind::Cindercoil,
+                        1 => CalamityKind::Flintskitter,
+                        _ => return Err(TapeError::Invalid),
+                    };
+                    let (x, y, id) = (r.u16()?, r.u16()?, r.u32()?);
+                    let q = r.queries(side)?;
+                    let res = tape.scene.summon(kind, x, y, |x, y| q.answer(x, y));
+                    q.finish()?;
+                    if res != Ok(id) {
+                        return Err(TapeError::Diverged);
+                    }
+                }
+                1 => {
+                    let (dx, dy, id) = (r.u8()? as i8, r.u8()? as i8, r.u32()?);
+                    tape.scene
+                        .drive(id, dx, dy)
+                        .map_err(|_| TapeError::Diverged)?;
+                }
+                2 => tape
+                    .scene
+                    .release(r.u32()?)
+                    .map_err(|_| TapeError::Diverged)?,
+                3 => {
+                    let (id, x, y, hit) = (r.u32()?, r.u16()?, r.u16()?, r.u32()?);
+                    let res = tape
+                        .scene
+                        .strike(id, x, y)
+                        .map_err(|_| TapeError::Diverged)?;
+                    if res.to_bits() != hit {
+                        return Err(TapeError::Diverged);
+                    }
+                }
+                4 => {
+                    let t = r.u64()?;
+                    if t <= tape.tick || t > tick {
+                        return Err(TapeError::Invalid);
+                    }
+                    let q = r.queries(side)?;
+                    tape.scene.step(t, |x, y| q.answer(x, y));
+                    q.finish()?;
+                    tape.tick = t;
+                }
+                _ => return Err(TapeError::Invalid),
+            }
+        }
+        let end = orig
+            .len()
+            .checked_sub(r.0.len())
+            .ok_or(TapeError::Invalid)?;
+        let state = r.u64()?;
+        if !r.0.is_empty() || tape.tick != tick {
+            return Err(TapeError::Invalid);
+        }
+        if state != tape.scene.state_hash() {
+            return Err(TapeError::Diverged);
+        }
+        tape.frames = frame_count;
+        tape.log = orig[..end].to_vec();
+        Ok(tape)
+    }
+}
+
+fn num<const N: usize>(dst: &mut Vec<u8>, b: [u8; N]) {
+    dst.extend(b);
+}
+
+struct Reader<'a>(&'a [u8]);
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], TapeError> {
+        let h = self.0.get(..n).ok_or(TapeError::Invalid)?;
+        self.0 = &self.0[n..];
+        Ok(h)
+    }
+    fn n<const N: usize>(&mut self) -> Result<[u8; N], TapeError> {
+        self.take(N)?.try_into().map_err(|_| TapeError::Invalid)
+    }
+    fn u8(&mut self) -> Result<u8, TapeError> {
+        Ok(self.n::<1>()?[0])
+    }
+    fn u16(&mut self) -> Result<u16, TapeError> {
+        Ok(u16::from_le_bytes(self.n()?))
+    }
+    fn u32(&mut self) -> Result<u32, TapeError> {
+        Ok(u32::from_le_bytes(self.n()?))
+    }
+    fn u64(&mut self) -> Result<u64, TapeError> {
+        Ok(u64::from_le_bytes(self.n()?))
+    }
+    fn boolean(&mut self) -> Result<bool, TapeError> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(TapeError::Invalid),
+        }
+    }
+    fn queries(&mut self, side: u16) -> Result<Answers, TapeError> {
+        let n = self.u16()? as usize;
+        if n > MAX_OBSERVATIONS {
+            return Err(TapeError::UnsupportedHistory);
+        }
+        let mut list = Vec::with_capacity(n);
+        for _ in 0..n {
+            let (x, y) = (self.u16()?, self.u16()?);
+            if x >= side || y >= side {
+                return Err(TapeError::Invalid);
+            }
+            // These are all fields actually consumed by current Calamities'
+            // RealmTerrain, summon and ground checks. Defaults below are
+            // unobserved fields, NOT claims about world soil or other state.
+            let mut answer = None;
+            if self.boolean()? {
+                answer = Some(EntropyCell {
+                    material: EntropyMaterial::from_u8(self.u8()?).ok_or(TapeError::Invalid)?,
+                    burning: self.boolean()?,
+                    elevation_cm: i32::from_le_bytes(self.n()?),
+                    water_mu: self.u32()?,
+                    lava_mu: self.u32()?,
+                    ice_mu: self.u32()?,
+                    ..Default::default()
+                });
+            }
+            list.push((x, y, answer));
+        }
+        Ok(Answers {
+            list,
+            pos: Cell::new(0),
+            mismatch: Cell::new(false),
+        })
+    }
+}
+struct Answers {
+    list: Vec<Observation>,
+    pos: Cell<usize>,
+    mismatch: Cell<bool>,
+}
+impl Answers {
+    fn answer(&self, x: u16, y: u16) -> Option<EntropyCell> {
+        let i = self.pos.get();
+        if let Some(&(a, b, v)) = self.list.get(i) {
+            self.pos.set(i + 1);
+            if (a, b) == (x, y) {
+                return v;
+            }
+        }
+        // Conservative sentinel ONLY in staged local replay; flagged frame
+        // can never be published even if the native call succeeds.
+        self.mismatch.set(true);
+        None
+    }
+    fn finish(&self) -> Result<(), TapeError> {
+        if self.mismatch.get() || self.pos.get() != self.list.len() {
+            return Err(TapeError::Diverged);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::calamities::{DriveResult, ReceiptKind};
+    use eidolith::projectiles::ProjectileKind;
+
+    fn terrain(x: u16, y: u16) -> Option<EntropyCell> {
+        (x < 48 && y < 48).then_some(EntropyCell {
+            material: EntropyMaterial::Soil,
+            ..Default::default()
+        })
+    }
+    fn flood(x: u16, y: u16) -> Option<EntropyCell> {
+        terrain(x, y).map(|mut c| {
+            if (x, y) == (25, 25) {
+                c.water_mu = 480;
+            }
+            c
+        })
+    }
+    fn edit_crc(b: &mut [u8]) {
+        let len = b.len() - 4;
+        let crc = crc32_ieee(&b[..len]);
+        b[len..].copy_from_slice(&crc.to_le_bytes());
+    }
+
+    #[test]
+    fn real_steering_ward_and_native_patterns_continue_identically_after_cold_replay() {
+        let mut live = CalamityTape::new(48).unwrap();
+        live.step(1000, terrain);
+        let actor = live
+            .summon(CalamityKind::Flintskitter, 24, 25, terrain)
+            .unwrap();
+        let flyer = live
+            .summon(CalamityKind::Cindercoil, 30, 24, terrain)
+            .unwrap();
+        assert!(live.strike(flyer, 30, 24).unwrap() > 0.0);
+        live.drive(actor, 1, 0).unwrap();
+        for t in 1001..=1008 {
+            live.step(t, flood);
+        }
+        assert_eq!(
+            live.scene().encounters()[0].drive_result(),
+            Some(DriveResult::Blocked)
+        );
+        for t in 1009..=1014 {
+            live.step(t, terrain);
+        }
+        assert_eq!(
+            live.scene().encounters()[0].drive_result(),
+            Some(DriveResult::Advanced)
+        );
+        live.release(actor).unwrap();
+        let mut saw_native_fire = false;
+        for t in 1015..=1160 {
+            live.step(t, terrain);
+            saw_native_fire |= live
+                .scene()
+                .projectiles()
+                .iter()
+                .any(|p| p.kind == ProjectileKind::Fireball);
+        }
+        assert!(saw_native_fire);
+        let bytes = live.encode().unwrap();
+        let mut cold = CalamityTape::decode(&bytes, 48, 1160).unwrap();
+        assert_eq!(cold.encode().unwrap(), bytes);
+        assert_eq!(cold.scene().state_hash(), live.scene().state_hash());
+        assert!(cold
+            .scene()
+            .receipts()
+            .any(|r| matches!(r.kind, ReceiptKind::Ward { .. })));
+        for t in 1161..=1360 {
+            for s in [&mut live, &mut cold] {
+                s.step(t, terrain);
+            }
+            assert_eq!(cold.scene().state_hash(), live.scene().state_hash());
+            assert_eq!(cold.scene().projectiles(), live.scene().projectiles());
+            assert_eq!(
+                cold.scene().terrain_reactions(),
+                live.scene().terrain_reactions()
+            );
+            assert!(cold.scene().receipts().eq(live.scene().receipts()));
+        }
+        assert_eq!(cold.encode().unwrap(), live.encode().unwrap());
+    }
+
+    #[test]
+    fn exact_order_extra_observations_and_partial_frames_fail_closed() {
+        let mut s = CalamityTape::new(48).unwrap();
+        s.summon(CalamityKind::Flintskitter, 24, 25, terrain)
+            .unwrap();
+        s.step(1, terrain);
+        let bytes = s.encode().unwrap();
+        assert!(CalamityTape::decode(&bytes, 47, 1).is_err());
+        assert!(CalamityTape::decode(&bytes, 48, 2).is_err());
+        for n in 0..bytes.len() {
+            assert!(CalamityTape::decode(&bytes[..n], 48, 1).is_err());
+        }
+        let mut wrong = bytes.clone();
+        let first_answer = HEADER + 12;
+        wrong[first_answer] ^= 1;
+        edit_crc(&mut wrong);
+        assert!(matches!(
+            CalamityTape::decode(&wrong, 48, 1),
+            Err(TapeError::Diverged)
+        ));
+        let mut extra = bytes;
+        let answer = extra[first_answer..first_answer + 23].to_vec();
+        extra[HEADER + 10] = 3;
+        extra.splice(first_answer..first_answer, answer);
+        edit_crc(&mut extra);
+        assert!(matches!(
+            CalamityTape::decode(&extra, 48, 1),
+            Err(TapeError::Diverged)
+        ));
+    }
+
+    #[test]
+    fn overflow_refuses_checkpoint_but_does_not_pause_native_play() {
+        let mut s = CalamityTape::new(48).unwrap();
+        let id = s
+            .summon(CalamityKind::Flintskitter, 24, 25, terrain)
+            .unwrap();
+        for _ in 0..MAX_FRAMES {
+            s.drive(id, 0, 0).unwrap();
+        }
+        assert!(!s.eligible());
+        assert_eq!(s.encode(), Err(TapeError::UnsupportedHistory));
+        s.step(9, terrain);
+        assert_eq!(s.tick(), 9);
+        assert_eq!(
+            s.scene().encounters()[0].drive_result(),
+            Some(DriveResult::Held)
+        );
+    }
+}

@@ -95,3 +95,17 @@ The proof counts eight accepted presents and recreates the swapchain
 resolution change). The success line is `AETHERB0X_HEADLESS_WSI_PASS`; exit code
 77 is unsupported, not a pass. Software Vulkan validation of this path does not
 verify a display compositor, Android, actual refresh rate, or panel output.
+
+To combine the same WSI path with a live 10,000-actor ecology fixture:
+
+```sh
+env -u DISPLAY -u WAYLAND_DISPLAY /tmp/aetherbox-lumen-proof --headless-ecology-wsi \
+  "$(realpath apps/aetherbox/target/debug/aetherbox)" 4507 box
+```
+
+Requires a real `POPULATE 10000` admission receipt, then samples
+`POPULATION` after each native step used by the eight accepted presents.
+Check `AETHERB0X_HEADLESS_ECOLOGY_WSI_PASS` in addition to the ordinary
+WSI gate. The sampled advance count is the app's budgeted actor updates
+per tick, not a claim that 10,000 actors are actively updated or drawn every
+frame. This is an off-display swapchain and does not measure FPS.

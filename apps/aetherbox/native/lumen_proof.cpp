@@ -178,10 +178,18 @@ int main(int argc, char** argv) try {
     bool headless = false;
 #if defined(__linux__)
     std::unique_ptr<LiveWorld> live;
-    if (argc >= 3 && argc <= 5 && (std::string(argv[1]) == "--live" || std::string(argv[1]) == "--headless-wsi")) {
-        headless = std::string(argv[1]) == "--headless-wsi";
+    const bool headless_ecology = argc >= 2 && std::string(argv[1]) == "--headless-ecology-wsi";
+    if (argc >= 3 && argc <= 5 && (std::string(argv[1]) == "--live" ||
+                                   std::string(argv[1]) == "--headless-wsi" || headless_ecology)) {
+        headless = std::string(argv[1]) == "--headless-wsi" || headless_ecology;
         live = std::make_unique<LiveWorld>(argv[2], argc >= 4 ? argv[3] : "4507", !headless,
-                                          argc == 5 ? argv[4] : "continents");
+                                          argc == 5 ? argv[4] : (headless_ecology ? "box" : "continents"));
+        if (headless_ecology) {
+            const auto receipt = live->replyLine("POPULATE 10000");
+            if (receipt != "OK admitted=10000")
+                throw std::runtime_error("Native population admission failed: " + receipt);
+            std::printf("AETHERB0X_HEADLESS_ECOLOGY_ADMISSION %s\n", receipt.c_str());
+        }
         atlas = live->atlas();
         extensions = headless ? std::vector<const char*>{VK_KHR_SURFACE_EXTENSION_NAME, VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME}
                               : live->extensions();
@@ -209,6 +217,7 @@ int main(int argc, char** argv) try {
             std::fprintf(stderr, "usage: aetherbox-lumen-proof <frame.abq1> <output.ppm> [--validate-only]\n"
                                  "       aetherbox-lumen-proof --live <aetherbox-executable> [seed] [preset] (Linux)\n"
                                  "       aetherbox-lumen-proof --headless-wsi <aetherbox-executable> [seed] [preset] (Linux)\n"
+                                 "       aetherbox-lumen-proof --headless-ecology-wsi <aetherbox-executable> [seed] [preset] (Linux)\n"
                                  "       aetherbox-lumen-proof --studio-proof <aetherbox-executable> <output.ppm> [seed] (Linux)\n"
                                  "       aetherbox-lumen-proof --ecology-proof <aetherbox-executable> <output.ppm> [seed] (Linux)\n");
             return 2;
@@ -685,6 +694,8 @@ int main(int argc, char** argv) try {
         unsigned same_extent_changes = 0;
         uint64_t last_hash = 0;
         unsigned attempts = 0;
+        uint64_t ecology_advanced_sum = 0;
+        unsigned ecology_accepted_ticks = 0;
         while (true) {
             if (headless && ++attempts > 32)
                 throw std::runtime_error("Headless WSI exhausted bounded attempts");
@@ -768,6 +779,19 @@ int main(int argc, char** argv) try {
             }
             if (headless && live->replyLine("STEP 1") != "OK")
                 throw std::runtime_error("Live native authority step not accepted");
+            unsigned population_alive = 0, population_advanced = 0, population_moved = 0, population_probes = 0;
+            if (headless_ecology) {
+                const auto sample = live->replyLine("POPULATION");
+                int consumed = 0;
+                const int fields = std::sscanf(sample.c_str(), "OK alive=%u advanced=%u moved=%u probes=%u%n",
+                    &population_alive,&population_advanced,&population_moved,&population_probes,&consumed);
+                if (fields != 4 || static_cast<size_t>(consumed) != sample.size() ||
+                    population_alive != 10000 || population_advanced == 0 ||
+                    population_advanced > population_alive || population_moved > population_advanced ||
+                    population_probes < population_advanced) {
+                    throw std::runtime_error("Native ecology fixture did not maintain qualified population: " + sample);
+                }
+            }
             packet=live->frame(extent.width,extent.height);
             if (headless && (packet.width != extent.width || packet.height != extent.height ||
                 !std::any_of(packet.quads.begin(),packet.quads.end(),[](const auto& q){ return q.flags == 2u; })))
@@ -805,6 +829,13 @@ int main(int argc, char** argv) try {
                         std::printf("AETHERB0X_HEADLESS_PRESENT generation=%u extent=%ux%u image=%u acquire=%d present=%d quads=%zu source_rgba_fnv64=%016llx\n",
                             generation,extent.width,extent.height,index,int(acquired),int(result),packet.quads.size(),
                             static_cast<unsigned long long>(hash));
+                        if (headless_ecology) {
+                            ecology_advanced_sum += population_advanced;
+                            ++ecology_accepted_ticks;
+                            std::printf("AETHERB0X_HEADLESS_ECOLOGY_TICK present=%llu alive=%u advanced=%u moved=%u probes=%u\n",
+                                static_cast<unsigned long long>(accepted),population_alive,population_advanced,
+                                population_moved,population_probes);
+                        }
                         dirty = true;
                     }
                 } else if (result != VK_ERROR_OUT_OF_DATE_KHR) VK_REQUIRE(result);
@@ -829,6 +860,12 @@ int main(int argc, char** argv) try {
             std::printf("AETHERB0X_HEADLESS_WSI_PASS accepted=8 generations=%u recreated_extent=%s source_changes=%u same_extent_source_changes=%u display=none android=unmeasured panel=unmeasured\n",
                 generation,first_extent.width != extent.width || first_extent.height != extent.height ? "yes" : "no",
                 changes,same_extent_changes);
+            if (headless_ecology) {
+                if (ecology_accepted_ticks != 8)
+                    throw std::runtime_error("Incomplete native ecology sample on accepted presents");
+                std::printf("AETHERB0X_HEADLESS_ECOLOGY_WSI_PASS admitted=10000 alive_each=10000 accepted_ticks=%u advanced_sum=%llu display=none android=unmeasured panel=unmeasured\n",
+                    ecology_accepted_ticks, static_cast<unsigned long long>(ecology_advanced_sum));
+            }
             return 0;
         }
         std::printf("AETHERB0X live WSI accepts=%llu (not panel FPS)\n", static_cast<unsigned long long>(accepted));
