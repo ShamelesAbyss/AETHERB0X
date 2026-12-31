@@ -77,6 +77,10 @@ pub enum StudioFrame {
     CinderShellStride,
     Suncrest,
     SuncrestWingbeat,
+    HumanStep,
+    DwarfStep,
+    ElfStep,
+    OrcStep,
 }
 
 const NAMES: &[&str] = &[
@@ -128,10 +132,14 @@ const NAMES: &[&str] = &[
     "cinder_shell_stride",
     "suncrest",
     "suncrest_wingbeat",
+    "human_step",
+    "dwarf_step",
+    "elf_step",
+    "orc_step",
 ];
 
 impl StudioFrame {
-    pub const ALL: [Self; 48] = [
+    pub const ALL: [Self; 52] = [
         Self::DeepWater,
         Self::Shallows,
         Self::Sand,
@@ -180,7 +188,24 @@ impl StudioFrame {
         Self::CinderShellStride,
         Self::Suncrest,
         Self::SuncrestWingbeat,
+        Self::HumanStep,
+        Self::DwarfStep,
+        Self::ElfStep,
+        Self::OrcStep,
     ];
+
+    /// A fixed-camera passing/contact pose paired to the existing rest sprite.
+    /// Callers select motion only for a real live worker move.
+    pub const fn citizen_motion(self) -> Option<Self> {
+        match self {
+            Self::Human => Some(Self::HumanStep),
+            Self::Dwarf => Some(Self::DwarfStep),
+            Self::Elf => Some(Self::ElfStep),
+            Self::Orc => Some(Self::OrcStep),
+            Self::Mycelite => Some(Self::MyceliteWalk),
+            _ => None,
+        }
+    }
     pub fn name(self) -> &'static str {
         NAMES[self as usize]
     }
@@ -1087,7 +1112,14 @@ impl SdfScene for SettlementScene {
                 body.union(cub(v(0., 0.18, z - 0.11), v(0.12, 0.20, 0.04), 1, timber))
             }
             _ => {
-                let (height, shoulder, cloth) = match self.0 {
+                let (identity, moving) = match self.0 {
+                    StudioFrame::HumanStep => (StudioFrame::Human, true),
+                    StudioFrame::DwarfStep => (StudioFrame::Dwarf, true),
+                    StudioFrame::ElfStep => (StudioFrame::Elf, true),
+                    StudioFrame::OrcStep => (StudioFrame::Orc, true),
+                    identity => (identity, false),
+                };
+                let (height, shoulder, cloth) = match identity {
                     StudioFrame::Dwarf => (0.85, 0.28, [1.24, 0.86, 0.52]),
                     StudioFrame::Elf => (1.19, 0.20, [0.72, 1.30, 0.96]),
                     StudioFrame::Orc => (1.10, 0.34, [1.12, 0.67, 0.59]),
@@ -1103,40 +1135,85 @@ impl SdfScene for SettlementScene {
                     cloth,
                 )
                 .union(d(v(0., height * 0.95, 0.), v(0.15, 0.17, 0.15), 9, skin));
-                for k in [-1., 1.] {
-                    person = person
-                        .union(stem(
-                            v(k * 0.09, height * 0.43, 0.0),
-                            v(k * 0.13, 0.13, k * 0.09),
-                            0.075,
-                            7,
-                            timber,
-                        ))
-                        .union(d(
-                            v(k * 0.13, 0.10, k * 0.09 + 0.06),
-                            v(0.09, 0.07, 0.15),
-                            1,
-                            timber,
-                        ))
-                        .union(stem(
-                            v(k * shoulder * 0.72, height * 0.67, 0.),
-                            v(k * shoulder * 1.30, height * 0.42, 0.04),
-                            0.065,
-                            7,
-                            cloth,
-                        ));
+                if moving {
+                    let stride = match identity {
+                        StudioFrame::Dwarf => 0.26,
+                        StudioFrame::Elf => 0.35,
+                        StudioFrame::Orc => 0.31,
+                        _ => 0.30,
+                    };
+                    // One foot remains planted at exactly the rest floor;
+                    // its partner lifts through the passing phase. A matched
+                    // camera/pivot leaves all world translation to LUMEN.
+                    for k in [-1.0_f32, 1.0] {
+                        let planted = k < 0.0;
+                        let z = -k * stride;
+                        let heel_y = if planted { 0.10 } else { 0.19 };
+                        let stance = match identity {
+                            StudioFrame::Orc => 0.151,
+                            StudioFrame::Elf => 0.119,
+                            _ => 0.13,
+                        };
+                        let hip = v(k * 0.09, height * 0.43, 0.0);
+                        let knee = v(
+                            k * stance * 0.91,
+                            height * if planted { 0.245 } else { 0.324 },
+                            z * if planted { 0.64 } else { 0.42 } + 0.042,
+                        );
+                        let boot = v(k * stance, heel_y, z + 0.044);
+                        let shin = v(k * stance, heel_y + 0.036, z);
+                        let shoulder_joint = v(k * shoulder * 0.72, height * 0.67, 0.0);
+                        let elbow = v(k * shoulder * 1.10, height * 0.54, -z * 0.49);
+                        let wrist = v(k * shoulder * 1.08, height * 0.46, -z * 0.83);
+                        person = person
+                            .union(stem(hip, knee, 0.075, 7, timber))
+                            .union(stem(knee, shin, 0.067, 7, timber))
+                            .union(d(
+                                boot,
+                                v(0.092, 0.071, if planted { 0.151 } else { 0.121 }),
+                                1,
+                                timber,
+                            ))
+                            .union(stem(shoulder_joint, elbow, 0.062, 7, cloth))
+                            .union(stem(elbow, wrist, 0.055, 7, cloth))
+                            .union(d(wrist, v(0.052, 0.065, 0.057), 9, skin));
+                    }
+                } else {
+                    for k in [-1., 1.] {
+                        person = person
+                            .union(stem(
+                                v(k * 0.09, height * 0.43, 0.0),
+                                v(k * 0.13, 0.13, k * 0.09),
+                                0.075,
+                                7,
+                                timber,
+                            ))
+                            .union(d(
+                                v(k * 0.13, 0.10, k * 0.09 + 0.06),
+                                v(0.09, 0.07, 0.15),
+                                1,
+                                timber,
+                            ))
+                            .union(stem(
+                                v(k * shoulder * 0.72, height * 0.67, 0.),
+                                v(k * shoulder * 1.30, height * 0.42, 0.04),
+                                0.065,
+                                7,
+                                cloth,
+                            ));
+                    }
                 }
-                if self.0 == StudioFrame::Elf {
+                if identity == StudioFrame::Elf {
                     person =
                         person.union(d(v(0., height * 1.04, 0.), v(0.15, 0.13, 0.15), 7, cloth));
-                } else if self.0 == StudioFrame::Dwarf {
+                } else if identity == StudioFrame::Dwarf {
                     person = person.union(d(
                         v(0., height * 0.81, 0.13),
                         v(0.14, 0.17, 0.09),
                         1,
                         timber,
                     ));
-                } else if self.0 == StudioFrame::Orc {
+                } else if identity == StudioFrame::Orc {
                     person = person.union(cub(
                         v(-0.25, height * 0.70, -0.01),
                         v(0.14, 0.13, 0.13),
@@ -1248,7 +1325,7 @@ mod tests {
     #[test]
     fn calamity_frames_are_distinct_and_preserve_the_fixed_atlas() {
         let a = StudioAtlas::bake(52).unwrap();
-        assert_eq!((a.image.width, a.image.height), (216, 288));
+        assert_eq!((a.image.width, a.image.height), (216, 324));
         let frames = [
             StudioFrame::Cindercoil,
             StudioFrame::Flintskitter,
@@ -1280,7 +1357,7 @@ mod tests {
     #[test]
     fn exotic_pairs_append_without_reindexing_and_have_distinct_silhouettes() {
         let a = StudioAtlas::bake(52).unwrap();
-        assert_eq!((a.image.width, a.image.height), (216, 288));
+        assert_eq!((a.image.width, a.image.height), (216, 324));
         assert_eq!(a.rect(StudioFrame::CalamityGlint), [182, 182, 32, 32]);
         let mask = |k| {
             let [x, y, w, h] = a.rect(k);
@@ -1303,6 +1380,53 @@ mod tests {
             }
             rests.push(idle_mask);
         }
+    }
+
+    #[test]
+    fn civic_steps_append_with_same_pivots_and_real_limb_silhouette_changes() {
+        let a = StudioAtlas::bake(52).unwrap();
+        let image = |key| {
+            let [x, y, _, _] = a.rect(key);
+            (0..INNER * INNER)
+                .map(|i| a.image.get(x + i % INNER, y + i / INNER))
+                .collect::<Vec<_>>()
+        };
+        for (i, idle) in [
+            StudioFrame::Human,
+            StudioFrame::Dwarf,
+            StudioFrame::Elf,
+            StudioFrame::Orc,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let step = idle.citizen_motion().unwrap();
+            assert_eq!(step as usize, 48 + i);
+            assert_eq!(a.rect(step), [2 + 36 * i, 290, 32, 32]);
+            assert_eq!(a.pivot(idle), a.pivot(step));
+            let original = image(idle);
+            let passing = image(step);
+            let silhouette_changes = original
+                .iter()
+                .zip(&passing)
+                .filter(|(a, b)| a[3] != b[3])
+                .count();
+            assert!(silhouette_changes >= 8, "{idle:?} stride not legible");
+            // Historical rest slot is still exactly the old civic rig.
+            assert_eq!(
+                original,
+                civic(idle)
+                    .data
+                    .chunks_exact(4)
+                    .map(|p| [p[0], p[1], p[2], p[3]])
+                    .collect::<Vec<_>>()
+            );
+        }
+        assert_eq!(
+            StudioFrame::Mycelite.citizen_motion(),
+            Some(StudioFrame::MyceliteWalk)
+        );
+        assert_eq!(StudioFrame::Boat.citizen_motion(), None);
     }
 
     #[test]

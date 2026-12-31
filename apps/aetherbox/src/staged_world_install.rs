@@ -141,6 +141,7 @@ pub fn reopen_world(
         previous_animals: BTreeMap::new(),
         previous_exotics: BTreeMap::new(),
         previous_boats: BTreeMap::new(),
+        previous_workers: BTreeMap::new(),
         calamities: calm,
         extinctions: p.extinctions().iter().copied().collect(),
         charters: identity.charters().clone(),

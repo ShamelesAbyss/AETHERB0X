@@ -218,6 +218,7 @@ pub struct World {
     previous_animals: BTreeMap<u64, (u16, u16)>,
     previous_exotics: BTreeMap<u32, (u16, u16)>,
     previous_boats: BTreeMap<u32, (u16, u16)>,
+    previous_workers: BTreeMap<u32, (u16, u16)>,
     calamities: calamity_tape::CalamityTape,
     extinctions: VecDeque<(u64, bestiary::Kind)>,
     charters: BTreeMap<u64, u32>,
@@ -316,6 +317,7 @@ impl World {
             previous_animals: BTreeMap::new(),
             previous_exotics: BTreeMap::new(),
             previous_boats: BTreeMap::new(),
+            previous_workers: BTreeMap::new(),
             calamities: calamity_tape::CalamityTape::new(side)
                 .map_err(|_| WorldError::InvalidSide)?,
             extinctions: VecDeque::new(),
@@ -1226,6 +1228,9 @@ impl World {
     pub fn animal_previous_tile(&self, id: u64) -> Option<(u16, u16)> {
         self.previous_animals.get(&id).copied()
     }
+    pub fn previous_worker_tile(&self, worker: u32) -> Option<(u16, u16)> {
+        self.previous_workers.get(&worker).copied()
+    }
     pub fn previous_boat_tile(&self, crew: u32) -> Option<(u16, u16)> {
         self.previous_boats.get(&crew).copied()
     }
@@ -1761,6 +1766,13 @@ impl World {
             self.extinctions.push_back((tick, kind));
         }
         {
+            self.previous_workers = self
+                .civilizations
+                .workers()
+                .iter()
+                .filter(|worker| worker.hp > 0)
+                .map(|worker| (worker.id, (worker.x, worker.y)))
+                .collect();
             self.previous_boats = self
                 .civilizations
                 .voyages()

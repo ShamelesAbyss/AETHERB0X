@@ -663,7 +663,7 @@ fn phased_overlays(state: &World, progress: f32) -> Vec<crate::studio_view::Stud
         );
     }
     for unit in civ.workers() {
-        if civ.voyages().iter().any(|v| v.passenger == unit.id) {
+        if unit.hp == 0 || civ.voyages().iter().any(|v| v.passenger == unit.id) {
             continue;
         }
         let Some(city) = civ.towns().iter().find(|t| t.id == unit.town) else {
@@ -676,14 +676,36 @@ fn phased_overlays(state: &World, progress: f32) -> Vec<crate::studio_view::Stud
             Culture::Emberborn => F::Orc,
             Culture::Mycelial => F::Mycelite,
         };
-        add(
+        let id = (3u64 << 60) | u64::from(unit.id);
+        let old = state
+            .previous_worker_tile(unit.id)
+            .unwrap_or((unit.x, unit.y));
+        let tick = state.tick();
+        let from = crate::motion::MotionObservation {
+            id,
+            epoch: 0,
+            tick: tick.saturating_sub(1),
+            tile: [old.0, old.1],
+            discontinuity: false,
+        };
+        let mut track = crate::motion::MotionTrack::new(from);
+        track.observe(crate::motion::MotionObservation {
+            tick,
+            tile: [unit.x, unit.y],
+            ..from
+        });
+        let pose = track.frame(progress, progress >= 1.0);
+        overlays.push(StudioOverlay {
             frame,
-            unit.x,
-            unit.y,
-            0.90,
-            [1.0, 1.0, 1.0, 1.0],
-            (3u64 << 60) | u64::from(unit.id),
-        );
+            motion: frame.citizen_motion(),
+            moving: pose.moving,
+            phase: pose.phase,
+            feet: [pose.feet[0], pose.feet[1] + 0.45],
+            size_tiles: 0.90,
+            facing_left: pose.facing_left,
+            tint: [1.0; 4],
+            stable_id: id,
+        });
     }
     for voyage in civ.voyages() {
         let (x, y) = voyage.position;
@@ -1367,5 +1389,54 @@ impl WorldUi {
             }
         };
         Ok(Tap::Action(journal.commit(state, action)?))
+    }
+}
+
+#[cfg(test)]
+mod citizen_projection_tests {
+    use super::*;
+    #[test]
+    fn real_harbor_worker_uses_motion_between_authoritative_tiles_and_pause_stays_still() {
+        let (mut journal, mut world) = crate::harbor_pact::prepare().unwrap();
+        let mut observed = false;
+        for _ in 0..8 {
+            journal.advance(&mut world).unwrap();
+            let Some((worker, from)) = world.civilizations().workers().iter().find_map(|worker| {
+                let old = world.previous_worker_tile(worker.id)?;
+                let dx = old.0.abs_diff(worker.x);
+                let dy = old.1.abs_diff(worker.y);
+                (worker.hp > 0 && dx <= 1 && dy <= 1 && dx + dy > 0).then_some((worker, old))
+            }) else {
+                continue;
+            };
+            let identity = (3u64 << 60) | u64::from(worker.id);
+            let before = world.canonical_bytes().unwrap();
+            let mid = phased_overlays(&world, 0.5)
+                .into_iter()
+                .find(|o| o.stable_id == identity)
+                .unwrap();
+            let stopped = scene_overlays(&world)
+                .into_iter()
+                .find(|o| o.stable_id == identity)
+                .unwrap();
+            assert!(mid.moving && mid.motion.is_some_and(|m| m != mid.frame));
+            assert!(!stopped.moving);
+            assert_eq!(
+                stopped.feet,
+                [f32::from(worker.x) + 0.5, f32::from(worker.y) + 0.95]
+            );
+            assert_eq!(
+                mid.feet,
+                [
+                    (f32::from(from.0) + f32::from(worker.x)) * 0.5 + 0.5,
+                    (f32::from(from.1) + f32::from(worker.y)) * 0.5 + 0.95
+                ]
+            );
+            assert_eq!(mid.facing_left, worker.x < from.0);
+            assert_eq!(world.canonical_bytes().unwrap(), before);
+            observed = true;
+            break;
+        }
+        assert!(observed);
     }
 }

@@ -410,3 +410,11 @@ actions and opens at tick zero; no hunting, birth, or movement is scripted.
 The native scenario test observes real movement, including a shoal in
 water, while an independently reopened world matches every subsequent
 tick. Starting either scenario never replaces a previously saved slot.
+
+Citizen walks use actual adjacent positions from consecutive native ticks.
+Humans, dwarves, elves, and orcs each have an original angled-limb step
+pose at the existing foot pivot; Lantern Kin reuse their native walk
+sprite. The render interpolates a valid segment, snaps discontinuities,
+and rests at the authoritative tile when paused. This is two-pose art,
+not a physical foot solver. Four atlas cells are appended (216×324);
+previous slot rectangles and original sprite pixels remain registered.
