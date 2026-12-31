@@ -1193,8 +1193,183 @@ pub unsafe extern "C" fn ab_android_action(
 }
 
 #[cfg(test)]
+#[path = "../../../tests/support/civic_fixture.rs"]
+mod civic_expansion_abi_fixture;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    mod civic_expansion_abi {
+        use super::*;
+        use aetherbox::{
+            civilizations::{Culture, EventKind, MIGRATION_FOOD, MIGRATION_WOOD},
+            hud::{Category, Hud, HudCommand, HudHit},
+        };
+        use crate::civic_expansion_abi_fixture as fixture;
+
+        const PANE: [u16; 2] = [320, 440];
+
+        struct AbiWorld(*mut Host);
+        impl AbiWorld {
+            fn reopen(bytes: &[u8]) -> Self {
+                let p = unsafe { ab_android_reopen(bytes.as_ptr(), bytes.len()) };
+                assert!(!p.is_null());
+                Self(p)
+            }
+            fn save(&self) -> Vec<u8> {
+                unsafe {
+                    let n = ab_android_save(self.0, ptr::null_mut(), 0);
+                    assert!(n >= 32);
+                    let mut bytes = vec![0; n];
+                    assert_eq!(ab_android_save(self.0, bytes.as_mut_ptr(), n), n);
+                    bytes
+                }
+            }
+            fn action(&self, op: u32, x: f32, y: f32) -> i32 {
+                unsafe { ab_android_action(self.0, PANE[0].into(), PANE[1].into(), op, x, y, 1.) }
+            }
+            fn owner(&mut self) -> &mut Host {
+                unsafe { own(self.0).unwrap() }
+            }
+        }
+        impl Drop for AbiWorld {
+            fn drop(&mut self) {
+                unsafe { ab_android_destroy(self.0) };
+            }
+        }
+
+        fn enable_live_council(host: &AbiWorld) {
+            // Use only the public HUD hit test to find the real compact button;
+            // every actual category/page/toggle pick still goes through the host ABI.
+            let mut probe = Hud::default();
+            let towns = [50., 420.];
+            assert_eq!(probe.tap(PANE, towns[0], towns[1]), HudHit::Consumed);
+            assert_eq!(probe.category(), Category::Towns);
+            assert_eq!(host.action(3, towns[0], towns[1]), 1);
+            for _ in 0..24 {
+                let page_probe = probe;
+                for y in (252..358u16).step_by(4) {
+                    for x in (8..312u16).step_by(8) {
+                        if probe.tap(PANE, x.into(), y.into())
+                            == HudHit::Command(HudCommand::ToggleCivicExpansion)
+                        {
+                            assert_eq!(host.action(3, x.into(), y.into()), 4);
+                            return;
+                        }
+                        // Trial probes must not change the actual pagination.
+                        // Copying HUD below also protects hover/selection state.
+                        probe = page_probe;
+                    }
+                }
+                let pager = [268., 364.];
+                assert_eq!(probe.tap(PANE, pager[0], pager[1]), HudHit::Consumed);
+                assert_eq!(host.action(3, pager[0], pager[1]), 1);
+            }
+            panic!("compact Towns menu did not expose Civic expansion");
+        }
+
+        fn renew(host: &mut AbiWorld, pattern: u16) {
+            let host = host.owner();
+            fixture::renew(&mut host.journal, &mut host.world, pattern);
+        }
+
+        #[test]
+        fn android_civic_expansion_is_opt_in_paid_and_exact_through_portable_reopen() {
+            for (seed, founding_tick, pattern) in fixture::CASES {
+                let (source, _) = fixture::late_founder(seed, founding_tick, pattern);
+                let baseline = source.encode();
+                assert_eq!(&baseline[..4], b"ABJ1");
+                let mut live = AbiWorld::reopen(&baseline);
+                let mut off = AbiWorld::reopen(&baseline);
+                assert!(!live.owner().world.civic_expansion());
+                assert!(!off.owner().world.civic_expansion());
+                enable_live_council(&live);
+                assert!(live.owner().world.civic_expansion());
+                fixture::assert_no_manual_launch(&live.save());
+
+                let lease = loop {
+                    let tick = live.owner().world.tick();
+                    if tick >= 32 {
+                        break None;
+                    }
+                    if tick % (2 + u64::from(pattern)) == 0 {
+                        renew(&mut live, pattern);
+                        renew(&mut off, pattern);
+                    }
+                    assert_eq!(live.action(0, 0., 0.), 1);
+                    assert_eq!(off.action(0, 0., 0.), 1);
+                    let on = &live.owner().world;
+                    let control = &off.owner().world;
+                    assert_eq!(control.civilizations().towns().len(), 1);
+                    assert!(control.migration_status().is_none());
+                    if let Some(status) = on.migration_status() {
+                        assert_eq!(on.tick(), 32);
+                        assert!(on.civilizations().events().any(|event| {
+                            event.tick == 32 && event.town == 1 && event.kind == EventKind::Birth
+                        }));
+                        let a = on.civilizations().towns()[0];
+                        let b = control.civilizations().towns()[0];
+                        assert_eq!((a.food + MIGRATION_FOOD, a.wood + MIGRATION_WOOD), (b.food, b.wood));
+                        assert_eq!(a.residents, b.residents);
+                        assert_eq!(on.civilizations().workers(), control.civilizations().workers());
+                        assert_eq!(status.origin, fixture::HOME);
+                        break Some(status);
+                    }
+                };
+                let Some(lease) = lease else { continue };
+                assert_eq!(&off.save()[..4], b"ABJ1");
+                let active = live.save();
+                fixture::assert_no_manual_launch(&active);
+                assert_eq!(unsafe { ab_android_prepare_checkpoint(live.0) }, 0);
+                let mut resumed = AbiWorld::reopen(&active);
+                assert_eq!(resumed.save(), active);
+                assert_eq!(resumed.owner().world.migration_status(), Some(lease));
+                assert!(resumed.owner().world.civic_expansion());
+
+                let dist = |a: (u16, u16), b: (u16, u16)| a.0.abs_diff(b.0) + a.1.abs_diff(b.1);
+                let mut previous = lease.origin;
+                let mut walked = 0;
+                assert!(dist(lease.origin, lease.destination) >= 6);
+                for _ in 0..20 {
+                    if live.owner().world.tick() % 2 == 0 {
+                        renew(&mut live, pattern);
+                        renew(&mut resumed, pattern);
+                    }
+                    assert_eq!(live.action(0, 0., 0.), 1);
+                    assert_eq!(resumed.action(0, 0., 0.), 1);
+                    let a = &live.owner().world;
+                    let b = &resumed.owner().world;
+                    assert_eq!(a.canonical_bytes().unwrap(), b.canonical_bytes().unwrap());
+                    let civ = a.civilizations();
+                    let traveler = civ.workers().iter().find(|w| w.id == lease.worker_id).unwrap();
+                    let position = (traveler.x, traveler.y);
+                    let moved = dist(previous, position);
+                    assert!(moved <= 1);
+                    walked += moved;
+                    if civ.towns().len() == 2 {
+                        let daughter = civ.towns()[1];
+                        assert_eq!(traveler.town, daughter.id);
+                        assert_eq!((daughter.x, daughter.y), lease.destination);
+                        assert_eq!((daughter.culture, daughter.residents), (Culture::Stonekin, 1));
+                        assert!(walked >= dist(lease.origin, lease.destination));
+                        let terminal_state = a.canonical_bytes().unwrap();
+                        let terminal = live.save();
+                        fixture::assert_no_manual_launch(&terminal);
+                        assert_eq!(resumed.save(), terminal);
+                        let mut reopened = AbiWorld::reopen(&terminal);
+                        assert_eq!(reopened.save(), terminal);
+                        assert_eq!(reopened.owner().world.canonical_bytes().unwrap(), terminal_state);
+                        return;
+                    }
+                    assert_eq!(traveler.town, lease.town_id);
+                    previous = position;
+                }
+                panic!("naturally launched lease did not arrive");
+            }
+            panic!("none of the shared native husbandry rhythms yielded a civic proposal");
+        }
+    }
 
     #[test]
     fn explicit_survey_returns_background_projection_without_world_changes() {

@@ -12,3 +12,6 @@ crate-type = ["staticlib"]
 
 [dependencies]
 aetherbox = { path = "../.." }
+
+[dev-dependencies]
+eidolith = { path = "../../../../engine/eidolith" }
