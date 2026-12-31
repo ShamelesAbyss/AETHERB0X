@@ -25,6 +25,32 @@ pub struct Brush {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
+    Populate {
+        requested: u16,
+    },
+    PopulationLod {
+        rx: u8,
+        ry: u8,
+        lod: crate::population::Lod,
+    },
+    Relocate {
+        id: u64,
+        x: u16,
+        y: u16,
+    },
+    Uplift {
+        id: u64,
+        x: u16,
+        y: u16,
+    },
+    DriveCalamity {
+        id: u32,
+        dx: i8,
+        dy: i8,
+    },
+    ReleaseCalamity {
+        id: u32,
+    },
     Summon {
         kind: crate::calamities::CalamityKind,
         x: u16,
@@ -82,6 +108,12 @@ pub enum Command {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Receipt {
+    Populated(u16),
+    LodSet,
+    Relocated,
+    Chartered(u32),
+    Driven,
+    Released,
     Summoned(u32),
     Warded(u16),
     Affliction,
@@ -287,6 +319,41 @@ fn check_budget(side: u16, tick: u64) -> Result<(), JournalError> {
 
 fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
     let (x, y) = match c {
+        Command::Populate { requested } => {
+            return if (1..=crate::population::MAX_POPULATION).contains(&usize::from(requested)) {
+                Ok(())
+            } else {
+                Err(JournalError::InvalidRecord)
+            }
+        }
+        Command::PopulationLod { rx, ry, .. } => {
+            let width = (side + 15) / 16;
+            return if u16::from(rx) < width && u16::from(ry) < width {
+                Ok(())
+            } else {
+                Err(JournalError::InvalidRecord)
+            };
+        }
+        Command::Relocate { id, x, y } | Command::Uplift { id, x, y } => {
+            if id == 0 {
+                return Err(JournalError::InvalidRecord);
+            }
+            (x, y)
+        }
+        Command::DriveCalamity { id, dx, dy } => {
+            return if id > 0 && (-1..=1).contains(&dx) && (-1..=1).contains(&dy) {
+                Ok(())
+            } else {
+                Err(JournalError::InvalidRecord)
+            }
+        }
+        Command::ReleaseCalamity { id } => {
+            return if id > 0 {
+                Ok(())
+            } else {
+                Err(JournalError::InvalidRecord)
+            }
+        }
         Command::Summon { x, y, .. } => (x, y),
         Command::Ward { id, x, y } => {
             if id == 0 {
@@ -359,6 +426,24 @@ fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
 fn apply(w: &mut World, e: Entry) -> Result<Receipt, JournalError> {
     let tick = e.tick;
     Ok(match e.command {
+        Command::Populate { requested } => Receipt::Populated(w.populate(requested)?),
+        Command::PopulationLod { rx, ry, lod } => {
+            w.set_population_lod(rx, ry, lod)?;
+            Receipt::LodSet
+        }
+        Command::Relocate { id, x, y } => {
+            w.relocate(id, x, y)?;
+            Receipt::Relocated
+        }
+        Command::Uplift { id, x, y } => Receipt::Chartered(w.uplift(id, x, y)?),
+        Command::DriveCalamity { id, dx, dy } => {
+            w.drive_calamity(id, dx, dy)?;
+            Receipt::Driven
+        }
+        Command::ReleaseCalamity { id } => {
+            w.release_calamity(id)?;
+            Receipt::Released
+        }
         Command::Summon { kind, x, y } => Receipt::Summoned(w.summon(kind, x, y)?),
         Command::Ward { id, x, y } => Receipt::Warded(w.ward(id, x, y)?),
         Command::Affliction { id, effect } => {
@@ -510,6 +595,34 @@ fn encode_entry(e: Entry) -> [u8; RECORD] {
     let mut out = [0u8; RECORD];
     out[..8].copy_from_slice(&e.tick.to_le_bytes());
     let (kind, x, y) = match e.command {
+        Command::Populate { requested } => {
+            out[16..18].copy_from_slice(&requested.to_le_bytes());
+            (15, 0, 0)
+        }
+        Command::PopulationLod { rx, ry, lod } => {
+            out[13] = rx;
+            out[14] = ry;
+            out[15] = lod as u8;
+            (16, 0, 0)
+        }
+        Command::Relocate { id, x, y } => {
+            out[16..24].copy_from_slice(&id.to_le_bytes());
+            (13, x, y)
+        }
+        Command::Uplift { id, x, y } => {
+            out[16..24].copy_from_slice(&id.to_le_bytes());
+            (14, x, y)
+        }
+        Command::DriveCalamity { id, dx, dy } => {
+            out[13] = dx as u8;
+            out[14] = dy as u8;
+            out[16..20].copy_from_slice(&id.to_le_bytes());
+            (11, 0, 0)
+        }
+        Command::ReleaseCalamity { id } => {
+            out[16..20].copy_from_slice(&id.to_le_bytes());
+            (12, 0, 0)
+        }
         Command::Terrain { x, y, tool } => {
             match tool {
                 Tool::Paint(mat) => {
@@ -665,6 +778,38 @@ fn decode_entry(bytes: &[u8]) -> Result<Entry, JournalError> {
             id: u64_at(bytes, 16),
             effect: crate::bestiary::AfflictionEffect::from_byte(bytes[13])
                 .ok_or(JournalError::InvalidRecord)?,
+        },
+        11 => Command::DriveCalamity {
+            id: u32_at(bytes, 16),
+            dx: bytes[13] as i8,
+            dy: bytes[14] as i8,
+        },
+        12 => Command::ReleaseCalamity {
+            id: u32_at(bytes, 16),
+        },
+        13 => Command::Relocate {
+            id: u64_at(bytes, 16),
+            x,
+            y,
+        },
+        14 => Command::Uplift {
+            id: u64_at(bytes, 16),
+            x,
+            y,
+        },
+        15 => Command::Populate {
+            requested: u16_at(bytes, 16),
+        },
+        16 => Command::PopulationLod {
+            rx: bytes[13],
+            ry: bytes[14],
+            lod: match bytes[15] {
+                0 => crate::population::Lod::Dormant,
+                1 => crate::population::Lod::Broad,
+                2 => crate::population::Lod::Local,
+                3 => crate::population::Lod::Detail,
+                _ => return Err(JournalError::InvalidRecord),
+            },
         },
         _ => return Err(JournalError::InvalidRecord),
     };

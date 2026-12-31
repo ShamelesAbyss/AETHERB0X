@@ -1,6 +1,13 @@
 //! Read-only scene observation and bounded ORACLE evidence. Presentation
 //! metrics stay unavailable without observations from the device itself.
-use crate::{civilizations::EventKind, World};
+use crate::{
+    bestiary::Kind,
+    calamities::{Receipt, ReceiptKind},
+    civilizations::{EventKind, MaritimeEvent, MaritimeKind},
+    powers::Age,
+    World,
+};
+use eidolith::boss_engine::BossActionState;
 use eidolith::oracle::{MetricValue, OracleFlightRecorder, OracleTickRecord};
 use std::{
     collections::VecDeque,
@@ -36,6 +43,9 @@ pub struct Scene {
     pub towns: usize,
     pub residents: usize,
     pub creatures: usize,
+    pub age: Age,
+    pub active_voyages: usize,
+    pub active_calamities: usize,
     pub terrain_samples: usize,
     pub wet_samples: usize,
     pub fire_samples: usize,
@@ -54,6 +64,14 @@ pub fn scene(world: &World) -> Scene {
         towns: civ.towns().iter().filter(|t| t.residents > 0).count(),
         residents: civ.workers().len(),
         creatures: creatures.len(),
+        age: world.age(),
+        active_voyages: civ.voyages().len(),
+        active_calamities: world
+            .calamities()
+            .encounters()
+            .iter()
+            .filter(|e| e.boss.action_state != BossActionState::Defeated)
+            .count(),
         terrain_samples: 0,
         wet_samples: 0,
         fire_samples: 0,
@@ -68,6 +86,12 @@ pub fn scene(world: &World) -> Scene {
     mix(s.tick);
     mix(u64::from(s.side));
     mix(civ.state_hash());
+    mix(s.age as u64);
+    mix(world.calamities().state_hash());
+    for &(tick, kind) in world.extinction_events() {
+        mix(tick);
+        mix(kind as u64);
+    }
     for e in creatures {
         mix(e.id);
         mix(e.kind as u64);
@@ -115,21 +139,227 @@ fn label(e: EventKind) -> &'static str {
     }
 }
 
-/// Latest actual civic receipts, newest first, never inferred from scene counters.
-pub fn chronicle(world: &World) -> String {
-    let mut result = String::new();
-    for e in world.civilizations().events().rev().take(HISTORY) {
-        let _ = writeln!(
-            result,
-            "tick {} | {} | town {} | other {} | value {}",
-            e.tick,
-            label(e.kind),
-            e.town,
-            e.other,
-            e.value
-        );
+#[derive(Clone, Copy)]
+enum TimelineEvent {
+    Civic(crate::civilizations::Event),
+    Maritime(MaritimeEvent),
+    Calamity(Receipt),
+    Extinction(u64, Kind),
+}
+impl TimelineEvent {
+    fn tick(self) -> u64 {
+        match self {
+            Self::Civic(e) => e.tick,
+            Self::Maritime(e) => e.tick,
+            Self::Calamity(e) => e.tick,
+            Self::Extinction(t, _) => t,
+        }
     }
-    result
+    fn source(self) -> &'static str {
+        match self {
+            Self::Civic(_) => "civilization",
+            Self::Maritime(_) => "maritime",
+            Self::Calamity(_) => "calamity",
+            Self::Extinction(..) => "ethelia_bestiary",
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::Civic(e) => label(e.kind),
+            Self::Maritime(e) => match e.kind {
+                MaritimeKind::Launched => "voyage_launched",
+                MaritimeKind::Blocked => "voyage_blocked",
+                MaritimeKind::TurningBack => "voyage_turning_back",
+                MaritimeKind::Arrived => "voyage_arrived",
+                MaritimeKind::Returned => "voyage_returned",
+            },
+            Self::Calamity(e) => match e.kind {
+                ReceiptKind::Summoned => "calamity_summoned",
+                ReceiptKind::Telegraph { .. } => "calamity_telegraph",
+                ReceiptKind::Pattern { .. } => "calamity_pattern",
+                ReceiptKind::Opening { .. } => "calamity_opening",
+                ReceiptKind::Phase { .. } => "calamity_phase",
+                ReceiptKind::PartBroken { .. } => "calamity_part_broken",
+                ReceiptKind::Ward { .. } => "calamity_ward",
+                ReceiptKind::TerrainContact { .. } => "projectile_terrain_contact",
+                ReceiptKind::Defeated => "calamity_defeated",
+            },
+            Self::Extinction(..) => "local_extinction",
+        }
+    }
+    fn json(self, out: &mut String) {
+        let _ = write!(
+            out,
+            "{{\"tick\":{},\"source\":\"{}\",\"kind\":\"{}\"",
+            self.tick(),
+            self.source(),
+            self.label()
+        );
+        match self {
+            Self::Civic(e) => {
+                let _ = write!(
+                    out,
+                    ",\"town\":{},\"other\":{},\"value\":{}",
+                    e.town, e.other, e.value
+                );
+            }
+            Self::Maritime(e) => {
+                let _ = write!(
+                    out,
+                    ",\"origin\":{},\"destination\":{},\"passenger\":{}",
+                    e.origin, e.destination, e.passenger
+                );
+            }
+            Self::Extinction(_, kind) => {
+                let _ = write!(
+                    out,
+                    ",\"creature_kind\":\"{}\",\"scope\":\"local_realm\"",
+                    kind.label()
+                );
+            }
+            Self::Calamity(e) => {
+                if e.boss == 0 {
+                    out.push_str(",\"boss\":null");
+                } else {
+                    let _ = write!(out, ",\"boss\":{}", e.boss);
+                }
+                match e.kind {
+                    ReceiptKind::Telegraph { attack, ticks } => {
+                        let _ = write!(out, ",\"attack\":{attack},\"ticks\":{ticks}");
+                    }
+                    ReceiptKind::Pattern { count } => {
+                        let _ = write!(out, ",\"projectile_count\":{count}");
+                    }
+                    ReceiptKind::Opening { ticks } => {
+                        let _ = write!(out, ",\"ticks\":{ticks}");
+                    }
+                    ReceiptKind::Phase { phase } => {
+                        let _ = write!(out, ",\"phase\":{phase}");
+                    }
+                    ReceiptKind::PartBroken {
+                        part,
+                        disabled_mask,
+                    } => {
+                        let _ = write!(
+                            out,
+                            ",\"part\":{part},\"disabled_attack_mask\":{disabled_mask}"
+                        );
+                    }
+                    ReceiptKind::Ward {
+                        part,
+                        damage_tenths,
+                    } => {
+                        let _ = write!(out, ",\"part\":{part},\"damage_tenths\":{damage_tenths}");
+                    }
+                    ReceiptKind::TerrainContact { projectile, x, y } => {
+                        let _ = write!(
+                            out,
+                            ",\"projectile\":{},\"x\":{x},\"y\":{y}",
+                            projectile as u8
+                        );
+                    }
+                    ReceiptKind::Summoned | ReceiptKind::Defeated => {}
+                }
+            }
+        }
+        out.push('}');
+    }
+    fn text(self, out: &mut String) {
+        let _ = write!(
+            out,
+            "tick {} | {} | {}",
+            self.tick(),
+            self.source(),
+            self.label()
+        );
+        match self {
+            Self::Civic(e) => {
+                let _ = write!(
+                    out,
+                    " | town {} | other {} | value {}",
+                    e.town, e.other, e.value
+                );
+            }
+            Self::Maritime(e) => {
+                let _ = write!(
+                    out,
+                    " | town {} → {} | passenger {}",
+                    e.origin, e.destination, e.passenger
+                );
+            }
+            Self::Extinction(_, kind) => {
+                let _ = write!(out, " | {}", kind.label());
+            }
+            Self::Calamity(e) => {
+                if let ReceiptKind::TerrainContact { x, y, .. } = e.kind {
+                    let _ = write!(out, " | tile {x},{y}");
+                } else {
+                    let _ = write!(out, " | boss {}", e.boss);
+                }
+            }
+        }
+        out.push('\n');
+    }
+}
+
+// Fixed source order breaks same-tick ties without claiming an unobserved
+// cross-system sequence. Within each source newest inserted receipt wins.
+fn history(world: &World) -> impl Iterator<Item = TimelineEvent> {
+    let mut rows = Vec::with_capacity(HISTORY * 4);
+    let mut append = |rank, iter: &mut dyn Iterator<Item = TimelineEvent>| {
+        rows.extend(
+            iter.take(HISTORY)
+                .enumerate()
+                .map(|(index, e)| (e.tick(), rank, index, e)),
+        );
+    };
+    append(
+        0,
+        &mut world
+            .civilizations()
+            .events()
+            .rev()
+            .copied()
+            .map(TimelineEvent::Civic),
+    );
+    append(
+        1,
+        &mut world
+            .civilizations()
+            .maritime_events()
+            .rev()
+            .copied()
+            .map(TimelineEvent::Maritime),
+    );
+    append(
+        2,
+        &mut world
+            .calamities()
+            .receipts()
+            .rev()
+            .copied()
+            .map(TimelineEvent::Calamity),
+    );
+    append(
+        3,
+        &mut world
+            .extinction_events()
+            .rev()
+            .map(|&(t, k)| TimelineEvent::Extinction(t, k)),
+    );
+    rows.sort_unstable_by_key(|(tick, source, index, _)| {
+        (std::cmp::Reverse(*tick), *source, *index)
+    });
+    rows.into_iter().take(HISTORY).map(|(_, _, _, e)| e)
+}
+
+/// Latest real receipts from each enabled subsystem, newest tick first.
+pub fn chronicle(world: &World) -> String {
+    let mut out = String::new();
+    for event in history(world) {
+        event.text(&mut out);
+    }
+    out
 }
 
 pub struct Observatory {
@@ -176,11 +406,17 @@ impl Observatory {
     pub fn json(&self, world: &World, max_bytes: usize) -> Result<String, ExportError> {
         let s = scene(world);
         let mut out=format!(
-            "{{\"schema\":\"aetherbox-observatory.v1\",\"scene\":{{\"tick\":{},\"side\":{},\"live_towns\":{},\"residents\":{},\"creatures\":{},\"observation_hash\":\"{:016x}\",\"terrain_sample\":{{\"method\":\"fixed_evenly_spaced_centers\",\"count\":{},\"wet\":{},\"fire\":{},\"lava\":{},\"vegetation\":{}}}}},\"oracle\":{{\"retained_rows\":{},\"total_records\":{},\"latest_completed_tick\":",
-            s.tick,s.side,s.towns,s.residents,s.creatures,s.observation_hash,s.terrain_samples,s.wet_samples,
+            "{{\"schema\":\"aetherbox-observatory.v1\",\"scene\":{{\"tick\":{},\"side\":{},\"live_towns\":{},\"residents\":{},\"creatures\":{},\"observation_hash\":\"{:016x}\",\"age\":\"{}\",\"active_voyages\":{},\"active_calamities\":{},\"terrain_sample\":{{\"method\":\"fixed_evenly_spaced_centers\",\"count\":{},\"wet\":{},\"fire\":{},\"lava\":{},\"vegetation\":{}}}}},\"oracle\":{{\"retained_rows\":{},\"total_records\":{},\"latest_completed_tick\":",
+            s.tick,s.side,s.towns,s.residents,s.creatures,s.observation_hash,s.age.name(),s.active_voyages,s.active_calamities,s.terrain_samples,s.wet_samples,
             s.fire_samples,s.lava_samples,s.vegetation_samples,self.oracle.len(),self.oracle.total_recorded());
         if let Some(latest) = self.oracle.latest() {
             let _ = write!(out, "{}", latest.tick);
+        } else {
+            out.push_str("null");
+        }
+        out.push_str(",\"latest_observed_age\":");
+        if let Some((record, _)) = self.facts.back() {
+            let _ = write!(out, "\"{}\"", record.age.name());
         } else {
             out.push_str("null");
         }
@@ -210,6 +446,13 @@ impl Observatory {
                 e.other,
                 e.value
             );
+        }
+        out.push_str("],\"timeline_order\":\"newest_tick_then_source_civilization_maritime_calamity_ethelia_bestiary\",\"timeline\":[");
+        for (i, event) in history(world).enumerate() {
+            if i != 0 {
+                out.push(',');
+            }
+            event.json(&mut out);
         }
         out.push_str("]}");
         fit(out, max_bytes)
@@ -314,6 +557,73 @@ mod tests {
         assert_eq!(before, w.canonical_bytes().unwrap());
         assert!(a.json(&w, 12).is_err());
         assert!(a.csv(12).is_err());
+    }
+
+    #[test]
+    fn mixed_native_history_orders_true_extinction_and_respects_output_cap() {
+        use crate::calamities::CalamityKind;
+        use eidolith::entropy::{EntropyCell, EntropyMaterial};
+        let mut w = World::new(44, Preset::BoxWorld, 32).unwrap();
+        let ground = EntropyCell {
+            material: EntropyMaterial::Soil,
+            temp_d10: 200,
+            ..Default::default()
+        };
+        for y in 0..32 {
+            for x in 0..32 {
+                w.surface.set_cell(x, y, ground).unwrap();
+            }
+        }
+        assert_eq!(w.found(Culture::Dawnfolk, 7, 7), Some(1));
+        assert_eq!(w.summon(CalamityKind::Cindercoil, 16, 16).unwrap(), 1);
+        assert!(w.set_age(0, Age::Amberwane).unwrap());
+        let tied = chronicle(&w);
+        assert!(
+            tied.find("civilization | founded").unwrap()
+                < tied.find("calamity | calamity_summoned").unwrap()
+        );
+        w.surface
+            .set_cell(
+                9,
+                9,
+                EntropyCell {
+                    water_mu: 600,
+                    ..ground
+                },
+            )
+            .unwrap();
+        w.spawn(Kind::AbyssShoal, 9, 9).unwrap();
+        w.surface.set_cell(9, 9, ground).unwrap();
+        let mut observer = Observatory::new();
+        for _ in 0..20 {
+            w.advance().unwrap();
+            observer.record(&w, None);
+        }
+        assert_eq!(w.extinction_events().count(), 1);
+        let before = w.canonical_bytes().unwrap();
+        let json = observer.json(&w, MAX_BYTES).unwrap();
+        assert!(json.contains("\"age\":\"Amberwane\""));
+        assert!(json.contains("\"latest_observed_age\":\"Amberwane\""));
+        assert!(json.contains("\"kind\":\"local_extinction\",\"creature_kind\":\"Abyss Shoal\""));
+        assert!(json.contains("\"chronicle\":["));
+        assert!(json.contains("\"tick\":0,\"kind\":\"founded\""));
+        let rows: Vec<_> = history(&w).map(TimelineEvent::tick).collect();
+        assert!(rows.windows(2).all(|pair| pair[0] >= pair[1]));
+        let receipt = format!(
+            "tick {} | ethelia_bestiary | local_extinction",
+            w.extinction_events().last().unwrap().0
+        );
+        assert!(chronicle(&w).contains(&receipt));
+        assert_eq!(before, w.canonical_bytes().unwrap());
+        for _ in 0..1000 {
+            w.advance().unwrap();
+        }
+        assert_eq!(history(&w).count(), HISTORY);
+        let before = w.canonical_bytes().unwrap();
+        let export = observer.json(&w, MAX_BYTES).unwrap();
+        assert_eq!(export, observer.json(&w, MAX_BYTES).unwrap());
+        assert_eq!(before, w.canonical_bytes().unwrap());
+        assert!(observer.json(&w, export.len() - 1).is_err());
     }
 
     #[test]

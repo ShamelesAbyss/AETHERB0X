@@ -121,6 +121,8 @@ pub enum BestiaryError {
     Immune,
     MissingIndividual,
     UnsupportedTaxon,
+    IneligibleUplift,
+    UpliftNotReady,
     InvalidSnapshot,
     InvalidMigration,
     LabLimit,
@@ -190,6 +192,16 @@ pub struct AfflictionContact {
     pub source: u64,
     pub target: u64,
     pub effect: AfflictionEffect,
+}
+
+/// Read-only support for a fictional civilization charter. Does not identify
+/// the individual as a citizen or allocate a settlement.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct UpliftCandidate {
+    pub id:u64,
+    pub kind:Kind,
+    pub lineage_id:u64,
+    pub intelligence_tier:u8,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -289,6 +301,46 @@ impl Bestiary {
             effect.direct_duration(),
             effect == AfflictionEffect::PrismBind,
         )
+    }
+
+    /// Move an actual donor into one cardinally adjacent suitable tile.
+    /// Unlike spawning, this preserves its original identity and the total
+    /// population. The caller must pass the authoritative destination cell.
+    pub fn relocate(&mut self,id:u64,x:u16,y:u16,cell:EntropyCell)->Result<(),BestiaryError> {
+        if x>=self.side || y>=self.side {return Err(BestiaryError::Bounds);}
+        let c=self.entries.get(&id).ok_or(BestiaryError::MissingIndividual)?;
+        if u32::from(c.x.abs_diff(x))+u32::from(c.y.abs_diff(y))!=1 {
+            return Err(BestiaryError::InvalidMigration);
+        }
+        if !c.kind.suitable(cell) {return Err(BestiaryError::Unsuitable);}
+        if self.entries.values().filter(|i|(i.x,i.y)==(x,y)).count()>=MAX_TILE_WILDLIFE {
+            return Err(BestiaryError::Occupied);
+        }
+        let c=self.entries.get_mut(&id).expect("validated donor");
+        (c.x,c.y)=(x,y);
+        Ok(())
+    }
+
+    /// App-local eligibility for the supported Myceloid charter pattern.
+    /// Civilization creation, costs, and one-time charter ownership are
+    /// separate World rules. This check is expressly non-mutating.
+    pub fn can_uplift(&self,id:u64,x:u16,y:u16,cell:EntropyCell)->Result<UpliftCandidate,BestiaryError> {
+        if x>=self.side || y>=self.side {return Err(BestiaryError::Bounds);}
+        let c=self.entries.get(&id).ok_or(BestiaryError::MissingIndividual)?;
+        let org=c.organism();
+        if (c.x,c.y)!=(x,y) || !c.kind.suitable(cell) || thermal_quality(c,cell)==0 {
+            return Err(BestiaryError::Unsuitable);
+        }
+        if org.blueprint.plan!=BodyPlan::MyceloidBiped || org.intelligence_tier<1 {
+            return Err(BestiaryError::IneligibleUplift);
+        }
+        if c.age_ticks<120 || c.health<75 || c.energy<400 || c.affliction.is_some()
+            || !matches!(org.blueprint.stage,DevelopmentalStage::MatureAdult|DevelopmentalStage::Elder)
+        {
+            return Err(BestiaryError::UpliftNotReady);
+        }
+        Ok(UpliftCandidate{id,kind:c.kind,lineage_id:org.blueprint.genome.lineage_id.0,
+            intelligence_tier:org.intelligence_tier})
     }
 
     fn check_site(
@@ -1920,6 +1972,60 @@ mod tests {
         assert_eq!(grown.blueprint.stage, DevelopmentalStage::Juvenile);
         assert_eq!(grown.blueprint.genome, born.blueprint.genome);
         assert!(grown.body_scale > born.body_scale);
+    }
+
+    #[test]
+    fn physical_recolonization_moves_one_original_donor_without_creation() {
+        let mut life=Bestiary::new(813,32);
+        let fish=EntropyCell{water_mu:700,..land()};
+        let id=life.spawn(Kind::AbyssShoal,12,12,fish).unwrap();
+        life.cast_affliction(id,AfflictionEffect::LanternSurge).unwrap();
+        let snapshot=life.encode();
+        assert_eq!(life.relocate(id,14,12,fish),Err(BestiaryError::InvalidMigration));
+        assert_eq!(life.relocate(id,13,13,fish),Err(BestiaryError::InvalidMigration));
+        assert_eq!(life.relocate(id,13,12,land()),Err(BestiaryError::Unsuitable));
+        assert_eq!(life.relocate(id,13,12,EntropyCell{burning:true,..fish}),Err(BestiaryError::Unsuitable));
+        assert_eq!(life.encode(),snapshot);
+        let mut donor=life.get(id).unwrap().clone();
+        (donor.x,donor.y)=(13,12);
+        life.relocate(id,13,12,fish).unwrap();
+        assert_eq!(life.get(id),Some(&donor));
+        assert_eq!(life.individuals().len(),1);
+        assert_eq!(life.next_id,2);
+        assert_eq!(Bestiary::decode(&life.encode(),813,32).unwrap(),life);
+        for _ in 0..3 {life.spawn(Kind::AbyssShoal,14,12,fish).unwrap();}
+        let before=life.encode();
+        assert_eq!(life.relocate(id,14,12,fish),Err(BestiaryError::Occupied));
+        assert_eq!(life.encode(),before);
+    }
+
+    #[test]
+    fn uplift_checks_actual_stage_energy_morphology_and_terrain_without_mutation() {
+        let seed=501;
+        let mut life=Bestiary::new(seed,32);
+        let id=life.spawn(Kind::LanternMycelith,5,5,land()).unwrap();
+        let org=life.get(id).unwrap().organism();
+        assert!(org.intelligence_tier>=1);
+        let cell=EntropyCell{temp_d10:(org.thermal_optimum_c*10.0).round() as i16,..land()};
+        assert_eq!(life.can_uplift(id,5,5,cell),Err(BestiaryError::UpliftNotReady));
+        for tick in 1..=24 {life.step(tick,|x,y|((x,y)==(5,5)).then_some(cell));}
+        let creature=life.get(id).unwrap();
+        assert_eq!(creature.age_ticks,120);
+        let before=life.encode();
+        let expected=UpliftCandidate{id,kind:Kind::LanternMycelith,lineage_id:creature.organism().blueprint.genome.lineage_id.0,
+            intelligence_tier:creature.organism().intelligence_tier};
+        assert_eq!(life.can_uplift(id,5,5,cell),Ok(expected));
+        assert_eq!(life.can_uplift(id,6,5,cell),Err(BestiaryError::Unsuitable));
+        assert_eq!(life.can_uplift(id,5,5,EntropyCell{water_mu:400,..cell}),Err(BestiaryError::Unsuitable));
+        assert_eq!(life.encode(),before);
+        let mut cold=Bestiary::decode(&before,seed,32).unwrap();
+        assert_eq!(cold.can_uplift(id,5,5,cell),Ok(expected));
+        cold.cast_affliction(id,AfflictionEffect::LanternSurge).unwrap();
+        assert_eq!(cold.can_uplift(id,5,5,cell),Err(BestiaryError::UpliftNotReady));
+        cold.cast_affliction(id,AfflictionEffect::Clear).unwrap();
+        assert_eq!(cold.can_uplift(id,5,5,cell),Ok(expected));
+        let stag=cold.spawn(Kind::VerdantStag,5,5,cell).unwrap();
+        assert_eq!(cold.can_uplift(stag,5,5,cell),Err(BestiaryError::IneligibleUplift));
     }
 
     #[test]

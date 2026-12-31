@@ -54,6 +54,8 @@ pub enum Action {
     Found(Culture),
     Summon(CalamityKind),
     Ward,
+    Drive,
+    ReleaseControl,
     Afflict(AfflictionEffect),
     Inspect,
 }
@@ -69,6 +71,14 @@ pub enum HudHit {
     Consumed,
     Command(HudCommand),
 }
+/// Host intents, not physics mutations. The host retains the selected boss
+/// and records successful movement/release through its journal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlRequest {
+    DriveTile { x: u16, y: u16 },
+    Release { id: u32 },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActionResult {
     Changed(powers::PowerReceipt),
@@ -77,6 +87,7 @@ pub enum ActionResult {
     Summoned(u32),
     Warded(u16),
     Afflicted(u64),
+    Control(ControlRequest),
     Rejected,
     Inspection {
         cell: EntropyCell,
@@ -101,13 +112,24 @@ pub fn creature_target(world: &World, x: u16, y: u16) -> Option<u64> {
 /// Calamities::strike's hit envelope; strike remains authoritative for
 /// cooldown, part acceptance, and damage.
 pub fn ward_target(world: &World, x: u16, y: u16) -> Option<u32> {
+    boss_target(world, x, y, None)
+}
+
+/// Live Flintskitter only; Cindercoil is not a controllable actor.
+pub fn drive_target(world: &World, x: u16, y: u16) -> Option<u32> {
+    boss_target(world, x, y, Some(CalamityKind::Flintskitter))
+}
+
+fn boss_target(world: &World, x: u16, y: u16, kind: Option<CalamityKind>) -> Option<u32> {
     world.cell(x, y)?;
     let (px, py) = (f32::from(x) + 0.5, f32::from(y) + 0.5);
     world
         .calamities()
         .encounters()
         .iter()
-        .filter(|e| e.boss.action_state != BossActionState::Defeated)
+        .filter(|e| {
+            e.boss.action_state != BossActionState::Defeated && kind.map_or(true, |k| e.kind == k)
+        })
         .flat_map(|e| {
             e.boss.parts.iter().filter_map(move |p| {
                 let (dx, dy) = (p.world_x - px, p.world_y - py);
@@ -197,7 +219,10 @@ struct Layout {
 type Entry = (Target, &'static str);
 
 fn entries(category: Category, paused: bool) -> Vec<Entry> {
-    use Action::{Afflict, Found, Inspect, Paint, Power as PowerAction, Spawn, Summon, Ward};
+    use Action::{
+        Afflict, Drive, Found, Inspect, Paint, Power as PowerAction, ReleaseControl, Spawn, Summon,
+        Ward,
+    };
     use Target::Select;
     let power = |p, key| (Select(PowerAction(p)), key);
     match category {
@@ -262,6 +287,8 @@ fn entries(category: Category, paused: bool) -> Vec<Entry> {
         Category::Inspect => vec![
             (Select(Inspect), "Tile survey"),
             (Select(Ward), "Boss ward"),
+            (Select(Drive), "Drive boss"),
+            (Select(ReleaseControl), "Release boss"),
             (Target::Command(HudCommand::Step), "Step tick"),
             (
                 Target::Command(HudCommand::TogglePause),
@@ -572,6 +599,20 @@ impl Hud {
                 };
                 ActionResult::Warded(world.ward(id, x, y)?)
             }
+            Action::Drive => {
+                if world.calamities().encounters().iter().any(|e| {
+                    e.kind == CalamityKind::Flintskitter
+                        && e.boss.action_state != BossActionState::Defeated
+                }) {
+                    ActionResult::Control(ControlRequest::DriveTile { x, y })
+                } else {
+                    ActionResult::Rejected
+                }
+            }
+            Action::ReleaseControl => drive_target(world, x, y)
+                .map_or(ActionResult::Rejected, |id| {
+                    ActionResult::Control(ControlRequest::Release { id })
+                }),
             Action::Afflict(effect) => {
                 let Some(id) = creature_target(world, x, y) else {
                     return Ok(ActionResult::Rejected);
@@ -1114,5 +1155,61 @@ mod tests {
             hud.dispatch(&mut w, target.0, target.1),
             Ok(ActionResult::Warded(_))
         ));
+    }
+    #[test]
+    fn drive_controls_only_resolve_live_flintskitter_and_return_typed_intents() {
+        let pane = [420, 390];
+        let mut hud = Hud::default();
+        let mut w = World::new(21, Preset::BoxWorld, 64).unwrap();
+        for (x, y) in [(23, 23), (44, 44)] {
+            w.surface
+                .set_cell(
+                    x,
+                    y,
+                    EntropyCell {
+                        material: EntropyMaterial::Soil,
+                        ..EntropyCell::default()
+                    },
+                )
+                .unwrap();
+        }
+        let coil = w.summon(CalamityKind::Cindercoil, 23, 23).unwrap();
+        hit(
+            TargetMatching(|t| matches!(t, Target::Category(Category::Inspect))),
+            &mut hud,
+            pane,
+        );
+        hit(
+            TargetMatching(|t| matches!(t, Target::Select(Action::Drive))),
+            &mut hud,
+            pane,
+        );
+        assert_eq!(
+            hud.dispatch(&mut w, 23, 23).unwrap(),
+            ActionResult::Rejected
+        );
+        assert_eq!(ward_target(&w, 23, 23), Some(coil));
+        assert_eq!(drive_target(&w, 23, 23), None);
+        let flint = w.summon(CalamityKind::Flintskitter, 44, 44).unwrap();
+        assert_eq!(drive_target(&w, 44, 44), Some(flint));
+        let state = w.canonical_bytes().unwrap();
+        assert_eq!(
+            hud.dispatch(&mut w, 43, 44).unwrap(),
+            ActionResult::Control(ControlRequest::DriveTile { x: 43, y: 44 })
+        );
+        hit(
+            TargetMatching(|t| matches!(t, Target::Select(Action::ReleaseControl))),
+            &mut hud,
+            pane,
+        );
+        assert_eq!(
+            hud.dispatch(&mut w, 23, 23).unwrap(),
+            ActionResult::Rejected
+        );
+        assert_eq!(
+            hud.dispatch(&mut w, 44, 44).unwrap(),
+            ActionResult::Control(ControlRequest::Release { id: flint })
+        );
+        assert_eq!(w.canonical_bytes().unwrap(), state);
     }
 }

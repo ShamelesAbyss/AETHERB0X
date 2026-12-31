@@ -26,6 +26,7 @@ pub enum Culture {
     Stonekin,
     Verdant,
     Emberborn,
+    Mycelial,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,7 +46,13 @@ impl Culture {
         Self::Emberborn,
     ];
     pub const fn name(self) -> &'static str {
-        ["Dawnfolk", "Stonekin", "Verdant", "Emberborn"][self as usize]
+        [
+            "Dawnfolk",
+            "Stonekin",
+            "Verdant",
+            "Emberborn",
+            "Lantern Kin",
+        ][self as usize]
     }
     pub const fn traits(self) -> Traits {
         match self {
@@ -76,6 +83,13 @@ impl Culture {
                 stone_yield: 2,
                 heat_limit: 820,
                 attack: 10,
+            },
+            Self::Mycelial => Traits {
+                food_yield: 4,
+                wood_yield: 1,
+                stone_yield: 1,
+                heat_limit: 360,
+                attack: 3,
             },
         }
     }
@@ -256,7 +270,7 @@ pub struct Civilizations {
     workers: Vec<Worker>,
     events: VecDeque<Event>,
     relations: [[Relation; MAX_TOWNS]; MAX_TOWNS],
-    templates: [Option<TemplateHandle>; 4],
+    templates: [Option<TemplateHandle>; 5],
     cortex: CortexRuntime,
     memory: MemoryStore,
     flight: FlightRecorder,
@@ -320,8 +334,8 @@ fn surveyed_route(a: Town, b: Town, terrain: &impl Fn(u16, u16) -> Option<Entrop
 impl Civilizations {
     pub fn new(seed: u64, side: u16) -> Self {
         let mut cortex = CortexRuntime::new(seed, MAX_WORKERS);
-        let mut templates = [None; 4];
-        for culture in Culture::ALL {
+        let mut templates = [None; 5];
+        for culture in Culture::ALL.into_iter().chain([Culture::Mycelial]) {
             let tag = u64::from(culture as u8) + 1;
             templates[culture as usize] = NetworkDescriptor::dense_seeded(
                 tag,
@@ -682,6 +696,42 @@ impl Civilizations {
     }
 
     pub fn step(&mut self, tick: u64, terrain: impl Fn(u16, u16) -> Option<EntropyCell>) {
+        self.step_measured(
+            tick,
+            terrain,
+            |_| crate::industry::Equipment::default(),
+            |_, _, _, units| units,
+        );
+    }
+
+    pub fn try_debit_industry(&mut self, id: u32, spent: crate::industry::Stores) -> bool {
+        let Some(t) = self
+            .towns
+            .iter_mut()
+            .find(|t| t.id == id && t.residents > 0)
+        else {
+            return false;
+        };
+        let reserve = 4 + u16::from(t.residents);
+        if t.food < spent.food.saturating_add(reserve)
+            || t.wood < spent.wood
+            || t.stone < spent.stone
+        {
+            return false;
+        }
+        t.food -= spent.food;
+        t.wood -= spent.wood;
+        t.stone -= spent.stone;
+        true
+    }
+
+    pub fn step_measured(
+        &mut self,
+        tick: u64,
+        terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
+        equipment: impl Fn(u32) -> crate::industry::Equipment,
+        mut harvest: impl FnMut(u16, u16, Job, u16) -> u16,
+    ) {
         if tick <= self.tick {
             return;
         }
@@ -738,18 +788,28 @@ impl Civilizations {
             };
             self.workers[i].job = action;
             let town = &mut self.towns[worker.town as usize - 1];
+            let e = equipment(worker.town);
+            let q = |base, scale, stock: u16| {
+                crate::industry::Equipment::apply(base, scale).min(MAX_STOCK.saturating_sub(stock))
+            };
             let yield_ = match action {
                 Job::Forage => {
-                    town.food = (town.food + traits.food_yield).min(MAX_STOCK);
-                    traits.food_yield
+                    let amount = q(traits.food_yield, e.food_permille, town.food);
+                    let delivered = harvest(tile.0, tile.1, action, amount).min(amount);
+                    town.food += delivered;
+                    delivered
                 }
                 Job::Fell => {
-                    town.wood = (town.wood + traits.wood_yield).min(MAX_STOCK);
-                    traits.wood_yield
+                    let amount = q(traits.wood_yield, e.wood_permille, town.wood);
+                    let delivered = harvest(tile.0, tile.1, action, amount).min(amount);
+                    town.wood += delivered;
+                    delivered
                 }
                 Job::Quarry => {
-                    town.stone = (town.stone + traits.stone_yield).min(MAX_STOCK);
-                    traits.stone_yield
+                    let amount = q(traits.stone_yield, e.stone_permille, town.stone);
+                    let delivered = harvest(tile.0, tile.1, action, amount).min(amount);
+                    town.stone += delivered;
+                    delivered
                 }
                 _ => 0,
             };

@@ -916,6 +916,104 @@ mod tests {
     }
 
     #[test]
+    fn bounded_possession_advances_native_chain_and_preserves_concurrent_boss_ticks() {
+        let run = || {
+            let e = terrain(false);
+            let cells = |x, y| e.get_cell(i32::from(x), i32::from(y));
+            let mut scene = Calamities::new(48);
+            let rider = scene
+                .summon(CalamityKind::Flintskitter, 24, 25, cells)
+                .unwrap();
+            let dragon = scene
+                .summon(CalamityKind::Cindercoil, 26, 27, cells)
+                .unwrap();
+            assert_eq!(scene.drive(dragon, 1, 0), Err(CalamityError::NotDriveable));
+            assert_eq!(
+                scene.drive(rider, -128, 0),
+                Err(CalamityError::InvalidDrive)
+            );
+            let pos = |s: &Calamities| {
+                let b = &s.encounters[0].boss;
+                (b.x, b.y)
+            };
+            let start = pos(&scene);
+            scene.drive(rider, 1, -1).unwrap();
+            assert_eq!(pos(&scene), start);
+            for t in 1..=5 {
+                let was = pos(&scene);
+                scene.step(t, cells);
+                let now = pos(&scene);
+                assert!(
+                    (now.0 - was.0 - (DRIVE_SPEED * FIXED_DT * std::f32::consts::FRAC_1_SQRT_2))
+                        .abs()
+                        < 0.00001
+                );
+                assert!(now.1 < was.1);
+                let a = &scene.encounters[0];
+                assert_eq!(a.drive_result(), Some(DriveResult::Advanced));
+                let chain = a.boss.chain.as_ref().unwrap();
+                for i in 1..chain.segment_count {
+                    let d = ((chain.seg_x[i] - chain.seg_x[i - 1]).powi(2)
+                        + (chain.seg_y[i] - chain.seg_y[i - 1]).powi(2))
+                    .sqrt();
+                    assert!((d - chain.spacing).abs() < 0.001);
+                }
+            }
+            assert!(scene.encounters[1].boss.time_acc > 0.15);
+            scene.drive(rider, 0, 0).unwrap();
+            let held = pos(&scene);
+            scene.step(6, cells);
+            assert!(
+                (pos(&scene).0 - held.0).abs() < 0.00001
+                    && (pos(&scene).1 - held.1).abs() < 0.00001
+            );
+            assert_eq!(scene.encounters[0].drive_result(), Some(DriveResult::Held));
+            let same = scene.state_hash();
+            scene.step(6, cells);
+            assert_eq!(scene.state_hash(), same);
+            scene.release(rider).unwrap();
+            scene.step(7, cells);
+            assert_eq!(scene.encounters[0].drive_intent(), None);
+            assert!(pos(&scene).0 > held.0 + 0.2);
+            scene.state_hash()
+        };
+        assert_eq!(run(), run());
+    }
+
+    #[test]
+    fn live_flood_blocks_motion_then_drain_restores_same_native_path() {
+        let mut e = terrain(false);
+        let mut scene = Calamities::new(48);
+        let actor = scene
+            .summon(CalamityKind::Flintskitter, 24, 25, |x, y| {
+                e.get_cell(x.into(), y.into())
+            })
+            .unwrap();
+        let dry = e.get_cell(25, 25).unwrap();
+        let mut flood = dry;
+        flood.water_mu = 480;
+        e.set_cell(25, 25, flood).unwrap();
+        scene.drive(actor, 1, 0).unwrap();
+        for t in 1..=8 {
+            scene.step(t, |x, y| e.get_cell(x.into(), y.into()));
+        }
+        let stopped_x = scene.encounters[0].boss.x;
+        let stopped_y = scene.encounters[0].boss.y;
+        assert!(stopped_x + DRIVE_RADIUS < 25.0);
+        assert_eq!(
+            scene.encounters[0].drive_result(),
+            Some(DriveResult::Blocked)
+        );
+        e.set_cell(25, 25, dry).unwrap();
+        for t in 9..=14 {
+            scene.step(t, |x, y| e.get_cell(x.into(), y.into()));
+        }
+        let now = &scene.encounters[0];
+        assert!(now.boss.x > 25.0 && (now.boss.y - stopped_y).abs() < 0.00001);
+        assert_eq!(now.drive_result(), Some(DriveResult::Advanced));
+    }
+
+    #[test]
     fn native_patterns_impact_current_stone_band_but_not_a_cleared_map() {
         let run = |barrier| {
             let e = terrain(barrier);

@@ -586,6 +586,74 @@ fn command(
                 },
             )?;
         }
+        ["DRIVE", id, dx, dy] => {
+            journal.commit(
+                state,
+                Command::DriveCalamity {
+                    id: id.parse()?,
+                    dx: dx.parse()?,
+                    dy: dy.parse()?,
+                },
+            )?;
+        }
+        ["RELEASE", id] => {
+            journal.commit(state, Command::ReleaseCalamity { id: id.parse()? })?;
+        }
+        ["POPULATE", count] => {
+            let Receipt::Populated(admitted) = journal.commit(
+                state,
+                Command::Populate {
+                    requested: count.parse()?,
+                },
+            )?
+            else {
+                return Err("invalid receipt".into());
+            };
+            return Ok(format!("OK admitted={admitted}\n").into_bytes());
+        }
+        ["LOD", rx, ry, tier] => {
+            use aetherbox::population::Lod;
+            let lod = match *tier {
+                "0" => Lod::Dormant,
+                "1" => Lod::Broad,
+                "2" => Lod::Local,
+                "3" => Lod::Detail,
+                _ => return Err("invalid tier".into()),
+            };
+            journal.commit(
+                state,
+                Command::PopulationLod {
+                    rx: rx.parse()?,
+                    ry: ry.parse()?,
+                    lod,
+                },
+            )?;
+        }
+        ["POPULATION"] => {
+            let count = state.population().map_or(0, |p| p.len());
+            let report = state.population_report();
+            return Ok(format!(
+                "OK alive={count} advanced={} moved={} probes={}\n",
+                report.advanced, report.moved, report.probed
+            )
+            .into_bytes());
+        }
+        ["RELOCATE", id, w, h, x, y] | ["UPLIFT", id, w, h, x, y] => {
+            let p = pane(w, h)?;
+            let [x, y] = with_camera(camera, p)
+                .hit(side, p, pair(x, y)?)
+                .ok_or("outside world")?;
+            let id = id.parse()?;
+            if args[0] == "UPLIFT" {
+                let Receipt::Chartered(town) =
+                    journal.commit(state, Command::Uplift { id, x, y })?
+                else {
+                    return Err("invalid receipt".into());
+                };
+                return Ok(format!("OK chartered town={town}\n").into_bytes());
+            }
+            journal.commit(state, Command::Relocate { id, x, y })?;
+        }
         ["TRAIT", id, slot, permille] => {
             journal.commit(
                 state,
@@ -623,6 +691,22 @@ fn command(
 
 fn inspect_tile(state: &World, x: u16, y: u16) -> Result<Vec<u8>, Box<dyn Error>> {
     let c = state.cell(x, y).ok_or("outside world")?;
+    if let Some(p) = state.population() {
+        if let Some(actor) = p
+            .region_actors((x / 16) as u8, (y / 16) as u8)
+            .and_then(|mut rows| rows.find(|a| a.x == x && a.y == y))
+        {
+            return Ok(format!(
+                "OK Colony {} #{} health={} energy={} age={}\n",
+                actor.kind.label(),
+                actor.id,
+                actor.health,
+                actor.energy,
+                actor.age_ticks
+            )
+            .into_bytes());
+        }
+    }
     if let Some(unit) = state
         .bestiary()
         .individuals()

@@ -117,6 +117,159 @@ fn world_sprite(
     Some((sy, overlay.stable_id, q))
 }
 
+// Read each world-aligned LOD sample once. Two guard rows let neighboring
+// corner colors use the same terrain derivatives just outside the viewport.
+struct TerrainGrid {
+    first: [u16; 2],
+    width: usize,
+    height: usize,
+    stride: u16,
+    cells: Vec<Option<EntropyCell>>,
+}
+impl TerrainGrid {
+    fn new(
+        side: u16,
+        stride: u16,
+        span: [u16; 4],
+        get: &mut impl FnMut(u16, u16) -> Option<EntropyCell>,
+    ) -> Self {
+        let [l, t, r, b] = span;
+        let first = [
+            (l / stride).saturating_sub(2),
+            (t / stride).saturating_sub(2),
+        ];
+        let div =
+            |v: u16| usize::from(v).saturating_add(usize::from(stride) - 1) / usize::from(stride);
+        let end = [(div(r) + 2).min(div(side)), (div(b) + 2).min(div(side))];
+        let width = end[0].saturating_sub(first[0] as usize);
+        let height = end[1].saturating_sub(first[1] as usize);
+        let mut cells = Vec::with_capacity(width * height);
+        let center = |i: usize| {
+            (i * usize::from(stride) + usize::from(stride) / 2).min(usize::from(side) - 1) as u16
+        };
+        for y in first[1] as usize..end[1] {
+            for x in first[0] as usize..end[0] {
+                cells.push(get(center(x), center(y)));
+            }
+        }
+        Self {
+            first,
+            width,
+            height,
+            stride,
+            cells,
+        }
+    }
+    fn get(&self, x: u16, y: u16) -> Option<EntropyCell> {
+        let x = (x / self.stride).checked_sub(self.first[0])? as usize;
+        let y = (y / self.stride).checked_sub(self.first[1])? as usize;
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        self.cells[y * self.width + x]
+    }
+    fn at(&self, x: u16, y: u16, dx: i32, dy: i32) -> Option<(u16, u16, EntropyCell)> {
+        let s = i32::from(self.stride);
+        let xx = u16::try_from(i32::from(x) + dx * s).ok()?;
+        let yy = u16::try_from(i32::from(y) + dy * s).ok()?;
+        Some((xx, yy, self.get(xx, yy)?))
+    }
+}
+
+fn dry(c: EntropyCell) -> bool {
+    c.water_mu == 0 && c.lava_mu == 0 && c.ice_mu == 0 && !c.burning
+}
+fn art_shade(g: &TerrainGrid, x: u16, y: u16, c: EntropyCell) -> [f32; 4] {
+    if c.lava_mu > 0 {
+        return [1., 0.92, 0.84, 1.];
+    }
+    if c.burning && c.water_mu == 0 {
+        return [1., 0.73, 0.55, 1.];
+    }
+    if c.ice_mu > 0 {
+        return [0.83, 0.92, 0.98, 1.];
+    }
+    if c.water_mu > 0 {
+        // Keep hydraulic depth truthful: no terrain hillshade on the water surface.
+        let deep = (c.water_mu.min(900) as f32 / 900.).sqrt();
+        return [0.92 - 0.16 * deep, 0.98 - 0.11 * deep, 1. - 0.06 * deep, 1.];
+    }
+    let here = c.elevation_cm.clamp(-500, 500) as f32;
+    let h = |dx, dy| {
+        g.at(x, y, dx, dy)
+            .filter(|&(_, _, q)| dry(q))
+            .map_or(here, |(_, _, q)| q.elevation_cm.clamp(-500, 500) as f32)
+    };
+    // Both common derivatives and a wide sample capture real long ridges.
+    // World edges or mixed media substitute the current surface rather than
+    // synthesizing a drop/embankment at the viewport or shoreline.
+    let span = f32::from(g.stride);
+    let (w, e, n, s) = (h(-1, 0), h(1, 0), h(0, -1), h(0, 1));
+    let slope = (0.72 * (e - w) + 0.89 * (s - n)) / (2. * span);
+    let broad = (0.58 * (h(2, 0) - h(-2, 0)) + 0.74 * (h(0, 2) - h(0, -2))) / (4. * span);
+    let grade = (slope * 0.035 + broad * 0.020).clamp(-0.27, 0.21);
+    let cavity = (((w + e + n + s) * 0.25 - here) / span * 0.036).clamp(0., 0.10);
+    let altitude = (here * 0.00031).clamp(-0.04, 0.09);
+    let moisture = (f32::from(c.soil_moisture_mu.min(850)) / 850.).clamp(0., 1.);
+    let q = (0.86 + grade + altitude - cavity).clamp(0.58, 1.0);
+    // Muted cool moisture and warmer dry ground, preserving material pigment.
+    [
+        q * (0.98 - 0.11 * moisture),
+        q * (0.95 + 0.05 * moisture),
+        q * (0.86 + 0.14 * moisture),
+        1.,
+    ]
+}
+
+fn terrain_uv(atlas: &StudioAtlas, key: StudioFrame, x: u16, y: u16) -> [f32; 4] {
+    let mut uv = atlas.uv(key);
+    if matches!(
+        key,
+        StudioFrame::Sand
+            | StudioFrame::Meadow
+            | StudioFrame::Woodland
+            | StudioFrame::Stone
+            | StudioFrame::Snow
+            | StudioFrame::Ash
+    ) {
+        // Flips stay inside the existing content rect and its guarded edge.
+        // No rotation/atlas traversal is available in stock EIDOLITH packets.
+        let h = (u32::from(x).wrapping_mul(0x9e37_79b1) ^ u32::from(y).wrapping_mul(0x85eb_ca77))
+            .wrapping_mul(0xc2b2_ae35);
+        if h >> 16 & 1 != 0 {
+            uv.swap(0, 2);
+        }
+        if h >> 22 & 1 != 0 {
+            uv.swap(1, 3);
+        }
+    }
+    uv
+}
+
+fn terrain_gradient(
+    g: &TerrainGrid,
+    x: u16,
+    y: u16,
+    c: EntropyCell,
+    color: [f32; 4],
+    dy: i32,
+) -> [f32; 4] {
+    let Some((nx, ny, neighbor)) = g.at(x, y, 0, dy) else {
+        return color;
+    };
+    if dry(c) != dry(neighbor)
+        || c.lava_mu > 0
+        || neighbor.lava_mu > 0
+        || c.burning
+        || neighbor.burning
+        || (c.ice_mu > 0) != (neighbor.ice_mu > 0)
+    {
+        return color;
+    }
+    let other = art_shade(g, nx, ny, neighbor);
+    std::array::from_fn(|i| (color[i] + other[i]) * 0.5)
+}
+
 /// Draw solid legacy terrain below the texture LOD or if the studio is absent.
 /// At native detail actual cells choose material and measured vegetation; caller
 /// overlays get priority over ambient trees. Packet order remains terrain first,
@@ -154,12 +307,12 @@ pub fn build_studio_frame(
     let stride = (u32::from(span) + u32::from(AXIS_BUDGET - 1)) / u32::from(AXIS_BUDGET);
     let stride = (stride as u16).max(1);
     let aligned = |a, b| ((a / stride * stride)..b).step_by(stride.into());
+    let grid = TerrainGrid::new(side, stride, [left, top, right, bottom], &mut get);
     let mut ground = Vec::new();
     let mut flora = Vec::new();
     for y in aligned(top, bottom) {
         for x in aligned(left, right) {
-            let center = |n: u16| n.saturating_add(stride / 2).min(side - 1);
-            let Some(c) = get(center(x), center(y)) else {
+            let Some(c) = grid.get(x, y) else {
                 continue;
             };
             let bounds = [
@@ -169,21 +322,26 @@ pub fn build_studio_frame(
                 origin[1] + f32::from(y.saturating_add(stride).min(side)) * pitch,
             ];
             let key = StudioFrame::terrain(&c);
-            // Low-contrast elevation seasoning complements rather than replaces
-            // real material textures. Active fire brightens only a burning dry cell.
-            let shade = (0.83 + c.elevation_cm.clamp(-256, 512) as f32 / 3200.).clamp(0.69, 1.);
-            let color = if c.burning && c.water_mu == 0 && c.lava_mu == 0 {
-                [1., 0.73, 0.55, 1.]
-            } else {
-                [shade, shade, shade, 1.]
-            };
-            if let Some(q) = (Drawing {
+            let color = art_shade(&grid, x, y, c);
+            let top_color = terrain_gradient(&grid, x, y, c, color, -1);
+            let bottom_color = terrain_gradient(&grid, x, y, c, color, 1);
+            if let Some(mut q) = (Drawing {
                 bounds,
-                uv: atlas.uv(key),
-                color,
+                uv: terrain_uv(atlas, key, x, y),
+                color: top_color,
             })
             .clipped(pane)
             {
+                // Existing shader's top/bottom interpolation: adjust colors
+                // along the same parameterization used for clipped UVs.
+                let lerp = |screen_y: f32| {
+                    let f = ((screen_y - bounds[1]) / (bounds[3] - bounds[1])).clamp(0., 1.);
+                    std::array::from_fn::<_, 4, _>(|i| {
+                        top_color[i] + (bottom_color[i] - top_color[i]) * f
+                    })
+                };
+                [q.tr, q.tg, q.tb, q.ta] = lerp(q.y0);
+                [q.br, q.bg, q.bb, q.ba] = lerp(q.y1);
                 ground.push(q);
                 if ground.len() == MAX_FRAME_QUADS - OVERLAY_QUOTA {
                     return ground;
@@ -215,7 +373,7 @@ pub fn build_studio_frame(
                         feet: [f32::from(x) + 0.5, f32::from(y) + 0.72],
                         size_tiles: 1.32,
                         facing_left: h & 1 == 1,
-                        tint: [shade, shade, shade, 1.],
+                        tint: color,
                         stable_id: (1u64 << 63) | (u64::from(y) << 16) | u64::from(x),
                     };
                     if let Some(q) = world_sprite(atlas, origin, pitch, pane, side, o) {
@@ -260,6 +418,58 @@ mod tests {
         assert!((a.u0 - 0.3).abs() < 1e-6);
         assert!((a.v0 - 0.3125).abs() < 1e-6);
         assert_eq!((a.u1, a.v1, a.flags), (0.2, 0.5, STUDIO_TEXTURE_SELECTOR));
+    }
+
+    #[test]
+    fn aligned_hillshade_preserves_water_and_reads_real_relief_near_and_far() {
+        use eidolith::entropy::EntropyMaterial;
+        let atlas = StudioAtlas::bake(52).unwrap();
+        let source = |x: u16, y: u16| {
+            Some(EntropyCell {
+                material: EntropyMaterial::Stone,
+                elevation_cm: if (62..=65).contains(&y) {
+                    y as i32 * 4
+                } else {
+                    100 - ((x as i32 - 64).abs() * 4)
+                },
+                water_mu: if (62..=65).contains(&y) { 700 } else { 0 },
+                ..Default::default()
+            })
+        };
+        let far = Camera::fit(128, [512; 2]);
+        let overview = build_studio_frame(128, far, [512; 2], Some(&atlas), source, []);
+        assert!(!overview.is_empty() && overview.len() < MAX_FRAME_QUADS);
+        assert!(overview.iter().all(|q| q.flags == STUDIO_TEXTURE_SELECTOR));
+        let color_of = |qs: &[LumenQuadInstance], x: f32, y: f32| {
+            qs.iter()
+                .find(|q| q.x0 <= x && q.x1 > x && q.y0 <= y && q.y1 > y)
+                .map(|q| (q.tr, q.tg, q.tb))
+                .unwrap()
+        };
+        let west = color_of(&overview, 216., 216.).0;
+        let east = color_of(&overview, 296., 216.).0;
+        assert!(west > east + 0.12, "uphill face {west} / downhill {east}");
+        assert_eq!(
+            color_of(&overview, 216., 254.),
+            color_of(&overview, 296., 254.)
+        );
+        let mut close = far;
+        close.zoom_at(128, [512; 2], [256.; 2], 4.);
+        let full = build_studio_frame(128, close, [512; 2], Some(&atlas), source, []);
+        close.pan(128, [512; 2], [0., -3.]);
+        let moved = build_studio_frame(128, close, [512; 2], Some(&atlas), source, []);
+        let anchor = full.iter().find(|q| q.x0 == 240. && q.y0 == 176.).unwrap();
+        let aligned = moved.iter().find(|q| q.x0 == 240. && q.y0 == 173.).unwrap();
+        assert_eq!(
+            (anchor.tr, anchor.br, anchor.u0, anchor.v0),
+            (aligned.tr, aligned.br, aligned.u0, aligned.v0)
+        );
+        let clipped = moved.iter().find(|q| q.x0 == 240. && q.y0 == 0.).unwrap();
+        let source_full = full.iter().find(|q| q.x0 == 240. && q.y0 == 0.).unwrap();
+        assert!(
+            (clipped.tr - (source_full.tr + (source_full.br - source_full.tr) * 3. / 16.)).abs()
+                < 1e-4
+        );
     }
 
     #[test]

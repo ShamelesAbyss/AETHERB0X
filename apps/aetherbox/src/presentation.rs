@@ -24,9 +24,19 @@ fn world_frame(
         pane,
         Some(studio),
         |x, y| state.cell(x, y),
-        scene_overlays(state),
+        visible_overlays(state, camera, pane),
     );
     let weather = state.age().weather();
+    if pressure < 3 {
+        crate::shorecraft::append(
+            state.side(),
+            camera,
+            pane,
+            crate::view::MAX_FRAME_QUADS,
+            |x, y| state.cell(x, y),
+            &mut frame,
+        );
+    }
     if pressure < 4 {
         let start = frame.len();
         crate::waves::append_waves(
@@ -126,6 +136,7 @@ pub fn scene_overlays(state: &World) -> Vec<crate::studio_view::StudioOverlay> {
             Culture::Stonekin => F::Dwarf,
             Culture::Verdant => F::Elf,
             Culture::Emberborn => F::Orc,
+            Culture::Mycelial => F::Mycelite,
         };
         add(
             frame,
@@ -221,6 +232,66 @@ pub fn scene_overlays(state: &World) -> Vec<crate::studio_view::StudioOverlay> {
     overlays
 }
 
+fn visible_overlays(
+    state: &World,
+    camera: Camera,
+    pane: [u16; 2],
+) -> Vec<crate::studio_view::StudioOverlay> {
+    use crate::{studio::StudioFrame, studio_view::StudioOverlay};
+    let mut out = scene_overlays(state);
+    let Some(population) = state.population() else {
+        return out;
+    };
+    let pitch = camera.pitch();
+    if pitch < 7.0 || pane.contains(&0) {
+        return out;
+    }
+    let origin = camera.origin(pane);
+    let axis = |i: usize| {
+        let max_tile = f32::from(state.side() - 1);
+        let a = ((-origin[i] / pitch).floor() - 1.0).clamp(0.0, max_tile) as u16;
+        let b =
+            (((f32::from(pane[i]) - origin[i]) / pitch).ceil() + 1.0).clamp(0.0, max_tile) as u16;
+        (a, b)
+    };
+    let (a, b) = axis(0);
+    let (c, d) = axis(1);
+    let mut offers = 0;
+    for ry in (c / 16) as u8..=(d / 16) as u8 {
+        for rx in (a / 16) as u8..=(b / 16) as u8 {
+            let Some(actors) = population.region_actors(rx, ry) else {
+                continue;
+            };
+            let density_limit = 24 + if pitch >= 20.0 { 56 } else { 0 };
+            for actor in actors
+                .filter(|actor| (a..=b).contains(&actor.x) && (c..=d).contains(&actor.y))
+                .take(density_limit)
+            {
+                let (frame, _) = StudioFrame::bestiary(actor.kind);
+                out.push(StudioOverlay {
+                    frame,
+                    motion: None,
+                    moving: false,
+                    phase: 0,
+                    feet: [
+                        f32::from(actor.x) + 0.25 + (actor.id % 3) as f32 * 0.25,
+                        f32::from(actor.y) + 0.8,
+                    ],
+                    size_tiles: 0.72,
+                    facing_left: false,
+                    tint: [1.0; 4],
+                    stable_id: (9u64 << 60) | u64::from(actor.id),
+                });
+                offers += 1;
+                if offers >= 256 {
+                    return out;
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Shared in-game overlay state. Gameplay mutations go through the same journal
 /// as the scripted/headless host, so menu actions survive save/reopen.
 pub struct WorldUi {
@@ -228,6 +299,7 @@ pub struct WorldUi {
     paused: bool,
     layer: crate::political::PoliticalLayer,
     selected_town: Option<u32>,
+    selected_boss: Option<u32>,
     frame_cpu_us: Option<u64>,
     start: std::time::Instant,
 }
@@ -239,6 +311,7 @@ impl Default for WorldUi {
             paused: true,
             layer: crate::political::PoliticalLayer::Off,
             selected_town: None,
+            selected_boss: None,
             frame_cpu_us: None,
             start: std::time::Instant::now(),
         }
@@ -358,6 +431,7 @@ impl WorldUi {
         };
         let action = match self.hud.selected() {
             Action::Inspect => {
+                self.selected_boss = crate::hud::drive_target(state, x, y);
                 self.selected_town = crate::political::select_town(
                     state.civilizations(),
                     state.side(),
@@ -388,6 +462,46 @@ impl WorldUi {
                     return Ok(Tap::Outside);
                 };
                 Command::Ward { id, x, y }
+            }
+            Action::Drive => {
+                if let Some(id) = crate::hud::drive_target(state, x, y) {
+                    self.selected_boss = Some(id);
+                    Command::DriveCalamity { id, dx: 0, dy: 0 }
+                } else {
+                    let Some(id) = self.selected_boss else {
+                        return Ok(Tap::Outside);
+                    };
+                    let Some(boss) = state
+                        .calamities()
+                        .encounters()
+                        .iter()
+                        .find(|c| c.boss.id == id)
+                        .map(|c| &c.boss)
+                    else {
+                        return Ok(Tap::Outside);
+                    };
+                    let (dx, dy) = (
+                        i32::from(x) - boss.x.floor() as i32,
+                        i32::from(y) - boss.y.floor() as i32,
+                    );
+                    if dx.abs() > 2 || dy.abs() > 2 {
+                        return Ok(Tap::Outside);
+                    }
+                    Command::DriveCalamity {
+                        id,
+                        dx: dx.signum() as i8,
+                        dy: dy.signum() as i8,
+                    }
+                }
+            }
+            Action::ReleaseControl => {
+                let Some(id) = self
+                    .selected_boss
+                    .or_else(|| crate::hud::drive_target(state, x, y))
+                else {
+                    return Ok(Tap::Outside);
+                };
+                Command::ReleaseCalamity { id }
             }
             Action::Afflict(effect) => {
                 let Some(id) = crate::hud::creature_target(state, x, y) else {

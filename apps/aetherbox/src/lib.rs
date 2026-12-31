@@ -1,14 +1,18 @@
 #![forbid(unsafe_code)]
 
 pub mod bestiary;
+pub mod biome_creep;
 pub mod calamities;
 pub mod civilizations;
 pub mod hud;
+pub mod industry;
 pub mod journal;
 pub mod observatory;
 pub mod political;
+pub mod population;
 pub mod powers;
 pub mod presentation;
+pub mod shorecraft;
 pub mod soundscape;
 pub mod studio;
 pub mod studio_view;
@@ -43,6 +47,8 @@ pub enum WorldError {
     VoyageRejected(civilizations::VoyageError),
     TraitRejected(bestiary::BestiaryError),
     CalamityRejected(calamities::CalamityError),
+    CharterRejected,
+    PopulationRejected(population::PopulationError),
     Atlas(AtlasError),
     Entropy(EntropyError),
     Chronos(ChronosError),
@@ -117,6 +123,13 @@ pub struct World {
     civilizations: civilizations::Civilizations,
     previous_animals: BTreeMap<u64, (u16, u16)>,
     calamities: calamities::Calamities,
+    extinctions: VecDeque<(u64, bestiary::Kind)>,
+    charters: BTreeMap<u64, u32>,
+    industry: industry::Industry,
+    craft_receipts: Vec<industry::CraftReceipt>,
+    population: Option<population::Population>,
+    population_report: population::PopulationReport,
+    biome_creep: biome_creep::BiomeCreep,
 }
 
 impl World {
@@ -177,6 +190,13 @@ impl World {
             civilizations: civilizations::Civilizations::new(seed, side),
             previous_animals: BTreeMap::new(),
             calamities: calamities::Calamities::new(side),
+            extinctions: VecDeque::new(),
+            charters: BTreeMap::new(),
+            industry: industry::Industry::default(),
+            craft_receipts: Vec::new(),
+            population: None,
+            population_report: population::PopulationReport::default(),
+            biome_creep: biome_creep::BiomeCreep::new(seed),
         })
     }
 
@@ -220,12 +240,105 @@ impl World {
         &self.bestiary
     }
 
+    pub fn population(&self) -> Option<&population::Population> {
+        self.population.as_ref()
+    }
+
+    pub fn population_report(&self) -> population::PopulationReport {
+        self.population_report
+    }
+
+    pub fn populate(&mut self, requested: u16) -> Result<u16, WorldError> {
+        if self.tick() != 0
+            || requested == 0
+            || self.population.is_some()
+            || self.bestiary.individuals().len() != 0
+        {
+            return Err(WorldError::PopulationRejected(
+                population::PopulationError::Capacity,
+            ));
+        }
+        let mut records = population::Population::new(self.seed, self.side)
+            .map_err(WorldError::PopulationRejected)?;
+        let count = records
+            .seed_from_surface(usize::from(requested), |x, y| self.cell(x, y))
+            .map_err(WorldError::PopulationRejected)?;
+        if count == 0 {
+            return Err(WorldError::PopulationRejected(
+                population::PopulationError::UnsafeHabitat,
+            ));
+        }
+        self.population = Some(records);
+        Ok(count as u16)
+    }
+
+    pub fn set_population_lod(
+        &mut self,
+        rx: u8,
+        ry: u8,
+        lod: population::Lod,
+    ) -> Result<(), WorldError> {
+        self.population
+            .as_mut()
+            .ok_or(WorldError::PopulationRejected(
+                population::PopulationError::Bounds,
+            ))?
+            .set_region_lod(rx, ry, lod)
+            .map_err(WorldError::PopulationRejected)
+    }
+
+    pub fn relocate(&mut self, id: u64, x: u16, y: u16) -> Result<(), WorldError> {
+        let cell = self.cell(x, y).ok_or(WorldError::OutOfBounds)?;
+        self.bestiary
+            .relocate(id, x, y, cell)
+            .map_err(WorldError::TraitRejected)
+    }
+
+    /// A verified living lineage may charter one fungal town. This is a divine
+    /// founding and does not clone, remove, or magically mutate the original.
+    pub fn uplift(&mut self, id: u64, x: u16, y: u16) -> Result<u32, WorldError> {
+        let cell = self.cell(x, y).ok_or(WorldError::OutOfBounds)?;
+        let candidate = self
+            .bestiary
+            .can_uplift(id, x, y, cell)
+            .map_err(WorldError::TraitRejected)?;
+        if self.charters.contains_key(&candidate.lineage_id) {
+            return Err(WorldError::CharterRejected);
+        }
+        let surface = &self.surface;
+        let town = self
+            .civilizations
+            .found(civilizations::Culture::Mycelial, x, y, |x, y| {
+                surface.get_cell(i32::from(x), i32::from(y))
+            })
+            .ok_or(WorldError::CharterRejected)?;
+        self.charters.insert(candidate.lineage_id, town);
+        self.note_sound(x, soundscape::EventKind::FoundSettlement);
+        Ok(town)
+    }
+
+    pub fn extinction_events(&self) -> impl DoubleEndedIterator<Item = &(u64, bestiary::Kind)> {
+        self.extinctions.iter()
+    }
+
     pub fn animal_previous_tile(&self, id: u64) -> Option<(u16, u16)> {
         self.previous_animals.get(&id).copied()
     }
 
     pub fn calamities(&self) -> &calamities::Calamities {
         &self.calamities
+    }
+
+    pub fn drive_calamity(&mut self, id: u32, dx: i8, dy: i8) -> Result<(), WorldError> {
+        self.calamities
+            .drive(id, dx, dy)
+            .map_err(WorldError::CalamityRejected)
+    }
+
+    pub fn release_calamity(&mut self, id: u32) -> Result<(), WorldError> {
+        self.calamities
+            .release(id)
+            .map_err(WorldError::CalamityRejected)
     }
 
     pub fn summon(
@@ -277,6 +390,13 @@ impl World {
         &self.civilizations
     }
 
+    pub fn industry(&self) -> &industry::Industry {
+        &self.industry
+    }
+    pub fn craft_receipts(&self) -> &[industry::CraftReceipt] {
+        &self.craft_receipts
+    }
+
     pub fn launch_voyage(&mut self, origin: u32, destination: u32) -> Result<(), WorldError> {
         let surface = &self.surface;
         self.civilizations
@@ -293,6 +413,9 @@ impl World {
     }
 
     pub fn found(&mut self, culture: civilizations::Culture, x: u16, y: u16) -> Option<u32> {
+        if !civilizations::Culture::ALL.contains(&culture) {
+            return None;
+        }
         let surface = &self.surface;
         let id = self.civilizations.found(culture, x, y, |x, y| {
             surface.get_cell(i32::from(x), i32::from(y))
@@ -308,6 +431,9 @@ impl World {
         y: u16,
     ) -> Result<u64, bestiary::BestiaryError> {
         let cell = self.cell(x, y).ok_or(bestiary::BestiaryError::Bounds)?;
+        if self.population.is_some() {
+            return Err(bestiary::BestiaryError::Capacity);
+        }
         let id = self.bestiary.spawn(kind, x, y, cell)?;
         self.note_sound(
             x,
@@ -456,19 +582,56 @@ impl World {
         self.nexus.check_thread_affinity()?;
         let age = self.age;
         age.apply_age(self)?;
+        self.biome_creep.step(&mut self.surface)?;
         self.surface.step_tick(None)?;
         self.clock.step_tick(None)?;
         let tick = self.tick();
         let surface = &self.surface;
+        if let Some(records) = self.population.as_mut() {
+            self.population_report =
+                records.step(tick, |x, y| surface.get_cell(i32::from(x), i32::from(y)));
+        }
         self.previous_animals = self
             .bestiary
             .individuals()
             .map(|a| (a.id, (a.x, a.y)))
             .collect();
-        self.bestiary
+        let bestiary_tick = self
+            .bestiary
             .step(tick, |x, y| surface.get_cell(i32::from(x), i32::from(y)));
-        self.civilizations
-            .step(tick, |x, y| surface.get_cell(i32::from(x), i32::from(y)));
+        for kind in bestiary_tick.extinctions {
+            if self.extinctions.len() >= 24 {
+                self.extinctions.pop_front();
+            }
+            self.extinctions.push_back((tick, kind));
+        }
+        {
+            let terrain = std::cell::RefCell::new(&mut self.surface);
+            let industry = &self.industry;
+            self.civilizations.step_measured(
+                tick,
+                |x, y| terrain.borrow().get_cell(i32::from(x), i32::from(y)),
+                |id| industry.equipment(id),
+                |x, y, job, units| harvest_real(&mut terrain.borrow_mut(), x, y, job, units),
+            );
+        }
+        if tick % 8 == 0 {
+            for town in self.civilizations.towns().to_vec() {
+                let survey = industry::WorkshopSurvey::sample(town.x, town.y, |x, y| {
+                    self.surface.get_cell(i32::from(x), i32::from(y))
+                });
+                let civ = &mut self.civilizations;
+                if let industry::CraftOutcome::Completed(receipt) =
+                    self.industry.advance(tick, &town, survey, |id, stores| {
+                        civ.try_debit_industry(id, stores)
+                    })
+                {
+                    self.craft_receipts.push(receipt);
+                    self.note_sound(town.x, soundscape::EventKind::Terrain);
+                }
+            }
+        }
+        let surface = &self.surface;
         self.calamities
             .step(tick, |x, y| surface.get_cell(i32::from(x), i32::from(y)));
         // Ignition requests come from the engine's projectile outcome or expiry,
@@ -541,12 +704,25 @@ impl World {
         });
         out.extend_from_slice(&self.tick().to_le_bytes());
         out.extend_from_slice(&self.age.encode());
+        out.extend_from_slice(&self.biome_creep.substrate_hash().to_le_bytes());
         out.extend_from_slice(&self.civilizations.state_hash().to_le_bytes());
         out.extend_from_slice(&self.calamities.state_hash().to_le_bytes());
+        out.extend_from_slice(&(self.charters.len() as u16).to_le_bytes());
+        for (&lineage, &town) in &self.charters {
+            out.extend_from_slice(&lineage.to_le_bytes());
+            out.extend_from_slice(&town.to_le_bytes());
+        }
+        out.extend_from_slice(&(self.craft_receipts.len() as u16).to_le_bytes());
+        for receipt in &self.craft_receipts {
+            out.extend_from_slice(&receipt.encode());
+        }
         for payload in [
             self.surface.encode_ent1()?,
             self.clock.encode_chr1()?,
             self.bestiary.encode(),
+            self.population
+                .as_ref()
+                .map_or_else(Vec::new, population::Population::encode),
         ] {
             out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
             out.extend_from_slice(&payload);
@@ -638,4 +814,159 @@ pub fn trial_log() -> [Input; 8] {
             tool: Paint(EntropyMaterial::Stone),
         },
     ]
+}
+
+/// Withdraw real live terrain stock. A safe empty cell does not manufacture
+/// anything, and a capped town never cuts a tree it cannot carry away.
+fn harvest_real(
+    surface: &mut EntropyWorld,
+    x: u16,
+    y: u16,
+    job: civilizations::Job,
+    want: u16,
+) -> u16 {
+    use civilizations::Job;
+    if want == 0 {
+        return 0;
+    }
+    let (x, y) = (i32::from(x), i32::from(y));
+    let Some(mut c) = surface.get_cell(x, y) else {
+        return 0;
+    };
+    if c.burning || c.water_mu > 32 || c.lava_mu > 0 || c.ice_mu > 0 {
+        return 0;
+    }
+    let delivered = match job {
+        Job::Forage if c.material.is_flammable() => {
+            let got = want.min(c.vegetation_mu / 5);
+            c.vegetation_mu -= got * 5;
+            got
+        }
+        Job::Fell if c.material == EntropyMaterial::Timber => {
+            let got = want.min(c.fuel_mu / 12);
+            c.fuel_mu -= got * 12;
+            if got > 0 && c.fuel_mu < 12 {
+                c.material = EntropyMaterial::Soil;
+                c.vegetation_mu = c.vegetation_mu.min(70);
+            }
+            got
+        }
+        Job::Fell if c.material == EntropyMaterial::Soil => {
+            let got = want.min(c.vegetation_mu / 18);
+            c.vegetation_mu -= got * 18;
+            got
+        }
+        Job::Quarry if matches!(c.material, EntropyMaterial::Stone | EntropyMaterial::Rubble) => {
+            let got = want.min(c.durability / 20);
+            c.durability -= got * 20;
+            if got > 0 && c.durability < 20 {
+                c.material = EntropyMaterial::Sand;
+            }
+            got
+        }
+        _ => 0,
+    };
+    if delivered > 0 && surface.set_cell(x, y, c).is_ok() {
+        delivered
+    } else {
+        0
+    }
+}
+
+#[cfg(test)]
+mod live_harvest_tests {
+    use super::*;
+    use civilizations::Job;
+
+    #[test]
+    fn qualified_ethelia_lineage_charters_one_native_town_without_replacing_the_creature() {
+        let mut world = World::new(501, Preset::BoxWorld, 32).unwrap();
+        let (x, y) = (5, 5);
+        let land = EntropyCell {
+            material: EntropyMaterial::Soil,
+            vegetation_mu: 420,
+            soil_moisture_mu: 700,
+            ..Default::default()
+        };
+        world.surface.set_cell(x, y, land).unwrap();
+        let id = world
+            .spawn(bestiary::Kind::LanternMycelith, x as u16, y as u16)
+            .unwrap();
+        assert!(world.uplift(id, x as u16, y as u16).is_err());
+        let temperature =
+            (world.bestiary.get(id).unwrap().organism().thermal_optimum_c * 10.0).round() as i16;
+        let habitat = EntropyCell {
+            temp_d10: temperature,
+            ..land
+        };
+        for yy in 0..32 {
+            for xx in 0..32 {
+                world.surface.set_cell(xx, yy, habitat).unwrap();
+            }
+        }
+        for _ in 0..24 {
+            world.advance().unwrap();
+        }
+        let individual = world.bestiary.get(id).unwrap();
+        let (x, y) = (individual.x, individual.y);
+        let lineage = individual.organism().blueprint.genome.lineage_id;
+        let before = world.bestiary.encode();
+        let town = world.uplift(id, x, y).unwrap();
+        assert_eq!(
+            world.civilizations.towns()[0].culture,
+            civilizations::Culture::Mycelial
+        );
+        assert_eq!(world.charters.get(&lineage.0), Some(&town));
+        assert_eq!(world.bestiary.encode(), before);
+        let exact = world.canonical_bytes().unwrap();
+        assert!(matches!(
+            world.uplift(id, x, y),
+            Err(WorldError::CharterRejected)
+        ));
+        assert_eq!(world.canonical_bytes().unwrap(), exact);
+    }
+
+    #[test]
+    fn finite_live_timber_and_flood_cannot_yield_phantom_deposits() {
+        let mut surface = EntropyWorld::new(
+            16,
+            16,
+            EntropyGeometry::TopDownPlanar,
+            EdgePolicy::ClosedReflective,
+            16,
+        )
+        .unwrap();
+        surface
+            .set_cell(
+                4,
+                5,
+                EntropyCell {
+                    material: EntropyMaterial::Timber,
+                    fuel_mu: 24,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(harvest_real(&mut surface, 4, 5, Job::Fell, 3), 2);
+        assert_eq!(harvest_real(&mut surface, 4, 5, Job::Fell, 3), 0);
+        assert_eq!(
+            surface.get_cell(4, 5).unwrap().material,
+            EntropyMaterial::Soil
+        );
+        surface
+            .set_cell(
+                4,
+                5,
+                EntropyCell {
+                    material: EntropyMaterial::Soil,
+                    vegetation_mu: 200,
+                    water_mu: 240,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let before = surface.encode_ent1().unwrap();
+        assert_eq!(harvest_real(&mut surface, 4, 5, Job::Forage, 9), 0);
+        assert_eq!(surface.encode_ent1().unwrap(), before);
+    }
 }
