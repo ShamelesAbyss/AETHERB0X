@@ -797,3 +797,7 @@ mod tests {
         assert_eq!(c.canonical_migration(), before);
     }
 }
+
+#[cfg(test)]
+#[path = "staged_migrant_terminal.rs"]
+mod staged_migrant_terminal;
