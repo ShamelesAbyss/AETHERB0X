@@ -9,6 +9,7 @@ use crate::{
 use eidolith::boss_engine::BossActionState;
 use eidolith_ethelia::{
     anatomy::build_organism_sdf,
+    blueprint::ExpressedOrganism,
     chroma_bio::{bake_creature_ortho, generate_bio_palette},
     locomotion::{evaluate_creature_pose, CreatureClip},
 };
@@ -203,14 +204,19 @@ pub fn map_png(world: &World, atlas: &StudioAtlas, size: u16) -> Result<Vec<u8>,
 /// Bake a transparent portrait from the selected active individual's own
 /// expressed genome, stage and affinity palette, not a species atlas tap.
 pub fn creature_png(world: &World, id: u64, size: u16) -> Result<Vec<u8>, SnapshotError> {
-    if !(24..=CREATURE_MAX_SIDE).contains(&size) {
-        return Err(SnapshotError::InvalidSize);
-    }
     let org = world
         .bestiary()
         .get(id)
         .ok_or(SnapshotError::MissingCreature)?
         .organism();
+    organism_png(org, size)
+}
+
+/// Exact phenotype, independent of whether the organism is a living actor.
+pub fn organism_png(org: &ExpressedOrganism, size: u16) -> Result<Vec<u8>, SnapshotError> {
+    if !(24..=CREATURE_MAX_SIDE).contains(&size) {
+        return Err(SnapshotError::InvalidSize);
+    }
     if !org.is_valid {
         return Err(SnapshotError::InvalidPortrait);
     }

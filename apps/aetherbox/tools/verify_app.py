@@ -76,6 +76,18 @@ def main(binary):
         assert g.read(4) == b"ABCT"
         assert g.read(228).startswith(b"ETH1")
         g.line("TRAIT 1 1 1000")
+        preserved_before_author = g.save()
+        catalog = g.asset("BESTIARY_CATALOG", b"ABBC").splitlines()
+        assert len(catalog) == 52 and all(line.endswith(b",card-only") for line in catalog[1:])
+        assert len({line.split(b",")[0] for line in catalog[1:]}) == 11
+        assert len({line.split(b",")[1] for line in catalog[1:]}) == 16
+        kingdom, plan, *_ = catalog[1].decode("ascii").split(",")
+        authored = f"{kingdom} {plan} 3 7"
+        card = g.asset(f"AUTHOR_ETH1 {authored}", b"ABEC")
+        assert len(card) == 228 and card.startswith(b"ETH1")
+        assert g.asset(f"AUTHOR_ETH1 {authored}", b"ABEC") == card
+        assert g.asset(f"AUTHOR_PNG {authored} 48", b"ABPN").startswith(b"\x89PNG\r\n\x1a\n")
+        assert g.save() == preserved_before_author
         g.line("AFFLICT 1 1")
         assert b"calamity=1" in g.line("CALAMITY 512 512 256 304 flintskitter")
         assert b"damage_tenths=" in g.line("WARD 512 512 256 304 1")

@@ -9,6 +9,8 @@ use eidolith::{
 pub const MAX_WAVE_QUADS: usize = 224;
 const WET_CONTACT: u32 = 24;
 const MIN_PITCH: f32 = 3.5;
+const SHALLOW_MAX_MU: u32 = 120;
+const SHALLOW_ARC_PITCH: f32 = 12.0;
 const WATER_BLUE: [f32; 3] = [0.57, 0.79, 0.91];
 const EDGE_BLUE: [f32; 3] = [0.71, 0.89, 0.96];
 
@@ -101,15 +103,22 @@ pub fn append_waves(
                 continue;
             };
             let key = hash_domain(0x4142_5857, 0x5741_5645, 0, x, y, 0);
-            let mut shore = None;
+            let mut shore: Option<(Face, bool)> = None;
             let mut downhill = None;
             let mut best_drop = 12;
             for (face, dx, dy) in CARDINALS {
                 let Some(n) = at(x + dx, y + dy) else {
                     continue;
                 };
-                if clear(n) && n.water_mu < WET_CONTACT && shore.is_none() {
-                    shore = Some(face);
+                if clear(n) && n.water_mu < WET_CONTACT {
+                    let genuine_bank = n.water_mu == 0 && n.material.is_solid();
+                    if shore.is_none()
+                        || (c.water_mu < SHALLOW_MAX_MU
+                            && genuine_bank
+                            && shore.is_some_and(|(_, dry)| !dry))
+                    {
+                        shore = Some((face, genuine_bank));
+                    }
                 }
                 if liquid(n) {
                     let drop = head(c) - head(n);
@@ -126,18 +135,21 @@ pub fn append_waves(
             let cycle = (phase_s.rem_euclid(65536.0) * drift + unit(key) * 7.0).fract();
             let pulse = (std::f32::consts::PI * cycle).sin().max(0.0);
             let tile = [origin[0] + x as f32 * pitch, origin[1] + y as f32 * pitch];
-            if let Some(face) = shore {
+            if let Some((face, genuine_bank)) = shore {
+                if genuine_bank
+                    && c.water_mu < SHALLOW_MAX_MU
+                    && pitch >= SHALLOW_ARC_PITCH
+                    && limit - out.len() >= 3
+                {
+                    shallow_arc(out, pane, tile, pitch, face, c.water_mu, cycle, key);
+                    continue;
+                }
                 // The contact strip stays wholly inside the sampled liquid.
                 let thin = (0.054 + 0.035 * deep).max(0.75 / pitch);
                 let retreat = 0.03 + 0.09 * cycle;
                 let lead = 0.03 + 0.16 * unit(key >> 16);
                 let trail = 1.0 - lead * 0.65;
-                let r = match face {
-                    Face::North => [lead, retreat, trail, retreat + thin],
-                    Face::East => [1.0 - retreat - thin, lead, 1.0 - retreat, trail],
-                    Face::South => [lead, 1.0 - retreat - thin, trail, 1.0 - retreat],
-                    Face::West => [retreat, lead, retreat + thin, trail],
-                };
+                let r = coast_rect(face, lead, trail, retreat, retreat + thin);
                 push(
                     out,
                     pane,
@@ -176,6 +188,69 @@ pub fn append_waves(
         }
     }
     out.len() - start
+}
+
+// l/r are monotonically increasing in the shoreline tangent; c/d are
+// inward from the real dry contact. Every generated local rect remains inside
+// its wet tile (push also clips against the actual viewport).
+fn coast_rect(face: Face, l: f32, r: f32, c: f32, d: f32) -> [f32; 4] {
+    match face {
+        Face::North => [l, c, r, d],
+        Face::East => [1. - d, l, 1. - c, r],
+        Face::South => [l, 1. - d, r, 1. - c],
+        Face::West => [c, l, d, r],
+    }
+}
+
+/// Three small, blended facets of one moving crest, not additional foam on
+/// top of the ordinary edge. A moving retreat exposes the translucent blue
+/// tile underneath, and soft tapered shoulders break the ruler-straight bar.
+#[allow(clippy::too_many_arguments)]
+fn shallow_arc(
+    out: &mut Vec<LumenQuadInstance>,
+    pane: [u16; 2],
+    tile: [f32; 2],
+    pitch: f32,
+    face: Face,
+    depth: u32,
+    cycle: f32,
+    key: u64,
+) {
+    let wetness =
+        ((depth - WET_CONTACT) as f32 / (SHALLOW_MAX_MU - WET_CONTACT) as f32).clamp(0., 1.);
+    let swell = (std::f32::consts::PI * cycle).sin();
+    let retreat = 0.025 + 0.136 * cycle;
+    let apex = 0.43 + 0.14 * unit(key >> 16);
+    let width = 0.39 + 0.13 * swell + 0.10 * wetness;
+    let centered = width * 0.38;
+    let half = width * 0.5;
+    let tuft = 0.018 + 0.031 * swell;
+    let solid = 0.028 + 0.018 * swell;
+    let thickness = solid.max(0.58 / pitch);
+    let soft = [0.55, 0.83, 0.83];
+    let mist = [0.68, 0.91, 0.91];
+    let rgb = if wetness > 0.60 { EDGE_BLUE } else { mist };
+    let opacity = (0.08 + 0.35 * swell) * (0.68 + 0.32 * wetness);
+    for (a, b, offset, k, color) in [
+        (apex - half, apex - centered * 0.38, tuft, 0.52, soft),
+        (
+            apex - centered * 0.55,
+            apex + centered * 0.55,
+            0.0,
+            1.0,
+            rgb,
+        ),
+        (apex + centered * 0.38, apex + half, tuft * 0.79, 0.58, soft),
+    ] {
+        let r = coast_rect(
+            face,
+            a,
+            b,
+            retreat + offset,
+            retreat + offset + thickness * k,
+        );
+        push(out, pane, tile, pitch, r, color, opacity * k);
+    }
 }
 
 fn push(
@@ -258,6 +333,55 @@ mod tests {
             c
         }))
         .is_empty());
+    }
+
+    #[test]
+    fn near_shallow_crest_is_tapered_and_requires_solid_dry_contact() {
+        use eidolith::entropy::EntropyMaterial;
+        let pane = [512, 512];
+        let camera = Camera::fit(32, pane);
+        let get = |x: u16, y: u16| {
+            let wet = x == 16 && y == 16;
+            Some(EntropyCell {
+                water_mu: if wet { 90 } else { 0 },
+                material: EntropyMaterial::Sand,
+                ..EntropyCell::default()
+            })
+        };
+        let render = |phase, get: fn(u16, u16) -> Option<EntropyCell>| {
+            let mut q = Vec::new();
+            append_waves(32, camera, pane, phase, get, &mut q);
+            q
+        };
+        let a = render(0.7, get);
+        let b = render(1.5, get);
+        assert_eq!(a.len(), 3);
+        assert_eq!(b.len(), 3);
+        assert_ne!(a, b);
+        let cell = 256.0..=272.0;
+        assert!(a
+            .iter()
+            .chain(&b)
+            .all(|q| [q.x0, q.x1, q.y0, q.y1].iter().all(|x| cell.contains(x)) && q.flags == 0));
+        assert!(a[1].ta > a[0].ta && a[1].y0 < a[0].y0);
+        let film = render(0.7, |x, y| {
+            Some(EntropyCell {
+                water_mu: if x == 16 && y == 16 { 90 } else { 12 },
+                ..EntropyCell::default()
+            })
+        });
+        assert_eq!(film.len(), 1, "film remains on the original simple path");
+        let ice = render(0.7, |x, y| {
+            Some(EntropyCell {
+                water_mu: if x == 16 && y == 16 { 90 } else { 0 },
+                ice_mu: 1,
+                ..Default::default()
+            })
+        });
+        assert!(ice.is_empty());
+        let mut capped = vec![a[0]; MAX_FRAME_QUADS - 2];
+        assert_eq!(append_waves(32, camera, pane, 0.7, get, &mut capped), 1);
+        assert_eq!(capped.len(), MAX_FRAME_QUADS - 1);
     }
 
     #[test]

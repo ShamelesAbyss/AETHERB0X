@@ -554,6 +554,17 @@ fn command(
             )
             .into_bytes());
         }
+        [kind @ ("SHEPHERD" | "CHANCE"), x, y] => {
+            let x = x.parse()?;
+            let y = y.parse()?;
+            let command = if *kind == "SHEPHERD" {
+                Command::ShepherdPull { x, y }
+            } else {
+                Command::RuneOfChance { x, y }
+            };
+            let receipt = journal.commit(state, command)?;
+            return Ok(format!("OK {receipt:?}\n").into_bytes());
+        }
         ["RAID", origin, destination] => {
             journal.commit(
                 state,
@@ -827,6 +838,34 @@ fn command(
             head.extend_from_slice(&bytes);
             return Ok(head);
         }
+        ["BESTIARY_CATALOG"] => {
+            use std::fmt::Write;
+            let mut index = String::from("kingdom_id,plan_id,kingdom,plan,status\n");
+            for entry in aetherbox::specimen_studio::catalogue() {
+                writeln!(
+                    &mut index,
+                    "{},{},{:?},{:?},card-only",
+                    entry.kingdom as u8, entry.plan as u8, entry.kingdom, entry.plan
+                )?;
+            }
+            return Ok(file_packet(b"ABBC", index.as_bytes()));
+        }
+        [op @ ("AUTHOR_ETH1" | "AUTHOR_PNG"), kingdom, plan, stage, design, rest @ ..] => {
+            use aetherbox::specimen_studio::{author, CatalogEntry};
+            use eidolith_ethelia::blueprint::DevelopmentalStage;
+            let stage = DevelopmentalStage::try_from_u8(stage.parse()?).ok_or("unknown stage")?;
+            let entry = CatalogEntry::from_codes(kingdom.parse()?, plan.parse()?)
+                .ok_or("not an engine-preferred pairing")?;
+            let specimen = author(state.seed(), design.parse()?, entry, stage)?;
+            return match (*op, rest) {
+                ("AUTHOR_ETH1", []) => Ok(file_packet(b"ABEC", &specimen.card.export_eth1())),
+                ("AUTHOR_PNG", [size]) => Ok(file_packet(
+                    b"ABPN",
+                    &aetherbox::snapshots::organism_png(&specimen.organism, size.parse()?)?,
+                )),
+                _ => Err("invalid authoring command".into()),
+            };
+        }
         ["CARD", id] => {
             let unit = state
                 .bestiary()
@@ -847,6 +886,15 @@ fn command(
                 studio.as_ref().ok_or("atlas unavailable")?,
                 size.parse()?,
             )?;
+            return Ok(file_packet(b"ABPN", &image));
+        }
+        ["EXOTIC_PNG", id, size] => {
+            let id: u32 = id.parse()?;
+            let actor = state
+                .exotics()
+                .and_then(|registry| registry.individuals().find(|a| a.id == id))
+                .ok_or("no such exotic")?;
+            let image = aetherbox::snapshots::organism_png(actor.organism(), size.parse()?)?;
             return Ok(file_packet(b"ABPN", &image));
         }
         ["PORTRAIT_PNG", id, size] => {
@@ -925,7 +973,7 @@ fn inspect_tile(state: &World, x: u16, y: u16) -> Result<Vec<u8>, Box<dyn Error>
     let civ = state.civilizations();
     if let Some(town) = civ.towns().iter().find(|t| t.x == x && t.y == y) {
         return Ok(format!(
-            "OK {:?} #{} residents={} houses={} food={} wood={} stone={} scarcity={}\n",
+            "OK {:?} #{} residents={} houses={} food={} wood={} stone={} scarcity={} workshop={}\n",
             town.culture,
             town.id,
             town.residents,
@@ -933,7 +981,8 @@ fn inspect_tile(state: &World, x: u16, y: u16) -> Result<Vec<u8>, Box<dyn Error>
             town.food,
             town.wood,
             town.stone,
-            town.hungry_ticks
+            town.hungry_ticks,
+            state.industry().tier(town.id).title(town.culture),
         )
         .into_bytes());
     }

@@ -540,8 +540,14 @@ impl WorldUi {
         // Reserve a bounded tail for menu labels even when overview detail is saturated.
         quads.truncate(crate::view::MAX_FRAME_QUADS.saturating_sub(2500));
         crate::political::append_politics(
-            self.layer,
-            self.selected_town,
+            if self.hud.naval_origin().is_some()
+                && self.layer == crate::political::PoliticalLayer::Off
+            {
+                crate::political::PoliticalLayer::Combined
+            } else {
+                self.layer
+            },
+            self.hud.naval_origin().or(self.selected_town),
             state.civilizations(),
             state.side(),
             camera,
@@ -630,6 +636,34 @@ impl WorldUi {
                 radius: self.hud.gale_radius(),
                 spin,
             },
+            Action::ShepherdPull => Command::ShepherdPull { x, y },
+            Action::RuneOfChance => Command::RuneOfChance { x, y },
+            Action::Naval(_) => {
+                use crate::{civilizations::VoyagePurpose, hud::NavalTap};
+                return match self.hud.naval_tap(state, x, y) {
+                    NavalTap::Inactive | NavalTap::MissingTown => Ok(Tap::Outside),
+                    NavalTap::Origin(_) => Ok(Tap::Consumed),
+                    NavalTap::Destination {
+                        purpose,
+                        origin,
+                        destination,
+                    } => {
+                        let command = match purpose {
+                            VoyagePurpose::Migration => Command::Voyage {
+                                origin,
+                                destination,
+                            },
+                            VoyagePurpose::Raid => Command::Raid {
+                                origin,
+                                destination,
+                            },
+                        };
+                        let receipt = journal.commit(state, command)?;
+                        self.hud.finish_naval();
+                        Ok(Tap::Action(receipt))
+                    }
+                };
+            }
             Action::Found(culture) => Command::Found { x, y, culture },
             Action::Summon(kind) => Command::Summon { kind, x, y },
             Action::Ward => {

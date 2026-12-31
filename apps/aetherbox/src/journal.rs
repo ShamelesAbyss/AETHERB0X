@@ -31,6 +31,14 @@ pub struct Brush {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(clippy::large_enum_variant)] // Import owns fixed bytes; no borrowed data or extra allocation.
 pub enum Command {
+    ShepherdPull {
+        x: u16,
+        y: u16,
+    },
+    RuneOfChance {
+        x: u16,
+        y: u16,
+    },
     Biome {
         x: u16,
         y: u16,
@@ -151,6 +159,8 @@ pub enum Command {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Receipt {
+    ShepherdPull(crate::godcraft::PullReceipt),
+    RuneOfChance(crate::godcraft::ChanceReceipt),
     Biome(bool),
     Gale(crate::GaleReceipt),
     ExoticSpawned(u32),
@@ -424,7 +434,9 @@ fn check_budget(side: u16, tick: u64) -> Result<(), JournalError> {
 
 fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
     let (x, y) = match c {
-        Command::Biome { x, y, .. } => (x, y),
+        Command::Biome { x, y, .. }
+        | Command::ShepherdPull { x, y }
+        | Command::RuneOfChance { x, y } => (x, y),
         Command::Gale { x, y, radius, .. } => {
             if !(1..=crate::gales::MAX_RADIUS).contains(&radius) {
                 return Err(JournalError::InvalidRecord);
@@ -578,6 +590,12 @@ fn apply(w: &mut World, e: Entry) -> Result<Receipt, JournalError> {
     let tick = e.tick;
     Ok(match e.command {
         Command::Biome { x, y, profile } => Receipt::Biome(w.paint_biome(profile, x, y)?),
+        Command::ShepherdPull { x, y } => {
+            Receipt::ShepherdPull(crate::godcraft::shepherd_pull(w, x, y)?)
+        }
+        Command::RuneOfChance { x, y } => {
+            Receipt::RuneOfChance(crate::godcraft::rune_of_chance(w, x, y)?)
+        }
         Command::Gale { x, y, radius, spin } => Receipt::Gale(w.gale(x, y, radius, spin)?),
         Command::SpawnExotic { recipe, x, y } => {
             Receipt::ExoticSpawned(w.spawn_exotic(recipe, x, y)?)
@@ -779,6 +797,8 @@ fn encode_entry(e: Entry) -> [u8; RECORD] {
     let mut out = [0u8; RECORD];
     out[..8].copy_from_slice(&e.tick.to_le_bytes());
     let (kind, x, y) = match e.command {
+        Command::ShepherdPull { x, y } => (25, x, y),
+        Command::RuneOfChance { x, y } => (26, x, y),
         Command::Biome { x, y, profile } => {
             out[13] = profile as u8;
             (23, x, y)
@@ -1104,6 +1124,8 @@ fn decode_entry(bytes: &[u8]) -> Result<Entry, JournalError> {
                 _ => return Err(JournalError::InvalidRecord),
             },
         },
+        25 => Command::ShepherdPull { x, y },
+        26 => Command::RuneOfChance { x, y },
         23 => Command::Biome {
             x,
             y,
@@ -1399,6 +1421,13 @@ mod tests {
                 7,
             ),
             (Command::Age(Age::Frostveil), 4),
+            (
+                Command::Raid {
+                    origin: 412,
+                    destination: 805,
+                },
+                24,
+            ),
         ] {
             let e = Entry { tick: 88, command };
             let bytes = encode_entry(e);
@@ -1413,6 +1442,10 @@ mod tests {
             ));
         }
         for command in [
+            Command::Raid {
+                origin: 101,
+                destination: 101,
+            },
             Command::Trait {
                 id: 0,
                 slot: 0,

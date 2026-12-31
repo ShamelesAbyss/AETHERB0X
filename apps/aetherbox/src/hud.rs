@@ -4,9 +4,10 @@ use crate::{
     bestiary::{AfflictionEffect, Kind},
     biome_brush::Profile,
     calamities::CalamityKind,
-    civilizations::Culture,
+    civilizations::{Culture, VoyagePurpose},
     exotics::Recipe,
     gales::Spin,
+    godcraft::{self, ChanceReceipt, PullReceipt},
     journal::Brush,
     powers::{self, Age, BrushShape, Direction, Intensity, Power, PowerInput},
     runic_patterns::{Rule, Stamp},
@@ -60,7 +61,10 @@ pub enum Action {
     SpawnExotic(Recipe),
     Rune(Rule, Stamp),
     ClearRune,
+    ShepherdPull,
+    RuneOfChance,
     Found(Culture),
+    Naval(VoyagePurpose),
     Summon(CalamityKind),
     Ward,
     Drive,
@@ -89,6 +93,18 @@ pub enum ControlRequest {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NavalTap {
+    Inactive,
+    MissingTown,
+    Origin(u32),
+    Destination {
+        purpose: VoyagePurpose,
+        origin: u32,
+        destination: u32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActionResult {
     Changed(powers::PowerReceipt),
     Creature(u64),
@@ -97,7 +113,11 @@ pub enum ActionResult {
     Gale(GaleReceipt),
     RunesSeeded(u16),
     RunesCleared(bool),
+    Pulled(PullReceipt),
+    Chance(ChanceReceipt),
     Settlement(u32),
+    NavalOrigin(u32),
+    NavalLaunched(VoyagePurpose),
     Summoned(u32),
     Warded(u16),
     Afflicted(u64),
@@ -189,6 +209,7 @@ pub struct Hud {
     open: bool,
     direction: Direction,
     brush: Option<Brush>,
+    naval_origin: Option<u32>,
     paused: bool,
     accessibility_scale_tenths: Option<u8>,
 }
@@ -201,6 +222,7 @@ impl Default for Hud {
             open: true,
             direction: Direction::East,
             brush: None,
+            naval_origin: None,
             paused: true,
             accessibility_scale_tenths: None,
         }
@@ -340,6 +362,7 @@ fn entries(category: Category, paused: bool) -> Vec<Entry> {
                 "Rune parity",
             ),
             (Select(Action::ClearRune), "Clear rune"),
+            (Select(Action::RuneOfChance), "Chance rune"),
         ]
         .into_iter()
         .chain(
@@ -398,10 +421,15 @@ fn entries(category: Category, paused: bool) -> Vec<Entry> {
                 "Cinder shell",
             ),
             (Select(Action::SpawnExotic(Recipe::Suncrest)), "Suncrest"),
+            (Select(Action::ShepherdPull), "Shepherd"),
         ],
         Category::Towns => Culture::ALL
             .into_iter()
             .map(|c| (Select(Found(c)), c.name()))
+            .chain([
+                (Select(Action::Naval(VoyagePurpose::Migration)), "Migration"),
+                (Select(Action::Naval(VoyagePurpose::Raid)), "Raid"),
+            ])
             .collect(),
         Category::Ages => Age::ALL
             .into_iter()
@@ -469,6 +497,49 @@ impl Hud {
     /// action. A Point brush still gives a one-tile gale radius.
     pub fn gale_radius(self) -> u8 {
         self.brush().map_or(3, |b| b.radius.clamp(1, 7))
+    }
+
+    pub fn naval_origin(self) -> Option<u32> {
+        self.naval_origin
+    }
+
+    pub fn finish_naval(&mut self) {
+        self.naval_origin = None;
+    }
+
+    /// Stage an origin without changing the world, then emit a directed
+    /// command intent only for a distinct, currently inhabited destination.
+    /// Keep the selection on a failed launch so the player can retry.
+    pub fn naval_tap(&mut self, world: &World, x: u16, y: u16) -> NavalTap {
+        let Action::Naval(purpose) = self.selected else {
+            return NavalTap::Inactive;
+        };
+        let civ = world.civilizations();
+        let live = |id: u32| civ.towns().iter().any(|t| t.id == id && t.residents > 0);
+        if self.naval_origin.is_some_and(|id| !live(id)) {
+            self.finish_naval();
+        }
+        let Some(id) = world.cell(x, y).and_then(|_| {
+            civ.towns()
+                .iter()
+                .find(|t| (t.x, t.y) == (x, y) && t.residents > 0)
+                .map(|t| t.id)
+                .or_else(|| civ.owner_at(x, y).filter(|&id| live(id)))
+        }) else {
+            return NavalTap::MissingTown;
+        };
+        let Some(origin) = self.naval_origin else {
+            self.naval_origin = Some(id);
+            return NavalTap::Origin(id);
+        };
+        if origin == id {
+            return NavalTap::Origin(id);
+        }
+        NavalTap::Destination {
+            purpose,
+            origin,
+            destination: id,
+        }
     }
 
     fn brush_setting(self) -> Brush {
@@ -561,6 +632,15 @@ impl Hud {
         if self.open {
             for (i, &(target, label)) in visible.iter().enumerate() {
                 let text = match target {
+                    Target::Select(Action::Naval(purpose))
+                        if self.selected == Action::Naval(purpose) =>
+                    {
+                        if self.naval_origin.is_some() {
+                            "Pick arrival".into()
+                        } else {
+                            "Pick origin".into()
+                        }
+                    }
                     Target::Direction => match self.direction {
                         Direction::North => "Aim N",
                         Direction::East => "Aim E",
@@ -650,7 +730,12 @@ impl Hud {
                 }
                 self.page = 0;
             }
-            Target::Select(action) => self.selected = action,
+            Target::Select(action) => {
+                if self.selected != action || matches!(action, Action::Naval(_)) {
+                    self.finish_naval();
+                }
+                self.selected = action;
+            }
             Target::Command(cmd) => return HudHit::Command(cmd),
             Target::Direction => {
                 self.direction = match self.direction {
@@ -720,7 +805,12 @@ impl Hud {
         HudHit::Consumed
     }
 
-    pub fn dispatch(self, world: &mut World, x: u16, y: u16) -> Result<ActionResult, WorldError> {
+    pub fn dispatch(
+        &mut self,
+        world: &mut World,
+        x: u16,
+        y: u16,
+    ) -> Result<ActionResult, WorldError> {
         let old = world.cell(x, y).ok_or(WorldError::OutOfBounds)?;
         let tick = world.tick();
         Ok(match self.selected {
@@ -764,9 +854,27 @@ impl Hud {
                 ActionResult::RunesSeeded(world.seed_runes(origin, size, rule, stamp)?)
             }
             Action::ClearRune => ActionResult::RunesCleared(world.clear_runes()),
+            Action::ShepherdPull => ActionResult::Pulled(godcraft::shepherd_pull(world, x, y)?),
+            Action::RuneOfChance => ActionResult::Chance(godcraft::rune_of_chance(world, x, y)?),
             Action::Found(culture) => world
                 .found(culture, x, y)
                 .map_or(ActionResult::Rejected, ActionResult::Settlement),
+            Action::Naval(_) => match self.naval_tap(world, x, y) {
+                NavalTap::Origin(id) => ActionResult::NavalOrigin(id),
+                NavalTap::Destination {
+                    purpose,
+                    origin,
+                    destination,
+                } => {
+                    match purpose {
+                        VoyagePurpose::Migration => world.launch_voyage(origin, destination)?,
+                        VoyagePurpose::Raid => world.launch_raid(origin, destination)?,
+                    }
+                    self.finish_naval();
+                    ActionResult::NavalLaunched(purpose)
+                }
+                NavalTap::Inactive | NavalTap::MissingTown => ActionResult::Rejected,
+            },
             Action::Summon(kind) => ActionResult::Summoned(world.summon(kind, x, y)?),
             Action::Ward => {
                 let Some(id) = ward_target(world, x, y) else {
@@ -1636,5 +1744,174 @@ mod tests {
         assert!(matches!(result,ActionResult::Gale(r) if r.moved==1 && r.swept_contacts==0));
         let animal = w.bestiary().get(id).unwrap();
         assert_eq!((animal.x, animal.y), (17, 17));
+    }
+    #[test]
+    fn directed_sea_ui_stages_one_origin_and_rejects_invalid_native_launches() {
+        let pane = [420, 390];
+        let mut hud = Hud::default();
+        let mut w = World::new(21, Preset::BoxWorld, 32).unwrap();
+        let dry = EntropyCell {
+            material: EntropyMaterial::Soil,
+            vegetation_mu: 400,
+            ..EntropyCell::default()
+        };
+        for x in 4..=16 {
+            let c = if (7..=11).contains(&x) {
+                EntropyCell {
+                    material: EntropyMaterial::Sand,
+                    water_mu: 640,
+                    ..dry
+                }
+            } else {
+                dry
+            };
+            w.surface.set_cell(x, 10, c).unwrap();
+        }
+        let origin = w.found(Culture::Dawnfolk, 6, 10).unwrap();
+        let destination = w.found(Culture::Dawnfolk, 12, 10).unwrap();
+        let saved = w.canonical_bytes().unwrap();
+        assert_eq!(hud.naval_tap(&w, 6, 10), NavalTap::Inactive);
+        hit(
+            TargetMatching(|t| matches!(t, Target::Category(Category::Towns))),
+            &mut hud,
+            pane,
+        );
+        hit(
+            TargetMatching(|t| {
+                matches!(t, Target::Select(Action::Naval(VoyagePurpose::Migration)))
+            }),
+            &mut hud,
+            pane,
+        );
+        assert_eq!(hud.naval_tap(&w, 31, 31), NavalTap::MissingTown);
+        assert_eq!(hud.naval_origin(), None);
+        assert_eq!(
+            hud.dispatch(&mut w, 6, 10).unwrap(),
+            ActionResult::NavalOrigin(origin)
+        );
+        assert_eq!(hud.naval_tap(&w, 6, 10), NavalTap::Origin(origin));
+        assert_eq!(hud.naval_origin(), Some(origin));
+        assert_eq!(w.canonical_bytes().unwrap(), saved);
+        assert_eq!(
+            hud.naval_tap(&w, 12, 10),
+            NavalTap::Destination {
+                purpose: VoyagePurpose::Migration,
+                origin,
+                destination
+            }
+        );
+        assert_eq!(w.canonical_bytes().unwrap(), saved);
+        assert!(
+            matches!(
+                hud.dispatch(&mut w, 12, 10),
+                Err(WorldError::VoyageRejected(
+                    crate::civilizations::VoyageError::Supplies
+                ))
+            ),
+            "unsupplied origin must not launch"
+        );
+        assert_eq!(hud.naval_origin(), Some(origin));
+        assert_eq!(w.canonical_bytes().unwrap(), saved);
+        hit(
+            TargetMatching(|t| matches!(t, Target::Select(Action::Naval(VoyagePurpose::Raid)))),
+            &mut hud,
+            pane,
+        );
+        assert_eq!(hud.naval_origin(), None);
+        assert_eq!(
+            hud.dispatch(&mut w, 6, 10).unwrap(),
+            ActionResult::NavalOrigin(origin)
+        );
+        assert_eq!(
+            hud.naval_tap(&w, 12, 10),
+            NavalTap::Destination {
+                purpose: VoyagePurpose::Raid,
+                origin,
+                destination
+            }
+        );
+        assert!(
+            matches!(
+                hud.dispatch(&mut w, 12, 10),
+                Err(WorldError::VoyageRejected(
+                    crate::civilizations::VoyageError::NotAtWar
+                ))
+            ),
+            "peaceful towns cannot raid"
+        );
+        assert_eq!(w.canonical_bytes().unwrap(), saved);
+        hud.finish_naval();
+        assert_eq!(hud.naval_origin(), None);
+    }
+    #[test]
+    fn shepherd_and_chance_rune_hud_delegate_real_actor_and_terrain_work() {
+        fn paged(hud: &mut Hud, pane: [u16; 2], test: fn(Target) -> bool) {
+            for _ in 0..8 {
+                if hud
+                    .layout(pane)
+                    .unwrap()
+                    .buttons
+                    .iter()
+                    .any(|b| test(b.target))
+                {
+                    assert_eq!(hit(TargetMatching(test), hud, pane), HudHit::Consumed);
+                    return;
+                }
+                hit(TargetMatching(|t| matches!(t, Target::Next)), hud, pane);
+            }
+            panic!("paged godcraft action missing");
+        }
+        let mut hud = Hud::default();
+        let pane = [420, 390];
+        let seed = 22;
+        let mut world = World::new(seed, Preset::BoxWorld, 32).unwrap();
+        let (x, y) = (4..28)
+            .flat_map(|y| (4..28).map(move |x| (x, y)))
+            .find(|&(x, y)| godcraft::chance_kind(seed, 0, x, y) == godcraft::ChanceKind::Drizzle)
+            .unwrap();
+        let dry = EntropyCell {
+            material: EntropyMaterial::Soil,
+            vegetation_mu: 300,
+            ..EntropyCell::default()
+        };
+        world.surface.set_cell(x.into(), y.into(), dry).unwrap();
+        paged(&mut hud, pane, |t| {
+            matches!(t, Target::Select(Action::RuneOfChance))
+        });
+        assert_eq!(
+            hud.dispatch(&mut world, x, y).unwrap(),
+            ActionResult::Chance(ChanceReceipt {
+                kind: godcraft::ChanceKind::Drizzle,
+                changed: true
+            })
+        );
+        assert!(world.cell(x, y).unwrap().water_mu > 0);
+
+        hit(
+            TargetMatching(|t| matches!(t, Target::Category(Category::Life))),
+            &mut hud,
+            pane,
+        );
+        paged(&mut hud, pane, |t| {
+            matches!(t, Target::Select(Action::ShepherdPull))
+        });
+        let saved = world.canonical_bytes().unwrap();
+        assert!(hud.dispatch(&mut world, 31, 31).is_err());
+        assert_eq!(world.canonical_bytes().unwrap(), saved);
+        for x in 15..=19 {
+            world.surface.set_cell(x, 17, dry).unwrap();
+        }
+        let id = world.spawn(Kind::VerdantStag, 17, 17).unwrap();
+        assert_eq!(
+            hud.dispatch(&mut world, 19, 17).unwrap(),
+            ActionResult::Pulled(PullReceipt {
+                id,
+                from: (17, 17),
+                to: (18, 17)
+            })
+        );
+        let actor = world.bestiary().get(id).unwrap();
+        assert_eq!((actor.x, actor.y), (18, 17));
+        assert_eq!(world.tick(), 0);
     }
 }

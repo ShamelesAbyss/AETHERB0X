@@ -43,8 +43,12 @@ pub struct Scene {
     pub towns: usize,
     pub residents: usize,
     pub creatures: usize,
+    pub regular_creatures: usize,
+    pub exotic_creatures: usize,
+    pub colony_creatures: usize,
     pub age: Age,
     pub active_voyages: usize,
+    pub active_raids: usize,
     pub active_calamities: usize,
     pub terrain_samples: usize,
     pub wet_samples: usize,
@@ -58,14 +62,26 @@ pub struct Scene {
 pub fn scene(world: &World) -> Scene {
     let civ = world.civilizations();
     let creatures = world.bestiary().individuals();
+    let regular = creatures.len();
+    let exotic = world.exotics().map_or(0, |r| r.individuals().len());
+    let colony = world.population().map_or(0, |p| p.len());
+    let raids = civ
+        .voyages()
+        .iter()
+        .filter(|v| v.purpose == VoyagePurpose::Raid)
+        .count();
     let mut s = Scene {
         tick: world.tick(),
         side: world.side(),
         towns: civ.towns().iter().filter(|t| t.residents > 0).count(),
         residents: civ.workers().len(),
-        creatures: creatures.len(),
+        creatures: regular + exotic + colony,
+        regular_creatures: regular,
+        exotic_creatures: exotic,
+        colony_creatures: colony,
         age: world.age(),
         active_voyages: civ.voyages().len(),
+        active_raids: raids,
         active_calamities: world
             .calamities()
             .encounters()
@@ -97,6 +113,26 @@ pub fn scene(world: &World) -> Scene {
         mix(e.kind as u64);
         mix(u64::from(e.x));
         mix(u64::from(e.y));
+    }
+    if let Some(registry) = world.exotics() {
+        for specimen in registry.individuals() {
+            mix(0xe700_0000 | u64::from(specimen.id));
+            mix(specimen.recipe as u64);
+            mix(u64::from(specimen.x));
+            mix(u64::from(specimen.y));
+        }
+    }
+    if let Some(p) = world.population() {
+        mix(0xc010_0000 | colony as u64);
+        let stride = (p.assigned_rows().saturating_add(15) / 16).max(1);
+        for row in (0..p.assigned_rows()).step_by(stride) {
+            if let Some(actor) = p.actor(row as u32 + 1) {
+                mix(u64::from(actor.id));
+                mix(u64::from(actor.x));
+                mix(u64::from(actor.y));
+                mix(u64::from(actor.health));
+            }
+        }
     }
     let bins = usize::from(s.side).min(TERRAIN_SIDE);
     for row in 0..bins {
@@ -411,8 +447,8 @@ impl Observatory {
     pub fn json(&self, world: &World, max_bytes: usize) -> Result<String, ExportError> {
         let s = scene(world);
         let mut out=format!(
-            "{{\"schema\":\"aetherbox-observatory.v1\",\"scene\":{{\"tick\":{},\"side\":{},\"live_towns\":{},\"residents\":{},\"creatures\":{},\"observation_hash\":\"{:016x}\",\"age\":\"{}\",\"active_voyages\":{},\"active_calamities\":{},\"terrain_sample\":{{\"method\":\"fixed_evenly_spaced_centers\",\"count\":{},\"wet\":{},\"fire\":{},\"lava\":{},\"vegetation\":{}}}}},\"oracle\":{{\"retained_rows\":{},\"total_records\":{},\"latest_completed_tick\":",
-            s.tick,s.side,s.towns,s.residents,s.creatures,s.observation_hash,s.age.name(),s.active_voyages,s.active_calamities,s.terrain_samples,s.wet_samples,
+            "{{\"schema\":\"aetherbox-observatory.v1\",\"scene\":{{\"tick\":{},\"side\":{},\"live_towns\":{},\"residents\":{},\"creatures\":{},\"creature_registries\":{{\"standard\":{},\"exotic\":{},\"colony\":{}}},\"observation_hash\":\"{:016x}\",\"age\":\"{}\",\"active_voyages\":{},\"active_raids\":{},\"active_calamities\":{},\"terrain_sample\":{{\"method\":\"fixed_evenly_spaced_centers\",\"count\":{},\"wet\":{},\"fire\":{},\"lava\":{},\"vegetation\":{}}}}},\"oracle\":{{\"retained_rows\":{},\"total_records\":{},\"latest_completed_tick\":",
+            s.tick,s.side,s.towns,s.residents,s.creatures,s.regular_creatures,s.exotic_creatures,s.colony_creatures,s.observation_hash,s.age.name(),s.active_voyages,s.active_raids,s.active_calamities,s.terrain_samples,s.wet_samples,
             s.fire_samples,s.lava_samples,s.vegetation_samples,self.oracle.len(),self.oracle.total_recorded());
         if let Some(latest) = self.oracle.latest() {
             let _ = write!(out, "{}", latest.tick);
@@ -533,6 +569,29 @@ mod tests {
             .unwrap();
         assert!(w.spawn(spawn.0, spawn.1, spawn.2).is_ok());
         w
+    }
+
+    #[test]
+    fn colony_counts_are_real_without_charging_an_actor_scan_per_tick() {
+        let mut world = World::new(4507, crate::Preset::BoxWorld, 64).unwrap();
+        let before = scene(&world);
+        assert_eq!(before.creatures, 0);
+        assert_eq!(world.populate(128).unwrap(), 128);
+        let scene = scene(&world);
+        assert_eq!(
+            (
+                scene.creatures,
+                scene.colony_creatures,
+                scene.exotic_creatures,
+                scene.regular_creatures
+            ),
+            (128, 128, 0, 0)
+        );
+        assert_ne!(before.observation_hash, scene.observation_hash);
+        assert!(Observatory::new()
+            .json(&world, MAX_BYTES)
+            .unwrap()
+            .contains("\"colony\":128"));
     }
 
     #[test]
