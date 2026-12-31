@@ -319,6 +319,7 @@ pub struct Journal {
     seed: u64,
     preset: Preset,
     side: u16,
+    ruleset: crate::Ruleset,
     tick: u64,
     entries: Vec<Entry>,
     imports: usize,
@@ -337,15 +338,29 @@ pub(crate) struct JournalDescriptor {
 
 impl Journal {
     pub fn new(seed: u64, preset: Preset, side: u16) -> Result<Self, JournalError> {
+        Self::new_with_ruleset(seed, preset, side, crate::Ruleset::V010)
+    }
+
+    pub fn new_with_ruleset(
+        seed: u64,
+        preset: Preset,
+        side: u16,
+        ruleset: crate::Ruleset,
+    ) -> Result<Self, JournalError> {
         check_budget(side, 0)?;
         Ok(Self {
             seed,
             preset,
             side,
+            ruleset,
             tick: 0,
             entries: Vec::new(),
             imports: 0,
         })
+    }
+
+    pub fn ruleset(&self) -> crate::Ruleset {
+        self.ruleset
     }
 
     pub fn tick(&self) -> u64 {
@@ -386,8 +401,13 @@ impl Journal {
     }
 
     fn same_session(&self, world: &World) -> Result<(), JournalError> {
-        if (world.seed(), world.preset, world.side(), world.tick())
-            != (self.seed, self.preset, self.side, self.tick)
+        if (
+            world.seed(),
+            world.preset,
+            world.side(),
+            world.tick(),
+            world.ruleset(),
+        ) != (self.seed, self.preset, self.side, self.tick, self.ruleset)
         {
             return Err(JournalError::WorldMismatch);
         }
@@ -433,11 +453,11 @@ impl Journal {
 
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(encoded_len(self.entries.len(), self.imports));
-        out.extend_from_slice(journal_magic(&self.entries, self.imports));
+        out.extend_from_slice(journal_magic(self.ruleset, &self.entries, self.imports));
         out.extend_from_slice(&self.seed.to_le_bytes());
         out.extend_from_slice(&self.side.to_le_bytes());
         out.push(encode_enum(&PRESETS, self.preset));
-        out.push(0);
+        out.push(self.ruleset as u8);
         out.extend_from_slice(&self.tick.to_le_bytes());
         out.extend_from_slice(&(self.entries.len() as u32).to_le_bytes());
         for &e in &self.entries {
@@ -478,7 +498,12 @@ impl Journal {
     /// input cannot alter the caller's current World or disk copy.
     pub fn reopen(bytes: &[u8]) -> Result<(Self, World), JournalError> {
         let journal = Self::decode(bytes)?;
-        let mut world = World::new(journal.seed, journal.preset, journal.side)?;
+        let mut world = World::new_with_ruleset(
+            journal.seed,
+            journal.preset,
+            journal.side,
+            journal.ruleset,
+        )?;
         for &e in &journal.entries {
             while world.tick() < e.tick {
                 world.advance()?;
@@ -495,8 +520,12 @@ impl Journal {
     fn decode(bytes: &[u8]) -> Result<Self, JournalError> {
         if !(HEADER + CHECKSUM..=MAX_BYTES).contains(&bytes.len())
             || !matches!(&bytes[..4], b"ABJ1" | b"ABJ2" | b"ABJ3" | b"ABJ4" | b"ABJ5" | b"ABJ6" | b"ABJ7" | b"ABJ8")
-            || bytes[15] != 0
         {
+            return Err(JournalError::Envelope);
+        }
+        let ruleset = crate::Ruleset::from_byte(bytes[15]).ok_or(JournalError::Envelope)?;
+        let is_v020 = &bytes[..4] == b"ABJ8";
+        if is_v020 != (ruleset == crate::Ruleset::V020) {
             return Err(JournalError::Envelope);
         }
         let imports_allowed = &bytes[..4] != b"ABJ1";
@@ -559,13 +588,16 @@ impl Journal {
             if e.tick < prev_tick || e.tick > tick {
                 return Err(JournalError::InvalidRecord);
             }
+            if ruleset == crate::Ruleset::V010 && matches!(e.command, Command::NavalSiege { .. }) {
+                return Err(JournalError::InvalidRecord);
+            }
             prev_tick = e.tick;
             check_command(e.command, side)?;
             entries.push(e);
         }
         if pos != end
             || imports != expected_imports
-            || journal_magic(&entries, imports) != &bytes[..4]
+            || journal_magic(ruleset, &entries, imports) != &bytes[..4]
         {
             return Err(JournalError::Envelope);
         }
@@ -573,6 +605,7 @@ impl Journal {
             seed,
             preset,
             side,
+            ruleset,
             tick,
             entries,
             imports,
@@ -580,12 +613,13 @@ impl Journal {
     }
 }
 
-// The highest feature marker must be present. In particular, deleting the
-// order later in a realm cannot downgrade its accepted command history.
-fn journal_magic(entries: &[Entry], imports: usize) -> &'static [u8; 4] {
-    if entries
-        .iter()
-        .any(|e| matches!(e.command, Command::NavalSiege { .. }))
+// The highest feature marker must be present. V020 worlds always write ABJ8
+// (even with zero commands) so ruleset selection never depends on first power use.
+fn journal_magic(ruleset: crate::Ruleset, entries: &[Entry], imports: usize) -> &'static [u8; 4] {
+    if ruleset == crate::Ruleset::V020
+        || entries
+            .iter()
+            .any(|e| matches!(e.command, Command::NavalSiege { .. }))
     {
         b"ABJ8"
     } else if entries.iter().any(|e| matches!(e.command, Command::Siltweave(_))) {

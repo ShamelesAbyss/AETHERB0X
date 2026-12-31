@@ -1,0 +1,7 @@
+Tile 3, 21 · Snapshot tick 2
+
+Terrain · Sand
+Elevation: 2 cm
+Water: 55  ·  Lava: 0  ·  Ice: 0
+Temperature (simulation tenths): 210
+Soil moisture: 369  ·  Vegetation: 0

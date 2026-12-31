@@ -146,6 +146,7 @@ pub(crate) fn reopen_world_with_journal(
         seed: binding.seed,
         preset: identity.preset(),
         side: binding.side,
+        ruleset: crate::Ruleset::V010,
         nexus,
         last_nexus_digest: stamp.consumed_digest(),
         clock: core.capsule.ground.clock,

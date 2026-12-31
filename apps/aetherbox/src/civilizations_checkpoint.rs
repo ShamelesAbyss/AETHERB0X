@@ -184,7 +184,8 @@ impl Civilizations {
     pub(super) fn encode_civic_substrate(&self) -> Result<Vec<u8>> {
         // There is no staged typed migrant owner/witness. Even the detached
         // caravan substrate path must not hide a paid civic migration.
-        if self.has_migration_history()
+        if self.ruleset != crate::Ruleset::V010
+            || self.has_migration_history()
             || self.construction.iter().any(Option::is_some)
             || self
                 .fortified

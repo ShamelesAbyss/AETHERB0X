@@ -128,6 +128,26 @@ pub enum FarmhandError {
     Unchanged,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Ruleset {
+    /// Official v0.1.0 simulation rules (ABJ1–ABJ7, header byte 15 = 0).
+    #[default]
+    V010 = 0,
+    /// Milestone 3/4 Living Civilizations & God Tools rules (ABJ8, header byte 15 = 1).
+    V020 = 1,
+}
+
+impl Ruleset {
+    pub fn from_byte(b: u8) -> Option<Self> {
+        match b {
+            0 => Some(Self::V010),
+            1 => Some(Self::V020),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum WorldError {
     CivicExpansionUnchanged,
@@ -161,6 +181,7 @@ pub enum WorldError {
     CropRejected(crop_plots::CropError),
     FarmhandRejected(FarmhandError),
     FortRejected(civilizations::FortError),
+    RulesetMismatch,
     StudioRejected(specimen_studio::StudioError),
     Atlas(AtlasError),
     Entropy(EntropyError),
@@ -252,6 +273,7 @@ pub struct World {
     seed: u64,
     preset: Preset,
     side: u16,
+    ruleset: Ruleset,
     nexus: NexusEngine,
     last_nexus_digest: Option<u64>,
     clock: ChronosWorld,
@@ -309,15 +331,42 @@ pub const FOOTBRIDGE_WOOD: u16 = 2;
 
 impl World {
     pub fn new(seed: u64, preset: Preset, side: u16) -> Result<Self, WorldError> {
+        Self::new_with_ruleset(seed, preset, side, Ruleset::V010)
+    }
+
+    pub fn new_with_ruleset(
+        seed: u64,
+        preset: Preset,
+        side: u16,
+        ruleset: Ruleset,
+    ) -> Result<Self, WorldError> {
         if !(16..=128).contains(&side) {
             return Err(WorldError::InvalidSide);
         }
-        Self::new_native_realm(seed, preset, side)
+        Self::new_native_realm_with_ruleset(seed, preset, side, ruleset)
+    }
+
+    pub fn ruleset(&self) -> Ruleset {
+        self.ruleset
+    }
+
+    pub fn encode_calamity_checkpoint(&self) -> Result<Vec<u8>, calamity_tape::TapeError> {
+        self.calamities.encode()
     }
 
     // The private qualification path can enter the stock exact-256 profile.
     // Public World/ABJ/Android construction retains the existing limits.
+    #[cfg(test)]
     fn new_native_realm(seed: u64, preset: Preset, side: u16) -> Result<Self, WorldError> {
+        Self::new_native_realm_with_ruleset(seed, preset, side, Ruleset::V010)
+    }
+
+    fn new_native_realm_with_ruleset(
+        seed: u64,
+        preset: Preset,
+        side: u16,
+        ruleset: Ruleset,
+    ) -> Result<Self, WorldError> {
         if !checkpoint_sections::supports_stage_side(side) {
             return Err(WorldError::InvalidSide);
         }
@@ -356,6 +405,7 @@ impl World {
             seed,
             preset,
             side,
+            ruleset,
             nexus,
             last_nexus_digest: None,
             clock,
@@ -369,12 +419,12 @@ impl World {
             age_cycle: None,
             sounds: VecDeque::new(),
             next_sound_id: 1,
-            civilizations: civilizations::Civilizations::new(seed, side),
+            civilizations: civilizations::Civilizations::new_with_ruleset(seed, side, ruleset),
             previous_animals: BTreeMap::new(),
             previous_exotics: BTreeMap::new(),
             previous_boats: BTreeMap::new(),
             previous_workers: BTreeMap::new(),
-            calamities: calamity_tape::CalamityTape::new(side)
+            calamities: calamity_tape::CalamityTape::new_with_ruleset(side, ruleset)
                 .map_err(|_| WorldError::InvalidSide)?,
             extinctions: VecDeque::new(),
             charters: BTreeMap::new(),
@@ -1900,6 +1950,9 @@ impl World {
     }
 
     pub fn launch_siege(&mut self, origin: u32, destination: u32) -> Result<(), WorldError> {
+        if self.ruleset != Ruleset::V020 {
+            return Err(WorldError::RulesetMismatch);
+        }
         let surface = &self.surface;
         self.civilizations
             .launch_siege(origin, destination, |x, y| {
@@ -2311,42 +2364,47 @@ impl World {
             })
             .collect();
         let surface = &self.surface;
-        let defender_hits = self.calamities.step_with_defenders(
-            tick,
-            |x, y| surface.get_cell(i32::from(x), i32::from(y)),
-            &defenders,
-        );
-        for hit in defender_hits {
-            if self
-                .civilizations
-                .apply_calamity_hit(hit.worker_id, hit.damage, hit.boss_id)
-            {
-                self.note_sound(0, soundscape::EventKind::Conflict);
-            }
-        }
-        if tick % 4 == 0 && !self.calamities().encounters().is_empty() {
-            let counter_volley = self.civilizations.workers().iter().find_map(|w| {
-                if w.hp == 0 || self.civilizations.worker_away(w.id) {
-                    return None;
-                }
-                let fortified = self.civilizations.is_fortified(w.town);
-                if !fortified && w.job != civilizations::Job::Patrol {
-                    return None;
-                }
-                let attack = self
+        if self.ruleset == Ruleset::V020 {
+            let defender_hits = self.calamities.step_with_defenders(
+                tick,
+                |x, y| surface.get_cell(i32::from(x), i32::from(y)),
+                &defenders,
+            );
+            for hit in defender_hits {
+                if self
                     .civilizations
-                    .towns()
+                    .apply_calamity_hit(hit.worker_id, hit.damage, hit.boss_id)
+                {
+                    self.note_sound(0, soundscape::EventKind::Conflict);
+                }
+            }
+            if tick % 4 == 0 && !self.calamities().encounters().is_empty() {
+                let candidates: Vec<_> = self
+                    .civilizations
+                    .workers()
                     .iter()
-                    .find(|t| t.id == w.town)?
-                    .culture
-                    .traits()
-                    .attack;
-                let range = if fortified { 10 } else { 5 };
-                Some((w.x, w.y, attack, range))
-            });
-            if let Some((wx, wy, attack, range)) = counter_volley {
-                if let Some((boss_id, dealt)) =
-                    self.calamities.defender_strike(wx, wy, attack, range)
+                    .filter_map(|w| {
+                        if w.hp == 0 || self.civilizations.worker_away(w.id) {
+                            return None;
+                        }
+                        let fortified = self.civilizations.is_fortified(w.town);
+                        if !fortified && w.job != civilizations::Job::Patrol {
+                            return None;
+                        }
+                        let attack = self
+                            .civilizations
+                            .towns()
+                            .iter()
+                            .find(|t| t.id == w.town)?
+                            .culture
+                            .traits()
+                            .attack;
+                        let range = if fortified { 10 } else { 5 };
+                        Some((w.id, w.x, w.y, attack, range))
+                    })
+                    .collect();
+                if let Some((boss_id, wx, wy, dealt)) =
+                    self.calamities.best_defender_strike(&candidates)
                 {
                     if dealt > 0.0 {
                         self.record_fx(
@@ -2359,6 +2417,9 @@ impl World {
                     }
                 }
             }
+        } else {
+            self.calamities
+                .step(tick, |x, y| surface.get_cell(i32::from(x), i32::from(y)));
         }
         // Ignition requests come from the engine's projectile outcome or expiry,
         // not from a guessed render position. Limit max per authoritative tick.
@@ -2599,6 +2660,10 @@ impl World {
             out.extend_from_slice(&ticket.source.to_le_bytes());
             out.extend_from_slice(&ticket.worker.to_le_bytes());
             out.extend_from_slice(&ticket.last_tick.to_le_bytes());
+        }
+        if self.ruleset != Ruleset::V010 {
+            out.extend_from_slice(b"RULE");
+            out.push(self.ruleset as u8);
         }
         Ok(out)
     }

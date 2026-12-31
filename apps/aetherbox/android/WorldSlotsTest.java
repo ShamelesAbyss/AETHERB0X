@@ -89,7 +89,25 @@ public final class WorldSlotsTest {
                 ==WorldSlots.CheckpointStatus.RECOVERY;
         assert WorldSlots.checkpointStatus(v7WithCard,v7WithCard.length-1)
                 ==WorldSlots.CheckpointStatus.RECOVERY;
-        byte[] unsupported=v7.clone();unsupported[3]='8';
+        // ABJ8 requires explicit ruleset byte 1 (V020) and permits count == 0.
+        byte[] emptyV8=header(11L,3);emptyV8[3]='8';emptyV8[15]=1;
+        byte[] v8=v7.clone();v8[3]='8';v8[15]=1;v8[28+8]=51;
+        byte[] v8WithCard=v7WithCard.clone();v8WithCard[3]='8';v8WithCard[15]=1;v8WithCard[28+8]=51;
+        for (byte[] fixture : new byte[][] {emptyV8,v8,v8WithCard}) {
+            Files.write(reopened.path(beta).toPath(),fixture);
+            assert reopened.list().stream().anyMatch(e->e.id.equals(beta)&&!e.recover);
+            assert !WorldSlots.canUseLocalCache(fixture);
+            assert Arrays.equals(Files.readAllBytes(reopened.path(beta).toPath()),fixture);
+        }
+        byte[] badV8Rule0=v8.clone();badV8Rule0[15]=0;
+        byte[] badV8Rule2=v8.clone();badV8Rule2[15]=2;
+        assert WorldSlots.checkpointStatus(badV8Rule0,badV8Rule0.length)==WorldSlots.CheckpointStatus.RECOVERY;
+        assert WorldSlots.checkpointStatus(badV8Rule2,badV8Rule2.length)==WorldSlots.CheckpointStatus.RECOVERY;
+        assert WorldSlots.checkpointStatus(v8WithCard,v8WithCard.length-1)==WorldSlots.CheckpointStatus.RECOVERY;
+        byte[] badV1Rule1=header(11L,3);badV1Rule1[15]=1;
+        assert WorldSlots.checkpointStatus(badV1Rule1,badV1Rule1.length)==WorldSlots.CheckpointStatus.RECOVERY;
+        assert !WorldSlots.canUseLocalCache(badV1Rule1);
+        byte[] unsupported=v8.clone();unsupported[3]='9';
         Files.write(reopened.path(beta).toPath(),unsupported);
         assert reopened.list().stream().anyMatch(e->e.id.equals(beta)
                 &&e.status==WorldSlots.CheckpointStatus.NEWER_FORMAT&&e.recover);
@@ -108,10 +126,11 @@ public final class WorldSlotsTest {
         for(String arg:args){
             Path nativeOutput=Path.of(arg);
             byte[] fromNative=Files.readAllBytes(nativeOutput);
-            assert fromNative[3]=='3'||fromNative[3]=='4'||fromNative[3]=='5'||fromNative[3]=='6'||fromNative[3]=='7';
+            assert fromNative[3]>='1'&&fromNative[3]<='8';
             Files.write(reopened.path(beta).toPath(),fromNative);
-            assert reopened.list().stream().anyMatch(e->e.id.equals(beta)&&!e.recover);
-            byte[] retained=Files.readAllBytes(reopened.path(beta).toPath());
+            WorldSlots reopenedFresh=new WorldSlots(root.toFile());
+            assert reopenedFresh.list().stream().anyMatch(e->e.id.equals(beta)&&!e.recover);
+            byte[] retained=Files.readAllBytes(reopenedFresh.path(beta).toPath());
             assert Arrays.equals(fromNative,retained);
             Files.write(Path.of(arg+".shelf-roundtrip"),retained);
         }
