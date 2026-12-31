@@ -3152,4 +3152,107 @@ mod close_wildlife_tests {
         assert!((1..=256).contains(&count));
         assert_eq!(state, world.canonical_bytes().unwrap());
     }
+
+    #[test]
+    fn m4_real_input_path_drawer_magma_drive_burst_release() {
+        use crate::calamities::CalamityKind;
+        use crate::hud::{Action, Category};
+        let pane = [540u16, 720u16];
+        let mut w =
+            World::new_with_ruleset(404, Preset::BoxWorld, 48, crate::Ruleset::V020).unwrap();
+        let mut j =
+            Journal::new_with_ruleset(404, Preset::BoxWorld, 48, crate::Ruleset::V020).unwrap();
+        // Prepare dry timber near magma site and solid ground for Cindercoil.
+        for (x, y) in [(14u16, 15u16), (14, 16), (15, 16), (24, 20)] {
+            j.commit(
+                &mut w,
+                Command::Terrain {
+                    x,
+                    y,
+                    tool: crate::Tool::Paint(eidolith::entropy::EntropyMaterial::Soil),
+                },
+            )
+            .unwrap();
+        }
+        j.commit(
+            &mut w,
+            Command::Terrain {
+                x: 14,
+                y: 15,
+                tool: crate::Tool::Paint(eidolith::entropy::EntropyMaterial::Timber),
+            },
+        )
+        .unwrap();
+        let Receipt::Summoned(cinder) = j
+            .commit(
+                &mut w,
+                Command::Summon {
+                    kind: CalamityKind::Cindercoil,
+                    x: 24,
+                    y: 20,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("expected Cindercoil");
+        };
+        let camera = Camera::fit(w.side(), pane);
+        let mut ui = WorldUi::default();
+        let tile_screen = |x: u16, y: u16| {
+            let o = camera.origin(pane);
+            let p = camera.pitch();
+            [o[0] + (x as f32 + 0.5) * p, o[1] + (y as f32 + 0.5) * p]
+        };
+
+        // Switching across all 6 categories writes zero journal entries.
+        let before_tabs = j.encode();
+        for cat in Category::ALL {
+            let pt = ui.hud.category_center(pane, cat).expect("category button");
+            assert_eq!(ui.tap(&mut w, &mut j, camera, pane, pt).unwrap(), Tap::Consumed);
+        }
+        assert_eq!(j.encode(), before_tabs);
+
+        let select_action = |ui: &mut WorldUi, w: &mut World, j: &mut Journal, action: Action| {
+            let pre = j.encode();
+            for _ in 0..8 {
+                if let Some(pt) = ui.hud.action_center(pane, action) {
+                    assert_eq!(ui.tap(w, j, camera, pane, pt).unwrap(), Tap::Consumed);
+                    assert_eq!(j.encode(), pre, "selecting tool wrote journal entries");
+                    return;
+                }
+                let next = ui.hud.next_page_center(pane).expect("expected drawer Next button");
+                assert_eq!(ui.tap(w, j, camera, pane, next).unwrap(), Tap::Consumed);
+                assert_eq!(j.encode(), pre, "paging drawer wrote journal entries");
+            }
+            panic!("action {action:?} not found across drawer pages");
+        };
+
+        // Select MagmaVent through real drawer tabs + pagination, tap tile (14, 16).
+        let pt = ui.hud.category_center(pane, Category::Weather).unwrap();
+        assert_eq!(ui.tap(&mut w, &mut j, camera, pane, pt).unwrap(), Tap::Consumed);
+        select_action(&mut ui, &mut w, &mut j, Action::MagmaVent);
+        let res = ui.tap(&mut w, &mut j, camera, pane, tile_screen(14, 16)).unwrap();
+        assert!(matches!(res, Tap::Action(Receipt::MagmaVent(r)) if r.changed >= 1));
+        assert!(ui.last_outcome().is_some_and(|o| o.accepted && o.summary.contains("Magma vent")));
+
+        // Select Drive -> possess Cindercoil -> CalamityBurst -> cooldown reject -> ReleaseControl.
+        let pt = ui.hud.category_center(pane, Category::Inspect).unwrap();
+        assert_eq!(ui.tap(&mut w, &mut j, camera, pane, pt).unwrap(), Tap::Consumed);
+        select_action(&mut ui, &mut w, &mut j, Action::Drive);
+        let drove = ui.tap(&mut w, &mut j, camera, pane, tile_screen(24, 20)).unwrap();
+        assert_eq!(drove, Tap::Action(Receipt::Driven));
+        select_action(&mut ui, &mut w, &mut j, Action::CalamityBurst);
+        let burst = ui.tap(&mut w, &mut j, camera, pane, tile_screen(26, 20)).unwrap();
+        assert_eq!(burst, Tap::Action(Receipt::CalamityBurst(3)));
+        let after_burst = j.encode();
+        // Immediate second burst is rejected by cooldown with zero journal mutation.
+        let _ = ui.tap(&mut w, &mut j, camera, pane, tile_screen(26, 20));
+        assert_eq!(j.encode(), after_burst);
+        assert!(ui.last_outcome().is_some_and(|o| !o.accepted));
+
+        select_action(&mut ui, &mut w, &mut j, Action::ReleaseControl);
+        let released = ui.tap(&mut w, &mut j, camera, pane, tile_screen(24, 20)).unwrap();
+        assert_eq!(released, Tap::Action(Receipt::Released));
+        assert!(w.calamities().encounters().iter().all(|e| e.boss.id != cinder || e.drive_intent().is_none()));
+    }
 }

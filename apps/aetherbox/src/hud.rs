@@ -525,9 +525,14 @@ pub fn ward_target(world: &World, x: u16, y: u16) -> Option<u32> {
     boss_target(world, x, y, None)
 }
 
-/// Live Flintskitter or Cindercoil can be driven and aimed lawfully.
+/// Live Flintskitter (and Cindercoil under v0.2.0) can be driven and aimed lawfully.
 pub fn drive_target(world: &World, x: u16, y: u16) -> Option<u32> {
-    boss_target(world, x, y, None)
+    let filter = if world.ruleset() == crate::Ruleset::V020 {
+        None
+    } else {
+        Some(CalamityKind::Flintskitter)
+    };
+    boss_target(world, x, y, filter)
 }
 
 fn boss_target(world: &World, x: u16, y: u16, kind: Option<CalamityKind>) -> Option<u32> {
@@ -1394,6 +1399,27 @@ impl Hud {
 
     pub fn selected(self) -> Action {
         self.selected
+    }
+    #[cfg(test)]
+    pub(crate) fn category_center(self, pane: [u16; 2], cat: Category) -> Option<[f32; 2]> {
+        self.layout(pane)?.buttons.into_iter().find_map(|b| {
+            matches!(b.target, Target::Category(c) if c == cat)
+                .then_some([b.rect.x as f32 + b.rect.w as f32 * 0.5, b.rect.y as f32 + b.rect.h as f32 * 0.5])
+        })
+    }
+    #[cfg(test)]
+    pub(crate) fn action_center(self, pane: [u16; 2], action: Action) -> Option<[f32; 2]> {
+        self.layout(pane)?.buttons.into_iter().find_map(|b| {
+            matches!(b.target, Target::Select(a) if a == action)
+                .then_some([b.rect.x as f32 + b.rect.w as f32 * 0.5, b.rect.y as f32 + b.rect.h as f32 * 0.5])
+        })
+    }
+    #[cfg(test)]
+    pub(crate) fn next_page_center(self, pane: [u16; 2]) -> Option<[f32; 2]> {
+        self.layout(pane)?.buttons.into_iter().find_map(|b| {
+            matches!(b.target, Target::Next)
+                .then_some([b.rect.x as f32 + b.rect.w as f32 * 0.5, b.rect.y as f32 + b.rect.h as f32 * 0.5])
+        })
     }
     pub fn set_paused(&mut self, paused: bool) {
         self.cancel_wardglint();
@@ -3071,12 +3097,11 @@ impl Hud {
                 ActionResult::Warded(world.ward(id, x, y)?)
             }
             Action::Drive => {
-                if world
-                    .calamities()
-                    .encounters()
-                    .iter()
-                    .any(|e| e.boss.action_state != BossActionState::Defeated)
-                {
+                let v020 = world.ruleset() == crate::Ruleset::V020;
+                if world.calamities().encounters().iter().any(|e| {
+                    e.boss.action_state != BossActionState::Defeated
+                        && (v020 || e.kind == CalamityKind::Flintskitter)
+                }) {
                     ActionResult::Control(ControlRequest::DriveTile { x, y })
                 } else {
                     ActionResult::Rejected
@@ -3732,7 +3757,7 @@ mod tests {
     fn ward_and_affliction_tools_act_only_on_live_world_targets() {
         let pane = [420, 390];
         let mut hud = Hud::default();
-        let mut w = World::new(21, Preset::BoxWorld, 64).unwrap();
+        let mut w = World::new_with_ruleset(21, Preset::BoxWorld, 64, crate::Ruleset::V020).unwrap();
         let life = hit(
             TargetMatching(|t| matches!(t, Target::Category(Category::Life))),
             &mut hud,
@@ -3890,7 +3915,7 @@ mod tests {
     fn drive_controls_only_resolve_live_flintskitter_and_return_typed_intents() {
         let pane = [420, 390];
         let mut hud = Hud::default();
-        let mut w = World::new(21, Preset::BoxWorld, 64).unwrap();
+        let mut w = World::new_with_ruleset(21, Preset::BoxWorld, 64, crate::Ruleset::V020).unwrap();
         for (x, y) in [(23, 23), (44, 44)] {
             w.surface
                 .set_cell(
