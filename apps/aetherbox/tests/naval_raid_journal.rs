@@ -145,6 +145,22 @@ fn journal_cold_fork_proves_raid_landing_vs_ceasefire_return() {
     }
     assert_eq!(warm.civilizations().voyages()[0].position, (12, 16));
 
+    // Real, publicly paid crossing: the previous and current observations
+    // lie on wetted cells authored by ordinary tools, with no private edits.
+    let pane = [768, 768];
+    let camera = aetherbox::view::Camera::fit(SIDE, pane);
+    let exact = warm.canonical_bytes().unwrap();
+    let mut foam = Vec::new();
+    assert_eq!(warm.previous_boat_tile(id), Some((11, 16)));
+    let wake = aetherbox::voyage_wakes::append(&warm, camera, pane, 1.0, &mut foam);
+    assert_eq!(wake.boats, 1);
+    assert!((2..=8).contains(&wake.quads));
+    assert_eq!(warm.canonical_bytes().unwrap(), exact);
+    assert!(foam.iter().all(|q| q.x0 >= 11.0 * 24.0
+        && q.x1 <= 13.0 * 24.0
+        && q.y0 >= 16.0 * 24.0
+        && q.y1 <= 17.0 * 24.0));
+
     let fork = journal.encode();
     let (mut cold_j, mut cold) = Journal::reopen(&fork).unwrap();
     let (mut truce_j, mut truce) = Journal::reopen(&fork).unwrap();
@@ -188,6 +204,12 @@ fn journal_cold_fork_proves_raid_landing_vs_ceasefire_return() {
     assert_eq!(journal.encode(), cold_j.encode());
     assert!(warm.civilizations().voyages().is_empty());
     assert!(truce.civilizations().voyages().is_empty());
+    foam.clear();
+    assert_eq!(
+        aetherbox::voyage_wakes::append(&warm, camera, pane, 1.0, &mut foam).boats,
+        0
+    );
+    assert!(foam.is_empty());
     let warm_worker = warm
         .civilizations()
         .workers()
