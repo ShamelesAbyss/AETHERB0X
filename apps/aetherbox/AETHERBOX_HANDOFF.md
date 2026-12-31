@@ -186,3 +186,14 @@ cover edge clipping, bounded whole-front emission, and no simulation
 mutation. At ticks 0 and 4, offscreen software Vulkan shadow-only ablation
 changed 262 pixels each, with no changes outside the projected shadows.
 The compared packets held camera, world state, and all other layers fixed.
+
+Internal staged captures now carry three additional independently bound
+sections: AXC1 owner clock, ARH1 farm/settler/weather receipt history,
+and CFH1 bounded native civic flight history. ARH1 preserves actual
+expired receipts rather than requiring historical actor IDs to still
+exist. CFH1 keeps the last 128 observations and its verified observed
+count; it does not recreate an inaccessible stock lifetime counter.
+An integrated live rain capture restored its actual receipts and matched
+the native NEXUS and civic observation records. Strict all-target Clippy,
+12 focused staged tests and the two civic flight tests passed. These
+sections are still not wired to public Android save slots.

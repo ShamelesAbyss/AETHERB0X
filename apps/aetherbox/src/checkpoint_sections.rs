@@ -36,10 +36,13 @@ pub enum SectionTag {
     /// acceptance is not validation and must not activate a calamity.
     CalamityTranscript = 14,
     EraHistory = 15,
+    NexusCursor = 16,
+    RealmHistory = 17,
+    CivicFlight = 18,
 }
 
 impl SectionTag {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 18] = [
         Self::GroundCivicAge,
         Self::BiomeSubstrate,
         Self::AtlasOverrides,
@@ -55,6 +58,9 @@ impl SectionTag {
         Self::Industry,
         Self::CalamityTranscript,
         Self::EraHistory,
+        Self::NexusCursor,
+        Self::RealmHistory,
+        Self::CivicFlight,
     ];
     pub const REQUIRED: [Self; 3] = [
         Self::GroundCivicAge,
@@ -90,6 +96,12 @@ impl SectionTag {
             Self::Industry => (12, 12 + 12 * 3 * 24),
             Self::CalamityTranscript => (4, 256 * 1024),
             Self::EraHistory => (36, 36 + 32 * 10),
+            Self::NexusCursor => (
+                crate::nexus_cursor::CURSOR_BYTES,
+                crate::nexus_cursor::CURSOR_BYTES,
+            ),
+            Self::RealmHistory => (30, crate::staged_realm_history::MAX_BYTES),
+            Self::CivicFlight => (36, crate::civilizations::MAX_CIVIC_HISTORY_BYTES),
         };
         (min..=max).contains(&len)
             && match self {

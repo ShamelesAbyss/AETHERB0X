@@ -41,6 +41,7 @@ pub mod specimen_gallery;
 pub mod specimen_studio;
 pub mod staged_land_owners;
 pub mod staged_life_owners;
+pub mod staged_realm_history;
 pub mod staged_world_checkpoint;
 pub mod studio;
 pub mod studio_species_page;

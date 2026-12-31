@@ -1,6 +1,6 @@
 //! Internal producer and partial core reader for bounded live owners.
 //! This stages data only, not an ABJ replacement or World restore.
-//! Theatre histories and host state not claimed by individual codecs are
+//! Host state and histories not claimed by individual codecs are
 //! deliberately excluded. Active/previous calamities need the opt-in tape
 //! recorder before they can be accepted here.
 use crate::{
@@ -9,12 +9,15 @@ use crate::{
     checkpoint_sections::{
         decode_sections, encode_sections, Binding, SectionError, SectionTag, Sections,
     },
+    civilizations::CivicHistoryError,
     era_checkpoint::{EraCheckpoint, EraCheckpointError},
     industry::{CraftReceipt, Industry, IndustryCheckpointError},
+    nexus_cursor::{CursorError, NexusCursor},
     realm_capsule::{decode_realm_capsule, encode_realm_capsule, CapsuleError, RealmCapsule},
+    staged_realm_history::{HistoryError, RealmHistory},
     World,
 };
-use eidolith::atlas::AtlasStreamer;
+use eidolith::{atlas::AtlasStreamer, nexus::NexusEngine};
 use std::fmt;
 
 #[derive(Debug)]
@@ -30,6 +33,9 @@ pub enum StagedWorldError {
     Industry(IndustryCheckpointError),
     IndustryTownMismatch,
     NeedDebitVerifier,
+    Nexus(CursorError),
+    History(HistoryError),
+    CivicFlight(CivicHistoryError),
 }
 impl fmt::Display for StagedWorldError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -98,6 +104,17 @@ pub fn capture_staged_world(world: &World) -> Result<Vec<u8>, StagedWorldError> 
     sections.push((SectionTag::Rune, world.runes().encode()));
     sections.push((SectionTag::Industry, world.industry().encode_checkpoint()));
     sections.push((SectionTag::EraHistory, era.encode()));
+    let cursor = world
+        .staged_nexus_cursor()
+        .map_err(StagedWorldError::Nexus)?;
+    sections.push((SectionTag::NexusCursor, cursor.encode().to_vec()));
+    let history = RealmHistory::capture(world).map_err(StagedWorldError::History)?;
+    sections.push((SectionTag::RealmHistory, history.encode()));
+    let civic_flight = world
+        .civilizations()
+        .encode_civic_flight_history()
+        .map_err(StagedWorldError::CivicFlight)?;
+    sections.push((SectionTag::CivicFlight, civic_flight));
     let borrowed: Vec<_> = sections
         .iter()
         .map(|(tag, v)| (*tag, v.as_slice()))
@@ -115,6 +132,8 @@ pub struct StagedCore<'a> {
     pub atlas_projection: AtlasProjection,
     pub atlas: AtlasStreamer,
     pub industry: Option<Industry>,
+    pub nexus: Option<NexusEngine>,
+    pub history: Option<RealmHistory>,
     sections: Sections<'a>,
 }
 
@@ -130,6 +149,9 @@ impl<'a> StagedCore<'a> {
                     | SectionTag::AtlasOverrides
                     | SectionTag::Industry
                     | SectionTag::EraHistory
+                    | SectionTag::NexusCursor
+                    | SectionTag::RealmHistory
+                    | SectionTag::CivicFlight
             )
         })
     }
@@ -154,7 +176,7 @@ pub fn decode_core<'a>(
                 tag,
             )))
     };
-    let capsule = decode_realm_capsule(
+    let mut capsule = decode_realm_capsule(
         needed(SectionTag::GroundCivicAge)?,
         binding.side,
         binding.seed,
@@ -205,6 +227,24 @@ pub fn decode_core<'a>(
     } else {
         None
     };
+    let nexus = sections
+        .get(SectionTag::NexusCursor)
+        .map(|payload| {
+            NexusCursor::decode(payload, binding.seed, binding.side, binding.tick)?.reopen()
+        })
+        .transpose()
+        .map_err(StagedWorldError::Nexus)?;
+    let history = sections
+        .get(SectionTag::RealmHistory)
+        .map(|payload| RealmHistory::decode(payload, binding))
+        .transpose()
+        .map_err(StagedWorldError::History)?;
+    if let Some(payload) = sections.get(SectionTag::CivicFlight) {
+        capsule
+            .civic
+            .restore_civic_flight_history(payload)
+            .map_err(StagedWorldError::CivicFlight)?;
+    }
     let atlas = atlas_projection
         .restore(binding.seed, binding.side)
         .map_err(StagedWorldError::Atlas)?;
@@ -215,6 +255,8 @@ pub fn decode_core<'a>(
         atlas_projection,
         atlas,
         industry,
+        nexus,
+        history,
         sections,
     })
 }
@@ -416,10 +458,9 @@ mod tests {
             Err(StagedWorldError::EraPowerMismatch)
         ));
         let mut forbidden: Vec<_> = view.iter().collect();
-        forbidden.insert(
-            forbidden.len() - 1,
-            (SectionTag::CalamityTranscript, b"TEST"),
-        );
+        let pos = forbidden
+            .partition_point(|(tag, _)| (*tag as u8) < (SectionTag::CalamityTranscript as u8));
+        forbidden.insert(pos, (SectionTag::CalamityTranscript, b"TEST"));
         let forbidden = encode_sections(binding, &forbidden).unwrap();
         assert!(matches!(
             decode_core(&forbidden, binding, None),
@@ -472,6 +513,24 @@ mod tests {
         };
         let core = decode_core(&bytes, binding, None).unwrap();
         let cold = decode_land_owners(&core).unwrap();
+        assert_eq!(
+            core.history.as_ref().unwrap().skyfronts(),
+            world.skyfront_receipts().copied().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            core.nexus.as_ref().unwrap().capture_snapshot(),
+            world.nexus.capture_snapshot()
+        );
+        assert_eq!(
+            core.capsule
+                .civic
+                .civic_flight_history()
+                .collect::<Vec<_>>(),
+            world
+                .civilizations()
+                .civic_flight_history()
+                .collect::<Vec<_>>(),
+        );
         assert_eq!(
             cold.skyfronts.unwrap().encode(),
             world.skyfronts().unwrap().encode()
