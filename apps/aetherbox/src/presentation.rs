@@ -1154,6 +1154,26 @@ impl WorldUi {
                 y,
                 tool: crate::Tool::Paint(material),
             },
+            Action::Breed => {
+                let Some([parent_a, parent_b]) = self.hud.breeding_tap(state, x, y) else {
+                    return Ok(Tap::Consumed);
+                };
+                let receipt = journal.commit(
+                    state,
+                    Command::Breed {
+                        x,
+                        y,
+                        parent_a,
+                        parent_b,
+                    },
+                );
+                if receipt.is_ok() {
+                    self.hud.finish_breeding();
+                } else {
+                    self.hud.breeding_nursery_rejected();
+                }
+                return receipt.map(Tap::Action);
+            }
             Action::Spawn(kind) => Command::Spawn { x, y, kind },
             Action::DeployField(choice) => {
                 if !self.scene_page_ready {
@@ -1499,5 +1519,113 @@ mod citizen_projection_tests {
             break;
         }
         assert!(observed);
+    }
+}
+
+#[cfg(test)]
+mod breeding_tests {
+    use super::*;
+    use crate::{
+        bestiary::Kind,
+        journal::{Command, Journal, Receipt},
+        Preset,
+    };
+    use eidolith_ethelia::blueprint::DevelopmentalStage;
+
+    #[test]
+    fn native_pairing_taps_cancel_recheck_current_positions_and_commit_exact_lineage() {
+        let (seed, side, preset) = (9181, 32, Preset::Continents);
+        let mut world = World::new(seed, preset, side).unwrap();
+        let mut journal = Journal::new(seed, preset, side).unwrap();
+        let kind = Kind::AetherDrift;
+        let (x, y) = (1..12)
+            .flat_map(|y| (1..13).map(move |x| (x, y)))
+            .find(|&(x, y)| {
+                [(x, y), (x + 1, y), (x + 2, y), (x, y + 1), (x, y + 2)]
+                    .into_iter()
+                    .all(|(x, y)| world.cell(x, y).is_some_and(|cell| kind.suitable(cell)))
+            })
+            .unwrap();
+        let mut spawn = |x, y| {
+            let Receipt::Spawn(id) = journal
+                .commit(&mut world, Command::Spawn { x, y, kind })
+                .unwrap()
+            else {
+                panic!("missing native actor");
+            };
+            id
+        };
+        let (a, b) = (spawn(x, y), spawn(x + 1, y));
+        assert_ne!(spawn(x, y + 2), spawn(x, y + 2));
+        let pane = [640, 640];
+        let camera = Camera::fit(side, pane);
+        let mut ui = WorldUi::default();
+        let mut menu = None;
+        for _ in 0..8 {
+            let (point, is_tool) = ui.hud.breeding_test_control(pane);
+            assert_eq!(
+                ui.tap(&mut world, &mut journal, camera, pane, point)
+                    .unwrap(),
+                Tap::Consumed
+            );
+            if is_tool {
+                menu = Some(point);
+                break;
+            }
+        }
+        let menu = menu.expect("reachable Life control");
+        let tile = |x, y| [f32::from(x) * 20.0 + 10.0, f32::from(y) * 20.0 + 10.0];
+        let original = journal.encode();
+        let initial_state = world.canonical_bytes().unwrap();
+
+        // Invalid stacked tile and retap cancellation do not stage a parent.
+        for point in [tile(x, y + 2), tile(x, y), menu, tile(x, y + 1)] {
+            assert_eq!(
+                ui.tap(&mut world, &mut journal, camera, pane, point)
+                    .unwrap(),
+                Tap::Consumed
+            );
+        }
+        // No accidental retained parent: these are two actual parent picks.
+        for point in [tile(x, y), tile(x, y), tile(x + 1, y)] {
+            assert_eq!(
+                ui.tap(&mut world, &mut journal, camera, pane, point)
+                    .unwrap(),
+                Tap::Consumed
+            );
+        }
+        assert_eq!(journal.encode(), original);
+        assert_eq!(world.canonical_bytes().unwrap(), initial_state);
+
+        journal
+            .commit(&mut world, Command::Relocate { id: b, x: x + 2, y })
+            .unwrap();
+        let moved_bytes = journal.encode();
+        let moved_state = world.canonical_bytes().unwrap();
+        assert!(ui
+            .tap(&mut world, &mut journal, camera, pane, tile(x, y + 1))
+            .is_err());
+        assert_eq!(journal.encode(), moved_bytes);
+        assert_eq!(world.canonical_bytes().unwrap(), moved_state);
+        journal
+            .commit(&mut world, Command::Relocate { id: b, x: x + 1, y })
+            .unwrap();
+        let Tap::Action(Receipt::Breed(child)) = ui
+            .tap(&mut world, &mut journal, camera, pane, tile(x, y + 1))
+            .unwrap()
+        else {
+            panic!("expected accepted native breed");
+        };
+        let bp = |id| &world.bestiary().get(id).unwrap().organism().blueprint;
+        assert_eq!(bp(child).stage, DevelopmentalStage::Hatchling);
+        assert_eq!(bp(child).genome.parent_a, Some(bp(a).genome.lineage_id));
+        assert_eq!(bp(child).genome.parent_b, Some(bp(b).genome.lineage_id));
+        let final_bytes = journal.encode();
+        let (copy, cold) = Journal::reopen(&final_bytes).unwrap();
+        assert_eq!(copy.encode(), final_bytes);
+        assert_eq!(
+            cold.canonical_bytes().unwrap(),
+            world.canonical_bytes().unwrap()
+        );
     }
 }

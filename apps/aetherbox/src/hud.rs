@@ -213,6 +213,7 @@ pub enum Action {
     Biome(Profile),
     Gale(Spin),
     Spawn(Kind),
+    Breed,
     SpawnExotic(Recipe),
     DeployField(FieldChoice),
     Rune(Rule, Stamp),
@@ -543,6 +544,8 @@ pub struct Hud {
     scene_page_ready: bool,
     age_cycle_enabled: bool,
     trait_value_permille: u16,
+    breeding_parents: [Option<u64>; 2],
+    breeding_notice: Option<&'static str>,
     accessibility_scale_tenths: Option<u8>,
 }
 impl Default for Hud {
@@ -562,6 +565,8 @@ impl Default for Hud {
             scene_page_ready: false,
             age_cycle_enabled: false,
             trait_value_permille: 500,
+            breeding_parents: [None; 2],
+            breeding_notice: None,
             accessibility_scale_tenths: None,
         }
     }
@@ -747,6 +752,7 @@ fn entries(category: Category, paused: bool, scene_page_ready: bool) -> Vec<Entr
             (Select(Spawn(Kind::CrystalGrazer)), "Grazer"),
             (Select(Spawn(Kind::AetherDrift)), "Aether drift"),
             (Select(Spawn(Kind::GloomStalker)), "Stalker"),
+            (Select(Action::Breed), "Pair wildlife"),
             (Select(Afflict(AfflictionEffect::PrismBind)), "Prism bind"),
             (
                 Select(Afflict(AfflictionEffect::LanternSurge)),
@@ -1157,6 +1163,110 @@ impl Hud {
         }
     }
 
+    pub(crate) fn finish_breeding(&mut self) {
+        self.breeding_parents = [None; 2];
+        self.breeding_notice = None;
+    }
+
+    /// The first two terrain taps select exact IDs only, never a nearest or
+    /// lowest-ID substitute. The third tap asks the native owner to breed.
+    pub(crate) fn breeding_tap(&mut self, world: &World, x: u16, y: u16) -> Option<[u64; 2]> {
+        use eidolith_ethelia::blueprint::DevelopmentalStage::MatureAdult;
+        let bestiary = world.bestiary();
+        let adult = |id| {
+            bestiary
+                .get(id)
+                .filter(|a| a.health > 0 && a.organism().blueprint.stage == MatureAdult)
+        };
+        self.breeding_notice = None;
+        if self
+            .breeding_parents
+            .into_iter()
+            .flatten()
+            .any(|id| adult(id).is_none())
+        {
+            self.finish_breeding();
+            self.breeding_notice = Some("Parent unavailable. Tap one adult.");
+            return None;
+        }
+        if let [Some(a), Some(b)] = self.breeding_parents {
+            // No cached coordinates: World::breed checks current positions,
+            // ancestry, nursery habitat, occupancy and budget.
+            return Some([a, b]);
+        }
+        let mut at = bestiary
+            .individuals()
+            .filter(|a| a.health > 0 && (a.x, a.y) == (x, y));
+        let (Some(actor), None) = (at.next(), at.next()) else {
+            self.breeding_notice = Some("Tap a tile with one live adult.");
+            return None;
+        };
+        if world.field().is_some_and(|field| {
+            field
+                .individuals()
+                .any(|other| other.health() > 0 && other.tile() == (x, y))
+        }) || world.exotics().is_some_and(|exotics| {
+            exotics
+                .individuals()
+                .any(|other| other.health > 0 && (other.x, other.y) == (x, y))
+        }) {
+            self.breeding_notice = Some("Tap a tile with one live adult.");
+            return None;
+        }
+        if actor.organism().blueprint.stage != MatureAdult {
+            self.breeding_notice = Some("Only mature adults can pair.");
+            return None;
+        }
+        if let Some(a) = self.breeding_parents[0].and_then(adult) {
+            if a.id == actor.id
+                || a.kind != actor.kind
+                || a.organism().blueprint.key.species_id_code()
+                    != actor.organism().blueprint.key.species_id_code()
+            {
+                self.breeding_notice = Some("Tap a different adult of the same species.");
+                return None;
+            }
+            self.breeding_parents[1] = Some(actor.id);
+        } else {
+            self.breeding_parents[0] = Some(actor.id);
+        }
+        None
+    }
+
+    pub(crate) fn breeding_nursery_rejected(&mut self) {
+        self.breeding_notice = Some("Nursery rejected. Retry or tap Pair to cancel.");
+    }
+
+    #[cfg(test)]
+    pub(crate) fn breeding_test_control(self, pane: [u16; 2]) -> ([f32; 2], bool) {
+        let layout = self.layout(pane).unwrap();
+        let target = if self.category == Category::Life {
+            layout
+                .buttons
+                .iter()
+                .find(|b| matches!(b.target, Target::Select(Action::Breed)))
+                .or_else(|| {
+                    layout
+                        .buttons
+                        .iter()
+                        .find(|b| matches!(b.target, Target::Next))
+                })
+        } else {
+            layout
+                .buttons
+                .iter()
+                .find(|b| matches!(b.target, Target::Category(Category::Life)))
+        }
+        .unwrap();
+        (
+            [
+                f32::from(target.rect.x) + 1.0,
+                f32::from(target.rect.y) + 1.0,
+            ],
+            matches!(target.target, Target::Select(Action::Breed)),
+        )
+    }
+
     pub fn effective_scale(self, pane: [u16; 2]) -> f32 {
         self.transform(pane).map_or(1.0, |t| t.scale)
     }
@@ -1195,6 +1305,7 @@ impl Hud {
             Gale(Spin::Clockwise) => "Clockwise gale",
             Gale(Spin::CounterClockwise) => "Counterclockwise gale",
             Spawn(k) => k.label(),
+            Breed => "Pair wildlife",
             SpawnExotic(r) => r.label(),
             DeployField(choice) => choice.label(),
             Rune(Rule::Life, _) => "Rune life",
@@ -1239,6 +1350,16 @@ impl Hud {
         };
         if matches!(self.selected, EditTrait(_)) {
             return format!("{name} {}%: Tap live beast", self.trait_value_permille / 10);
+        }
+        if self.selected == Breed {
+            if let Some(notice) = self.breeding_notice {
+                return notice.into();
+            }
+            return match self.breeding_parents {
+                [Some(a), Some(b)] => format!("#{a} + #{b}: Tap nearby nursery"),
+                [Some(a), None] => format!("#{a}: Tap same-species adult"),
+                _ => "Pair wildlife: Tap one adult".into(),
+            };
         }
         let hint = match self.selected {
             Naval(_) | Caravan if self.naval_origin.is_some() => "Tap destination town",
@@ -1501,6 +1622,10 @@ impl Hud {
         };
         match b.target {
             Target::Category(cat) => {
+                if self.selected == Action::Breed {
+                    self.finish_breeding();
+                    self.selected = Action::Inspect;
+                }
                 if self.category == cat {
                     self.open = !self.open;
                 } else {
@@ -1511,6 +1636,8 @@ impl Hud {
                 self.page = 0;
             }
             Target::Select(action) => {
+                // Retapping Pair wildlife is an explicit cancel/restart.
+                self.finish_breeding();
                 if self.selected != action
                     || matches!(
                         action,
@@ -1655,6 +1782,19 @@ impl Hud {
             }
             Action::Biome(profile) => ActionResult::BiomePainted(world.paint_biome(profile, x, y)?),
             Action::Gale(spin) => ActionResult::Gale(world.gale(x, y, self.gale_radius(), spin)?),
+            Action::Breed => match self.breeding_tap(world, x, y) {
+                Some([a, b]) => match world.breed(a, b, x, y) {
+                    Ok(id) => {
+                        self.finish_breeding();
+                        ActionResult::Creature(id)
+                    }
+                    Err(_) => {
+                        self.breeding_nursery_rejected();
+                        ActionResult::Rejected
+                    }
+                },
+                None => ActionResult::Rejected,
+            },
             Action::Spawn(kind) => world
                 .spawn(kind, x, y)
                 .map_or(ActionResult::Rejected, ActionResult::Creature),
