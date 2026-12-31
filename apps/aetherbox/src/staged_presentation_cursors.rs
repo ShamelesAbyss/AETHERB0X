@@ -195,6 +195,7 @@ impl PresentationCursors {
                     species,
                     individual,
                 },
+                10 => EventKind::SiltSettled,
                 _ => return Err(CursorError::Sound),
             };
             out.sounds.push(SoundEvent {
@@ -226,6 +227,7 @@ fn sound_wire(kind: EventKind) -> (u8, u32, u64) {
         EventKind::FoundSettlement => 6,
         EventKind::Trade => 7,
         EventKind::Conflict => 8,
+        EventKind::SiltSettled => 10,
         EventKind::Creature {
             species,
             individual,
