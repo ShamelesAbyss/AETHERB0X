@@ -260,3 +260,16 @@ The same experimental 256 lane also reopens native ATLAS paint at
 record layout and exact old sizes; its u32 count was verified with all
 65,536 distinct palette records. Five integrated ATLAS tests passed.
 Neither existing ACS1/ABJ limits nor the Android world sizes were changed.
+
+Three more native ground mechanics qualified at the 256 edge: Aethermire
+expires after real neighboring changes, a rain front clips without wrapping,
+and a runic pattern reaches the last tile. Each preserves warm/cold owner
+and terrain bytes. A separate live civic fixture traversed actual edge water,
+retained flood memory, reopened mid-voyage, and matched the later supply
+delivery/crew return in CIV/CFH records. Existing codec layouts and <=128
+behavior remain; this is still isolated domain qualification.
+
+Frozen `55c7295` passed 246 application tests and all 15 attempted host
+gates, including 25 paired replay cases and both headless WSI modes.
+Window-composited display and physical Android remained skipped. This
+frozen gate predates the experimental 256 owner changes.

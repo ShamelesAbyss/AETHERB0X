@@ -325,7 +325,8 @@ impl Civilizations {
     }
 
     pub fn decode_civic_checkpoint(bytes: &[u8], seed: u64, side: u16, tick: u64) -> Result<Self> {
-        if !(10..=MAX_BYTES).contains(&bytes.len()) || !(16..=128).contains(&side) {
+        if !(10..=MAX_BYTES).contains(&bytes.len()) || (!(16..=128).contains(&side) && side != 256)
+        {
             return Err(Invalid);
         }
         let (body, crc) = bytes.split_at(bytes.len() - 4);
@@ -791,6 +792,107 @@ mod tests {
             }
         })
     }
+    #[test]
+    fn native_civic_and_flight_reopen_edge_harbors_on_256_without_narrowing_cells() {
+        use eidolith::entropy::{EdgePolicy, EntropyGeometry, EntropyWorld};
+        let mut ground = EntropyWorld::new(
+            256,
+            256,
+            EntropyGeometry::TopDownPlanar,
+            EdgePolicy::ClosedReflective,
+            64,
+        )
+        .unwrap();
+        let dry = EntropyCell {
+            material: EntropyMaterial::Soil,
+            vegetation_mu: 800,
+            ..Default::default()
+        };
+        for y in 252..=255 {
+            for x in 245..=255 {
+                let c = if y == 255 && (250..=254).contains(&x) {
+                    EntropyCell {
+                        material: EntropyMaterial::Sand,
+                        water_mu: 640,
+                        ..dry
+                    }
+                } else {
+                    dry
+                };
+                ground.set_cell(x, y, c).unwrap();
+            }
+        }
+        let terrain = |x, y| {
+            assert!(
+                x < 256 && y < 256,
+                "civic edge coordinates may not escape the owner"
+            );
+            ground.get_cell(i32::from(x), i32::from(y))
+        };
+        let mut hot = Civilizations::new(99, 256);
+        assert_eq!(hot.found(Culture::Dawnfolk, 249, 255, terrain), Some(1));
+        assert_eq!(hot.found(Culture::Emberborn, 255, 255, terrain), Some(2));
+        assert_eq!(hot.found(Culture::Verdant, 256, 255, terrain), None);
+        assert_eq!(hot.owner_at(255, 255), Some(2));
+        assert_eq!(hot.owner_at(256, 255), None);
+        hot.decree(1, 2, Decree::Alliance).unwrap();
+        // Author only starting town stock in this internal codec fixture; the
+        // voyage, terrain reads, native ticks, and later delivery are real.
+        hot.towns[0].food = 100;
+        hot.towns[0].wood = 18;
+        hot.launch_supply(1, 2, terrain).unwrap();
+        for t in 1..=2 {
+            hot.step(t, terrain);
+        }
+        assert_eq!(hot.voyages()[0].position, (251, 255));
+        assert!(hot.workers().iter().filter(|w| w.town == 2).any(|w| hot
+            .environment_memories(w.id)
+            .any(|m| (m.x, m.y, m.kind) == (254, 255, EnvironmentalIncident::Flood))));
+        let civ = hot.encode_civic_checkpoint().unwrap();
+        let flight = hot.encode_civic_flight_history().unwrap();
+        let mut cold = Civilizations::decode_civic_checkpoint(&civ, 99, 256, 2).unwrap();
+        cold.restore_civic_flight_history(&flight).unwrap();
+        for tick in 3..=12 {
+            for owner in [&mut hot, &mut cold] {
+                owner.step(tick, terrain);
+            }
+            assert_eq!(
+                cold.encode_civic_checkpoint().unwrap(),
+                hot.encode_civic_checkpoint().unwrap()
+            );
+            assert_eq!(
+                cold.encode_civic_flight_history().unwrap(),
+                hot.encode_civic_flight_history().unwrap()
+            );
+            assert_eq!(cold.state_hash(), hot.state_hash());
+        }
+        assert_eq!(cold.civic_flight_count(), Some(12));
+        assert!(cold
+            .maritime_events()
+            .any(|e| e.kind == MaritimeKind::Delivered));
+        assert!(cold
+            .maritime_events()
+            .any(|e| e.kind == MaritimeKind::Returned));
+        assert!(matches!(
+            Civilizations::decode_civic_checkpoint(&civ, 99, 128, 2),
+            Err(Invalid)
+        ));
+        assert!(matches!(
+            Civilizations::decode_civic_checkpoint(&civ, 99, 257, 2),
+            Err(Invalid)
+        ));
+        let mut out_of_bounds = civ;
+        // First town X follows the 28-byte binding/count, u32 ID, u8 culture.
+        out_of_bounds[33..35].copy_from_slice(&256u16.to_le_bytes());
+        let trailer = out_of_bounds.len() - 4;
+        let crc = crc32_ieee(&out_of_bounds[..trailer]);
+        out_of_bounds[trailer..].copy_from_slice(&crc.to_le_bytes());
+        assert!(matches!(
+            Civilizations::decode_civic_checkpoint(&out_of_bounds, 99, 256, 2),
+            Err(Invalid)
+        ));
+    }
+
     #[test]
     fn dense_frozen_supply_has_exact_cold_successor() {
         let mut warm = Civilizations::new(13, 32);

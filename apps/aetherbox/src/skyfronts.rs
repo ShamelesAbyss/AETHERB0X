@@ -104,7 +104,7 @@ impl Skyfronts {
         Self::new_at(side, 0)
     }
     pub fn new_at(side: u16, tick: u64) -> Result<Self, FrontError> {
-        if !(16..=128).contains(&side) || tick == u64::MAX {
+        if (!(16..=128).contains(&side) && side != 256) || tick == u64::MAX {
             return Err(FrontError::Bounds);
         }
         Ok(Self {
@@ -465,6 +465,61 @@ mod tests {
             half_width: 1,
             steps: 3,
         }
+    }
+
+    #[test]
+    fn stock_square_far_corner_clips_and_replays_a_naturally_finished_front() {
+        for side in [129, 255, 257] {
+            assert!(matches!(Skyfronts::new(side), Err(FrontError::Bounds)));
+        }
+        let mut terrain = EntropyWorld::new(
+            256,
+            256,
+            EntropyGeometry::TopDownPlanar,
+            EdgePolicy::ClosedReflective,
+            64,
+        )
+        .unwrap();
+        for tile in [(254, 254), (254, 255), (255, 254), (255, 255)] {
+            terrain.set_cell(tile.0, tile.1, ground(0, 200)).unwrap();
+        }
+        let mut sky = Skyfronts::new(256).unwrap();
+        let edge = FrontSpec {
+            x: 254,
+            y: 255,
+            direction: Direction::East,
+            kind: FrontKind::Rain,
+            half_width: 1,
+            steps: 3,
+        };
+        assert_eq!(
+            sky.cast(FrontSpec { x: 256, ..edge }),
+            Err(FrontError::Bounds)
+        );
+        sky.cast(edge).unwrap();
+        let first = plan(&sky, &terrain, 1);
+        assert!(!first.receipts[0].finished);
+        assert_eq!(first.receipts[0].rain_mu, 2 * RAIN_MU);
+        let warm = apply(first, &mut terrain);
+        let bytes = warm.encode();
+        let mut cold_terrain = EntropyWorld::decode_ent1(&terrain.encode_ent1().unwrap()).unwrap();
+        let cold = Skyfronts::decode(&bytes).unwrap();
+        assert_eq!(cold.encode(), bytes);
+        let a = plan(&warm, &terrain, 2);
+        let b = plan(&cold, &cold_terrain, 2);
+        assert_eq!(a.receipts, b.receipts);
+        assert!(a.receipts[0].finished);
+        assert_eq!(a.receipts[0].rain_mu, 2 * RAIN_MU);
+        assert_eq!(a.edits, b.edits);
+        let warm = apply(a, &mut terrain);
+        let cold = apply(b, &mut cold_terrain);
+        assert!(warm.fronts().is_empty());
+        assert_eq!(warm.encode(), cold.encode());
+        assert_eq!(terrain.get_cell(255, 255).unwrap().water_mu, RAIN_MU);
+        assert_eq!(
+            terrain.encode_ent1().unwrap(),
+            cold_terrain.encode_ent1().unwrap()
+        );
     }
 
     #[test]

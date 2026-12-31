@@ -56,7 +56,7 @@ pub struct MireStep {
 
 impl Aethermire {
     pub fn new(side: u16) -> Result<Self, MireError> {
-        if !(16..=128).contains(&side) {
+        if !(16..=128).contains(&side) && side != 256 {
             return Err(MireError::Bounds);
         }
         Ok(Self {
@@ -279,6 +279,60 @@ mod tests {
             temp_d10: 240,
             ..EntropyCell::default()
         }
+    }
+
+    #[test]
+    fn stock_square_far_corner_expires_and_matches_cold_replay() {
+        use eidolith::entropy::{EdgePolicy, EntropyGeometry, EntropyWorld};
+        for side in [129, 255, 257] {
+            assert!(matches!(Aethermire::new(side), Err(MireError::Bounds)));
+        }
+        let mut ground = EntropyWorld::new(
+            256,
+            256,
+            EntropyGeometry::TopDownPlanar,
+            EdgePolicy::ClosedReflective,
+            64,
+        )
+        .unwrap();
+        let stone = surface(EntropyMaterial::Stone, 300);
+        for tile in [(255, 255), (254, 255), (255, 254)] {
+            ground.set_cell(tile.0, tile.1, stone).unwrap();
+        }
+        let mut warm = Aethermire::new(256).unwrap();
+        assert_eq!(warm.deposit(255, 255, 48, stone), Ok(48));
+        assert_eq!(warm.deposit(256, 255, 1, stone), Err(MireError::Bounds));
+        let read = |x, y| ground.get_cell(i32::from(x), i32::from(y));
+        let first = warm.plan_step(1, read).unwrap();
+        assert_eq!(first.edits.len(), 1);
+        assert_eq!(first.edits[0].0, (255, 255));
+        assert_eq!(first.moved, 0);
+        warm = first.next;
+        ground.set_cell(255, 255, first.edits[0].1).unwrap();
+        let bytes = warm.encode();
+        let mut cold = Aethermire::decode(&bytes).unwrap();
+        assert_eq!(cold.encode(), bytes);
+        let mut other = EntropyWorld::decode_ent1(&ground.encode_ent1().unwrap()).unwrap();
+        for tick in 2..=4 {
+            let first = warm
+                .plan_step(tick, |x, y| ground.get_cell(i32::from(x), i32::from(y)))
+                .unwrap();
+            let second = cold
+                .plan_step(tick, |x, y| other.get_cell(i32::from(x), i32::from(y)))
+                .unwrap();
+            assert_eq!(first.edits, second.edits);
+            for ((x, y), cell) in first.edits {
+                ground.set_cell(i32::from(x), i32::from(y), cell).unwrap();
+            }
+            for ((x, y), cell) in second.edits {
+                other.set_cell(i32::from(x), i32::from(y), cell).unwrap();
+            }
+            warm = first.next;
+            cold = second.next;
+            assert_eq!(warm.encode(), cold.encode());
+            assert_eq!(ground.encode_ent1().unwrap(), other.encode_ent1().unwrap());
+        }
+        assert_eq!(warm.cells().len(), 0);
     }
 
     #[test]

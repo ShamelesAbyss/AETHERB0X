@@ -385,6 +385,53 @@ mod tests {
     }
 
     #[test]
+    fn stock_square_rune_reaches_last_tile_without_wrapping_and_replays() {
+        let mut world = EntropyWorld::new(
+            256,
+            256,
+            EntropyGeometry::TopDownPlanar,
+            EdgePolicy::ClosedReflective,
+            64,
+        )
+        .unwrap();
+        let soil = EntropyCell {
+            material: EntropyMaterial::Soil,
+            ..EntropyCell::default()
+        };
+        for y in 252..=255 {
+            for x in 252..=255 {
+                world.set_cell(x, y, soil).unwrap();
+            }
+        }
+        let mut a = RunicPatterns::default();
+        assert_eq!(
+            a.seed(&world, [253, 253], [4, 4], Rule::Parity, Stamp::Cross),
+            Err(RunicError::Bounds)
+        );
+        assert!(
+            a.seed(&world, [252, 252], [4, 4], Rule::Parity, Stamp::Blinker)
+                .unwrap()
+                > 0
+        );
+        a.tick(&mut world, true).unwrap();
+        assert!(a.is_active(255, 255));
+        assert!(!a.is_active(0, 255));
+        let saved = a.encode();
+        let mut resumed = EntropyWorld::decode_ent1(&world.encode_ent1().unwrap()).unwrap();
+        let mut b = RunicPatterns::decode(&saved, &resumed).unwrap();
+        assert_eq!(b.encode(), saved);
+        for _ in 0..2 {
+            assert_eq!(a.tick(&mut world, true), b.tick(&mut resumed, true));
+            world.step_tick(None).unwrap();
+            resumed.step_tick(None).unwrap();
+            assert_eq!(a.encode(), b.encode());
+            assert_eq!(world.encode_ent1().unwrap(), resumed.encode_ent1().unwrap());
+        }
+        assert!(b.clear());
+        assert!(!b.is_active(255, 255));
+    }
+
+    #[test]
     fn life_blinker_and_block_use_actual_birth_and_survival() {
         let mut world = ground(16);
         let terrain = world.encode_ent1().unwrap();
