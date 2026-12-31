@@ -1119,6 +1119,11 @@ impl WorldUi {
                 .map(|a| a.id);
                 return Ok(Tap::Inspected(x, y));
             }
+            Action::StarfallScatter => Command::StarfallScatter {
+                x,
+                y,
+                brush: self.hud.scatter_brush(),
+            },
             Action::Power(power) => Command::Power {
                 x,
                 y,

@@ -394,3 +394,11 @@ simulated gathering; the app does not gift stores or launch a boat. To try
 it: Towns → Supply voyage, select Verdant then Emberborn, then Play. The
 portable save is ordinary seed-3 Box World; the menu shortcut is not a new
 save format. Choosing the scenario never overwrites a previously saved slot.
+
+Land's optional Starfall Scatter moves standard live wildlife only from
+tiles the existing Starfall crater actually cut. One cardinal move uses
+native collision, occupancy and habitat checks, preserves each individual,
+and does not deal damage. Unstruck animals, other populations and town
+workers are not moved. Original Starfall remains terrain-only; its
+terrain and terrain receipt remain byte-identical when the new power reuses that
+same crater logic. The opt-in journal action replays exactly.

@@ -32,6 +32,11 @@ pub struct Brush {
 #[allow(clippy::large_enum_variant)] // Import owns fixed bytes; no borrowed data or extra allocation.
 pub enum Command {
     Tornado(crate::tornadoes::StormSpec),
+    StarfallScatter {
+        x: u16,
+        y: u16,
+        brush: Brush,
+    },
     BuildFootbridge(crate::footbridges::BridgeSpec),
     BridgeCaravan {
         origin: u32,
@@ -205,6 +210,7 @@ pub enum Command {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Receipt {
     Tornado(u32),
+    StarfallScattered(crate::StarfallScatterReceipt),
     FootbridgeBuilt(u32),
     Skyfront(u32),
     AgeCycle(bool),
@@ -590,6 +596,12 @@ fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
                 Err(JournalError::InvalidRecord)
             };
         }
+        Command::StarfallScatter { x, y, brush } => {
+            if brush.radius > 6 {
+                return Err(JournalError::InvalidRecord);
+            }
+            (x, y)
+        }
         Command::Tornado(spec) => {
             use crate::tornadoes::{MAX_RADIUS, MAX_STEPS, MIN_RADIUS};
             if !(MIN_RADIUS..=MAX_RADIUS).contains(&spec.radius)
@@ -791,6 +803,9 @@ fn apply(w: &mut World, e: Entry) -> Result<Receipt, JournalError> {
             destination,
             bridge,
         } => Receipt::LandCaravan(w.launch_bridge_caravan(origin, destination, bridge)?),
+        Command::StarfallScatter { x, y, brush } => Receipt::StarfallScattered(
+            w.starfall_scatter(x, y, brush.shape, brush.radius, brush.intensity)?,
+        ),
         Command::Tornado(spec) => Receipt::Tornado(w.cast_tornado(spec)?),
         Command::Skyfront(spec) => Receipt::Skyfront(w.cast_skyfront(spec)?),
         Command::AgeCycle(enabled) => Receipt::AgeCycle(w.set_age_cycle(enabled)?),
@@ -1091,6 +1106,12 @@ fn encode_entry(e: Entry) -> [u8; RECORD] {
             out[20..24].copy_from_slice(&destination.to_le_bytes());
             (42, 0, 0)
         }
+        Command::StarfallScatter { x, y, brush } => {
+            out[13] = encode_enum(&SHAPES, brush.shape);
+            out[14] = brush.radius;
+            out[15] = encode_enum(&INTENSITIES, brush.intensity);
+            (43, x, y)
+        }
         Command::Tornado(spec) => {
             out[13] = encode_enum(&DIRECTIONS, spec.direction);
             out[14] = spec.spin as u8;
@@ -1362,6 +1383,15 @@ fn decode_entry(bytes: &[u8]) -> Result<Entry, JournalError> {
         38 => Command::LandCaravan {
             origin: u32_at(bytes, 16),
             destination: u32_at(bytes, 20),
+        },
+        43 => Command::StarfallScatter {
+            x,
+            y,
+            brush: Brush {
+                shape: decode_enum(&SHAPES, bytes[13])?,
+                radius: bytes[14],
+                intensity: decode_enum(&INTENSITIES, bytes[15])?,
+            },
         },
         41 => Command::BuildFootbridge(crate::footbridges::BridgeSpec {
             wet: (x, y),

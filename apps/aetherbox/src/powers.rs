@@ -279,6 +279,42 @@ pub fn apply_shaped(
     radius: u8,
     intensity: Intensity,
 ) -> Result<PowerReceipt, WorldError> {
+    apply_shaped_observed(world, input, shape, radius, intensity, |_, _| {})
+}
+
+/// Cast the existing Starfall terrain rule, observing only accepted downward
+/// bowl writes. The callback receives the tile and positive applied drop in
+/// elevation centimeters, in the original write order. No rim, zero drop,
+/// hazard, actor movement or animation is implied by an observation.
+pub fn apply_starfall_observed(
+    world: &mut World,
+    input: PowerInput,
+    shape: BrushShape,
+    radius: u8,
+    intensity: Intensity,
+    on_bowl: impl FnMut((u16, u16), i32),
+) -> Result<PowerReceipt, WorldError> {
+    apply_shaped_observed(
+        world,
+        PowerInput {
+            power: Power::Starfall,
+            ..input
+        },
+        shape,
+        radius,
+        intensity,
+        on_bowl,
+    )
+}
+
+fn apply_shaped_observed(
+    world: &mut World,
+    input: PowerInput,
+    shape: BrushShape,
+    radius: u8,
+    intensity: Intensity,
+    mut on_bowl: impl FnMut((u16, u16), i32),
+) -> Result<PowerReceipt, WorldError> {
     if input.tick != world.tick() {
         return Err(WorldError::InvalidTick);
     }
@@ -504,6 +540,11 @@ pub fn apply_shaped(
                     .saturating_mul(10)
                     .saturating_add(cell.water_mu.min(i32::MAX as u32) as i32);
                 world.surface.set_cell(x, y, cell)?;
+                if sign < 0 {
+                    // The immediately preceding native write proved both
+                    // coordinates were in bounds in this u16-sided World.
+                    on_bowl((x as u16, y as u16), moved);
+                }
                 changed += 1;
             }
         }
@@ -970,6 +1011,69 @@ mod tests {
             .unwrap()
             .elevation_cm
             > 0));
+    }
+
+    #[test]
+    fn observed_starfall_reports_exact_cuts_without_legacy_terrain_drift() {
+        let mut a = world();
+        let mut b = world();
+        let mut floor = b.cell(6, 8).unwrap();
+        floor.material = EntropyMaterial::Bedrock;
+        for w in [&mut a, &mut b] {
+            w.surface.set_cell(6, 8, floor).unwrap();
+        }
+        let stock = a.surface.encode_ent1().unwrap();
+        let old = eidolith::entropy::EntropyWorld::decode_ent1(&stock).unwrap();
+        let input = at(&a, Power::Starfall);
+        let legacy = apply_shaped(&mut a, input, BrushShape::Disk, 2, Intensity::Steady).unwrap();
+        let mut actual = Vec::new();
+        let observed = apply_starfall_observed(
+            &mut b,
+            input,
+            BrushShape::Disk,
+            2,
+            Intensity::Steady,
+            |tile, drop| actual.push((tile, drop)),
+        )
+        .unwrap();
+        assert_eq!(legacy, observed);
+        assert_eq!(a.canonical_bytes().unwrap(), b.canonical_bytes().unwrap());
+        assert!(!actual.is_empty());
+        assert!(!actual.iter().any(|(tile, _)| *tile == (6, 8)));
+        let mut expected = Vec::new();
+        let mut raised = 0;
+        for y in 0..b.side() {
+            for x in 0..b.side() {
+                let was = old
+                    .get_cell(i32::from(x), i32::from(y))
+                    .unwrap()
+                    .elevation_cm;
+                let now = b.cell(x, y).unwrap().elevation_cm;
+                if now < was {
+                    expected.push(((x, y), was - now));
+                } else {
+                    raised += now - was;
+                }
+            }
+        }
+        assert_eq!(actual, expected);
+        assert_eq!(actual.iter().map(|(_, depth)| depth).sum::<i32>(), raised);
+
+        let mut no_room = world();
+        for (x, y) in [(5, 8), (7, 8), (6, 7), (6, 9)] {
+            no_room.surface.set_cell(x, y, floor).unwrap();
+        }
+        let input = at(&no_room, Power::Starfall);
+        let receipt = apply_starfall_observed(
+            &mut no_room,
+            input,
+            BrushShape::Point,
+            0,
+            Intensity::Steady,
+            |_, _| panic!("a cut cannot occur without rim capacity"),
+        )
+        .unwrap();
+        assert_eq!(receipt.changed, 0);
     }
 
     #[test]

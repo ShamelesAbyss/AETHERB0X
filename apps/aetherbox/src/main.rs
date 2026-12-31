@@ -570,6 +570,37 @@ fn command(
                 step_with_oracle(state, journal, watch)?;
             }
         }
+        ["STARFALL_SCATTER", x, y, shape, radius, intensity] => {
+            use aetherbox::{
+                journal::Brush,
+                powers::{BrushShape, Intensity},
+            };
+            let brush = Brush {
+                shape: match *shape {
+                    "point" => BrushShape::Point,
+                    "disk" => BrushShape::Disk,
+                    "ring" => BrushShape::Ring,
+                    "scatter" => BrushShape::Scatter,
+                    _ => return Err("invalid shape".into()),
+                },
+                radius: radius.parse()?,
+                intensity: match *intensity {
+                    "gentle" => Intensity::Gentle,
+                    "steady" => Intensity::Steady,
+                    "grand" => Intensity::Grand,
+                    _ => return Err("invalid intensity".into()),
+                },
+            };
+            let report = journal.commit(
+                state,
+                Command::StarfallScatter {
+                    x: x.parse()?,
+                    y: y.parse()?,
+                    brush,
+                },
+            )?;
+            return Ok(format!("OK {report:?}\n").into_bytes());
+        }
         ["CAST", w, h, x, y, name, direction, shape, radius, intensity] => {
             use aetherbox::powers::{BrushShape, Intensity};
             let p = pane(w, h)?;

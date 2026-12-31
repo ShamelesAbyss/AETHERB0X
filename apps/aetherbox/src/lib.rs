@@ -139,6 +139,13 @@ pub struct GaleReceipt {
     pub stopped: u16,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StarfallScatterReceipt {
+    pub terrain: powers::PowerReceipt,
+    pub bowl_tiles: u16,
+    pub animals: GaleReceipt,
+}
+
 impl From<AtlasError> for WorldError {
     fn from(value: AtlasError) -> Self {
         Self::Atlas(value)
@@ -959,6 +966,71 @@ impl World {
             self.tornado_receipts.push_back(r);
         }
         Ok(())
+    }
+
+    /// Fictional terrain power; only actual cut tiles can scatter normal
+    /// wildlife. No blast damage, death or effect on town, boss, field or
+    /// mass-population owners. Existing Starfall is terrain-only.
+    pub fn starfall_scatter(
+        &mut self,
+        x: u16,
+        y: u16,
+        shape: powers::BrushShape,
+        radius: u8,
+        intensity: powers::Intensity,
+    ) -> Result<StarfallScatterReceipt, WorldError> {
+        let mut struck = BTreeSet::new();
+        let input = powers::PowerInput {
+            tick: self.tick(),
+            x,
+            y,
+            power: powers::Power::Starfall,
+            direction: powers::Direction::North,
+        };
+        let terrain =
+            powers::apply_starfall_observed(self, input, shape, radius, intensity, |tile, _cm| {
+                struck.insert(tile);
+            })?;
+        let actors: Vec<_> = self
+            .bestiary
+            .individuals()
+            .map(|a| gales::GaleActor {
+                id: a.id,
+                kind: a.kind,
+                x: a.x,
+                y: a.y,
+            })
+            .collect();
+        let plan = gales::plan_scatter(self.side, (x, y), &struck, &actors, |x, y| self.cell(x, y))
+            .map_err(WorldError::GaleRejected)?;
+        let mut animals = GaleReceipt {
+            moved: 0,
+            stopped: plan.contacts.len() as u16,
+            swept_contacts: plan
+                .contacts
+                .iter()
+                .filter(|c| c.toi_permille.is_some())
+                .count() as u16,
+        };
+        for hop in plan.moves {
+            if self
+                .bestiary
+                .get(hop.id)
+                .is_some_and(|a| (a.x, a.y) == hop.from)
+                && self.relocate(hop.id, hop.to.0, hop.to.1).is_ok()
+            {
+                self.previous_animals.insert(hop.id, hop.from);
+                animals.moved += 1;
+            } else {
+                animals.stopped += 1;
+            }
+        }
+        self.record_fx([x, y], world_fx::FxKind::Cinder, terrain.changed, None);
+        Ok(StarfallScatterReceipt {
+            terrain,
+            bowl_tiles: struck.len() as u16,
+            animals,
+        })
     }
 
     pub fn gale(

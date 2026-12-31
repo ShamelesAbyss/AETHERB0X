@@ -208,6 +208,7 @@ impl Category {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Power(Power),
+    StarfallScatter,
     Paint(EntropyMaterial),
     Biome(Profile),
     Gale(Spin),
@@ -393,6 +394,7 @@ fn pick_town_pair(staged: &mut Option<u32>, world: &World, x: u16, y: u16) -> To
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActionResult {
+    StarfallScattered(crate::StarfallScatterReceipt),
     Changed(powers::PowerReceipt),
     Creature(u64),
     ExoticCreature(u32),
@@ -708,6 +710,7 @@ fn entries(category: Category, paused: bool, scene_page_ready: bool) -> Vec<Entr
                 .into_iter()
                 .map(|p| (Select(Action::Biome(p)), p.label())),
         )
+        .chain([(Select(Action::StarfallScatter), "Starfall scatter")])
         .collect(),
         Category::Weather => vec![
             power(Power::RainHalo, "Rain"),
@@ -937,6 +940,14 @@ impl Hud {
     /// Guiding Stream uses its independent directional reach.
     pub fn brush(self) -> Option<Brush> {
         self.brush
+    }
+
+    pub fn scatter_brush(self) -> Brush {
+        self.brush().unwrap_or(Brush {
+            shape: BrushShape::Disk,
+            radius: 2,
+            intensity: Intensity::Steady,
+        })
     }
 
     /// Gale uses size only; direction is baked into the selected CW/CCW
@@ -1172,6 +1183,7 @@ impl Hud {
                 .iter()
                 .find(|item| item.power == p)
                 .map_or("Power", |item| item.name),
+            StarfallScatter => "Starfall scatter",
             Paint(m) => match m {
                 EntropyMaterial::Soil => "Paint soil",
                 EntropyMaterial::Sand => "Paint sand",
@@ -1236,6 +1248,7 @@ impl Hud {
             BridgeCaravan if self.bridge_caravan_bridge.is_some() => "Tap trade origin",
             BridgeCaravan => "Tap live bridge",
             Uplift => "Tap a healthy adult Lantern Mycelith",
+            StarfallScatter => "Scatters wildlife only on cut tiles",
             RecallCaravan => "Tap outbound caravan",
             Naval(_) => "Tap origin town",
             Diplomacy(_) if self.diplomacy_origin.is_some() => "Tap second town",
@@ -1575,6 +1588,16 @@ impl Hud {
                     None => powers::apply(world, input)?,
                 };
                 ActionResult::Changed(receipt)
+            }
+            Action::StarfallScatter => {
+                let b = self.scatter_brush();
+                ActionResult::StarfallScattered(world.starfall_scatter(
+                    x,
+                    y,
+                    b.shape,
+                    b.radius,
+                    b.intensity,
+                )?)
             }
             Action::Paint(material) => {
                 world.apply(Input {
@@ -3297,6 +3320,48 @@ mod tests {
             ));
         }
     }
+    #[test]
+    fn land_pages_reach_opt_in_starfall_scatter() {
+        let pane = [420, 390];
+        let mut hud = Hud {
+            category: Category::Land,
+            brush: Some(Brush {
+                shape: BrushShape::Scatter,
+                radius: 4,
+                intensity: Intensity::Steady,
+            }),
+            ..Hud::default()
+        };
+        for _ in 0..10 {
+            let layout = hud.layout(pane).unwrap();
+            if let Some(b) = layout
+                .buttons
+                .iter()
+                .find(|b| matches!(b.target, Target::Select(Action::StarfallScatter)))
+            {
+                assert_eq!(
+                    hud.tap(pane, b.rect.x.into(), b.rect.y.into()),
+                    HudHit::Consumed
+                );
+                break;
+            }
+            hit(
+                TargetMatching(|t| matches!(t, Target::Next)),
+                &mut hud,
+                pane,
+            );
+        }
+        assert_eq!(hud.selected(), Action::StarfallScatter);
+        let mut world = World::new(4507, Preset::BoxWorld, 64).unwrap();
+        let id = world.spawn(Kind::VerdantStag, 24, 26).unwrap();
+        assert!(
+            matches!(hud.dispatch(&mut world,24,26), Ok(ActionResult::StarfallScattered(r))
+            if r.animals.moved==1 && r.bowl_tiles>0)
+        );
+        let a = world.bestiary().get(id).unwrap();
+        assert_eq!((a.x, a.y), (24, 25));
+    }
+
     #[test]
     fn weather_toolbar_casts_both_native_tornado_spins_with_aim_and_force() {
         let pane = [420, 390];

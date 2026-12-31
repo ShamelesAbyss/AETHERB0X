@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 pub const MAX_RADIUS: u8 = 7;
 pub const MAX_OBSERVATIONS: usize = 96;
 pub const MAX_PROCESSED: usize = 24;
+pub const MAX_STRUCK_TILES: usize = 225;
 const BODY_RADIUS: f32 = 0.20;
 type Tile = (u16, u16);
 
@@ -34,7 +35,7 @@ pub struct MoveIntent {
     pub id: u64,
     pub from: Tile,
     pub to: Tile,
-    /// Unit tile impulse selected from the signed tangent.
+    /// Selected unit tile impulse.
     pub impulse: [i8; 2],
 }
 
@@ -149,6 +150,56 @@ pub fn plan(
     if !(1..=MAX_RADIUS).contains(&radius) {
         return Err(GaleError::Radius);
     }
+    let r = i32::from(radius);
+    Ok(plan_moves(
+        side,
+        center,
+        checked_actors(side, actors)?,
+        |_, d2| d2 > 0 && d2 <= r * r,
+        |tile| tangent(tile, center, spin),
+        terrain,
+    ))
+}
+
+/// Optional pulse over actual struck tiles, not a bounding circle. The
+/// exact center chooses canonical North (and reports any real blocker).
+pub fn plan_scatter(
+    side: u16,
+    center: Tile,
+    struck: &BTreeSet<Tile>,
+    actors: &[GaleActor],
+    terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
+) -> Result<GalePlan, GaleError> {
+    if side == 0 || side > 8192 || center.0 >= side || center.1 >= side {
+        return Err(GaleError::Bounds);
+    }
+    if struck.len() > MAX_STRUCK_TILES {
+        return Err(GaleError::ObservationLimit);
+    }
+    if struck.iter().any(|&(x, y)| x >= side || y >= side) {
+        return Err(GaleError::InvalidObservation);
+    }
+    Ok(plan_moves(
+        side,
+        center,
+        checked_actors(side, actors)?,
+        |tile, _| struck.contains(&tile),
+        |(x, y)| {
+            let dx = i32::from(x) - i32::from(center.0);
+            let dy = i32::from(y) - i32::from(center.1);
+            if dx == 0 && dy == 0 {
+                [0, -1]
+            } else if dx.abs() >= dy.abs() {
+                [dx.signum() as i8, 0]
+            } else {
+                [0, dy.signum() as i8]
+            }
+        },
+        terrain,
+    ))
+}
+
+fn checked_actors(side: u16, actors: &[GaleActor]) -> Result<Vec<GaleActor>, GaleError> {
     if actors.len() > MAX_OBSERVATIONS {
         return Err(GaleError::ObservationLimit);
     }
@@ -167,17 +218,28 @@ pub fn plan(
         return Err(GaleError::ConflictingIdentity);
     }
     unique.dedup_by_key(|a| a.id);
+    Ok(unique)
+}
+
+fn plan_moves(
+    side: u16,
+    center: Tile,
+    actors: Vec<GaleActor>,
+    eligible: impl Fn(Tile, i32) -> bool,
+    impulse_at: impl Fn(Tile) -> [i8; 2],
+    terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
+) -> GalePlan {
     // Existing occupancy is conservative: no swaps or moving into a tile
     // vacated earlier in the same plan. Preserve unprocessed occupants too.
-    let occupied: BTreeSet<_> = unique.iter().map(|a| (a.x, a.y)).collect();
-    let r = i32::from(radius);
-    let mut candidates: Vec<_> = unique
+    let occupied: BTreeSet<_> = actors.iter().map(|a| (a.x, a.y)).collect();
+    let mut candidates: Vec<_> = actors
         .into_iter()
         .filter_map(|a| {
+            let tile = (a.x, a.y);
             let dx = i32::from(a.x) - i32::from(center.0);
             let dy = i32::from(a.y) - i32::from(center.1);
             let d2 = dx * dx + dy * dy;
-            (d2 > 0 && d2 <= r * r).then_some((d2, a))
+            eligible(tile, d2).then_some((d2, a))
         })
         .collect();
     candidates.sort_unstable_by_key(|(d2, a)| (*d2, a.id));
@@ -191,7 +253,7 @@ pub fn plan(
     let mut reserved = BTreeSet::new();
     for (_, actor) in candidates {
         let from = (actor.x, actor.y);
-        let impulse = tangent(from, center, spin);
+        let impulse = impulse_at(from);
         let reject = |reason, tile, toi_permille| BlockedContact {
             id: actor.id,
             from,
@@ -229,7 +291,7 @@ pub fn plan(
             });
         }
     }
-    Ok(p)
+    p
 }
 
 #[cfg(test)]
@@ -251,6 +313,63 @@ mod tests {
             kind: Kind::VerdantStag,
         }
     }
+    #[test]
+    fn scatter_moves_only_actual_struck_and_keeps_unstruck_occupants() {
+        let terrain = |x, y| {
+            Some(if (x, y) == (16, 15) {
+                EntropyCell {
+                    material: EntropyMaterial::Bedrock,
+                    ..land()
+                }
+            } else {
+                land()
+            })
+        };
+        let struck = BTreeSet::from([(16, 16), (18, 16), (14, 16), (16, 20)]);
+        let actors = [
+            actor(5, 16, 20),
+            actor(9, 17, 16),
+            actor(1, 16, 16),
+            actor(3, 18, 16),
+            actor(2, 14, 16),
+            actor(7, 19, 16),
+        ];
+        let got = plan_scatter(32, (16, 16), &struck, &actors, terrain).unwrap();
+        let mut reversed = actors;
+        reversed.reverse();
+        assert_eq!(
+            got,
+            plan_scatter(32, (16, 16), &struck, &reversed, terrain).unwrap()
+        );
+        assert_eq!(
+            got.moves.iter().map(|m| (m.id, m.to)).collect::<Vec<_>>(),
+            vec![(2, (13, 16)), (5, (16, 21))]
+        );
+        assert_eq!(
+            got.contacts
+                .iter()
+                .map(|c| (c.id, c.reason))
+                .collect::<Vec<_>>(),
+            vec![(1, ContactReason::Terrain), (3, ContactReason::Occupied)]
+        );
+        assert!(got.contacts[0].toi_permille.is_some());
+    }
+
+    #[test]
+    fn scatter_bounded_admission_and_center_north() {
+        let actors: Vec<_> = (1..=30).map(|id| actor(id, 16, 16)).collect();
+        let struck = BTreeSet::from([(16, 16)]);
+        let got = plan_scatter(32, (16, 16), &struck, &actors, |_, _| Some(land())).unwrap();
+        assert!(got.truncated);
+        assert_eq!(got.moves.len() + got.contacts.len(), MAX_PROCESSED);
+        assert_eq!(got.moves[0].id, 1);
+        assert_eq!(got.moves[0].to, (16, 15));
+        assert!(got
+            .contacts
+            .iter()
+            .all(|c| c.reason == ContactReason::Reserved));
+    }
+
     fn fixture() -> EntropyWorld {
         let mut map = EntropyWorld::new(
             32,
