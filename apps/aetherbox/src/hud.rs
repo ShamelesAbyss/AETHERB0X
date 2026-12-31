@@ -1387,6 +1387,7 @@ impl Hud {
                     | (3, Target::Command(HudCommand::SelectMigrant))
                     | (4, Target::Command(HudCommand::CancelMigrant))
                     | (5, Target::Select(Action::RecallMigrant))
+                    | (6, Target::Command(HudCommand::ConfirmMigrant))
             )
         });
         let found = wanted
@@ -1401,6 +1402,15 @@ impl Hud {
             [f32::from(found.rect.x) + 1.0, f32::from(found.rect.y) + 1.0],
             wanted.is_some(),
         )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn migrant_test_confirm_label(self, pane: [u16; 2]) -> Option<String> {
+        self.layout(pane)?
+            .buttons
+            .into_iter()
+            .find(|b| matches!(b.target, Target::Command(HudCommand::ConfirmMigrant)))
+            .map(|b| b.text)
     }
 
     #[cfg(test)]

@@ -2357,10 +2357,160 @@ mod farmhand_hud_tests {
 mod migrate_hud_tests {
     use super::*;
     use crate::{
-        civilizations::Culture,
+        civilizations::{Culture, EventKind, MigrationPhase},
         journal::{Command, Journal, Receipt},
-        Preset,
+        Preset, Tool,
     };
+
+    mod fixture {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/support/migrant_fixture.rs"
+        ));
+    }
+
+    #[test]
+    fn migration_confirmation_uses_exact_live_worker_and_paid_kit_before_recalling_moved_lease() {
+        for pane in [[320, 440], [640, 640]] {
+            confirm_real_migration(pane);
+        }
+    }
+
+    fn confirm_real_migration(pane: [u16; 2]) {
+        let (mut journal, mut world, worker) = fixture::prepared();
+        let home = fixture::HOME;
+        let destination = fixture::SITE;
+        let side = world.side();
+        let mut ui = WorldUi::default();
+        let camera = Camera::fit(side, pane);
+        let [ox, oy] = camera.origin(pane);
+        let screen = |(x, y): (u16, u16)| {
+            [
+                ox + (f32::from(x) + 0.5) * camera.pitch(),
+                oy + (f32::from(y) + 0.5) * camera.pitch(),
+            ]
+        };
+        let navigate = |ui: &mut WorldUi, w: &mut World, j: &mut Journal, action| {
+            for _ in 0..24 {
+                let (point, wanted) = ui.hud.migrant_test_control(pane, action);
+                if wanted {
+                    return point;
+                }
+                assert_eq!(ui.tap(w, j, camera, pane, point).unwrap(), Tap::Consumed);
+            }
+            panic!("migrant command {action} unreachable on {pane:?}");
+        };
+        let choose = |ui: &mut WorldUi, w: &mut World, j: &mut Journal, action| {
+            let point = navigate(ui, w, j, action);
+            assert_eq!(ui.tap(w, j, camera, pane, point).unwrap(), Tap::Consumed);
+        };
+        let base = journal.encode();
+        let before = world.canonical_bytes().unwrap();
+        let stock = world.civilizations().towns()[0];
+        assert!(stock.residents >= 4);
+        for action in [0, 1] {
+            choose(&mut ui, &mut world, &mut journal, action);
+        }
+        assert_eq!(
+            ui.tap(&mut world, &mut journal, camera, pane, screen(home))
+                .unwrap(),
+            Tap::Consumed
+        );
+        // Each displayed ID is real and the same one can be chosen even if
+        // multiple residents share the source tile. No implicit reservation.
+        for _ in 0..16 {
+            if ui.hud.migrant_test_pick() == Some((worker, false)) {
+                break;
+            }
+            choose(&mut ui, &mut world, &mut journal, 2);
+        }
+        assert_eq!(ui.hud.migrant_test_pick(), Some((worker, false)));
+        choose(&mut ui, &mut world, &mut journal, 3);
+        assert_eq!(ui.hud.migrant_test_pick(), Some((worker, true)));
+        assert_eq!(
+            ui.tap(&mut world, &mut journal, camera, pane, screen(destination))
+                .unwrap(),
+            Tap::Consumed
+        );
+        let confirm = navigate(&mut ui, &mut world, &mut journal, 6);
+        assert_eq!(
+            ui.hud.migrant_test_confirm_label(pane).as_deref(),
+            Some(format!("Send #{worker} 8F/4W").as_str())
+        );
+        assert_eq!(journal.encode(), base);
+        assert_eq!(world.canonical_bytes().unwrap(), before);
+        assert!(world.migration_status().is_none());
+        let Tap::Action(Receipt::MigrantLaunched(lease)) = ui
+            .tap(&mut world, &mut journal, camera, pane, confirm)
+            .unwrap()
+        else {
+            panic!("explicit confirmation must launch the native lease");
+        };
+        assert_eq!(
+            Journal::describe(&journal.encode()).unwrap().actions,
+            Journal::describe(&base).unwrap().actions + 1
+        );
+        assert!(ui.hud.migrant_test_confirm_label(pane).is_none());
+        let active = world.migration_status().unwrap();
+        assert_eq!(
+            (active.lease_id, active.worker_id, active.position),
+            (lease, worker, Some(home))
+        );
+        assert_eq!(active.destination, destination);
+        let paid = world.civilizations().towns()[0];
+        assert_eq!((stock.food - paid.food, stock.wood - paid.wood), (8, 4));
+        assert_eq!(stock.residents, paid.residents);
+        assert_eq!(world.civilizations().towns().len(), 1);
+
+        journal.advance(&mut world).unwrap();
+        let moved = world.migration_status().unwrap().position.unwrap();
+        assert_ne!(moved, home);
+        let before_recall = journal.encode();
+        let before_stock = world.civilizations().towns()[0];
+        choose(&mut ui, &mut world, &mut journal, 5);
+        assert_eq!(
+            ui.tap(&mut world, &mut journal, camera, pane, screen(home))
+                .unwrap(),
+            Tap::Consumed
+        );
+        assert!(ui.hud.migrant_test_confirm_label(pane).is_none());
+        assert_eq!(
+            ui.tap(&mut world, &mut journal, camera, pane, screen(moved))
+                .unwrap(),
+            Tap::Consumed
+        );
+        let confirm = navigate(&mut ui, &mut world, &mut journal, 6);
+        assert_eq!(
+            ui.hud.migrant_test_confirm_label(pane).as_deref(),
+            Some(format!("Recall #{lease}").as_str())
+        );
+        assert_eq!(journal.encode(), before_recall);
+        assert_eq!(
+            ui.tap(&mut world, &mut journal, camera, pane, confirm)
+                .unwrap(),
+            Tap::Action(Receipt::MigrantRecallRequested(lease))
+        );
+        assert_eq!(
+            world.civilizations().towns()[0],
+            before_stock,
+            "recall only requests return; no immediate refund"
+        );
+        assert_eq!(
+            world.migration_status().unwrap().phase,
+            MigrationPhase::RecallRequested
+        );
+        let after = journal.encode();
+        assert_eq!(
+            Journal::describe(&after).unwrap().actions,
+            Journal::describe(&before_recall).unwrap().actions + 1
+        );
+        let (reopened, cold) = Journal::reopen(&after).unwrap();
+        assert_eq!(reopened.encode(), after);
+        assert_eq!(
+            cold.canonical_bytes().unwrap(),
+            world.canonical_bytes().unwrap()
+        );
+    }
 
     #[test]
     fn exact_migrant_picker_cycles_real_nonleaders_and_cancels_without_spending() {
