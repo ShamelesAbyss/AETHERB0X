@@ -792,6 +792,15 @@ impl PowerState {
         Ok(())
     }
 
+    /// Internal checkpoint import for the age clock only. No terrain is
+    /// modified here; the next native step uses the original phase.
+    pub fn decode(encoded: &[u8], current_tick: u64) -> Option<Self> {
+        let row: &[u8; 9] = encoded.try_into().ok()?;
+        let age = Age::from_wire(row[0])?;
+        let changed_at = u64::from_le_bytes(row[1..].try_into().ok()?);
+        (changed_at <= current_tick).then_some(Self { age, changed_at })
+    }
+
     pub fn encode(self) -> [u8; 9] {
         let mut out = [0; 9];
         out[0] = self.age as u8;
@@ -833,6 +842,24 @@ mod tests {
             power,
             direction: Direction::East,
         }
+    }
+
+    #[test]
+    fn age_checkpoint_rejects_future_unknown_and_trailing_state() {
+        let mut world = World::new(42, crate::Preset::BoxWorld, 16).unwrap();
+        world.advance().unwrap();
+        let mut age = PowerState::default();
+        age.set_age(&world, 1, Age::Veilrain).unwrap();
+        let row = age.encode();
+        assert_eq!(PowerState::decode(&row, 1), Some(age));
+        assert!(PowerState::decode(&row, 0).is_none());
+        assert!(PowerState::decode(&row[..8], 1).is_none());
+        let mut extra = row.to_vec();
+        extra.push(0);
+        assert!(PowerState::decode(&extra, 1).is_none());
+        let mut bad = row;
+        bad[0] = 255;
+        assert!(PowerState::decode(&bad, 1).is_none());
     }
 
     #[test]

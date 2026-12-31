@@ -2,11 +2,35 @@
 //! Settlement workshop progression. Every completed tier spends measured town
 //! stores through an atomic caller hook; a survey never grants stock or points.
 use crate::civilizations::{Culture, Town};
-use eidolith::entropy::{EntropyCell, EntropyMaterial};
+use eidolith::{
+    entropy::{EntropyCell, EntropyMaterial},
+    nexus::crc32_ieee,
+};
 
 const MAX_TOWNS: usize = 12;
 pub const RECEIPT_BYTES: usize = 24;
 const MAGIC: &[u8; 4] = b"ABW1";
+const CHECKPOINT_MAGIC: &[u8; 4] = b"ABI1";
+const CHECKPOINT_HEADER: usize = 8;
+const CHECKPOINT_CRC: usize = 4;
+const PAID_TIERS: usize = 3;
+pub const MAX_CHECKPOINT_BYTES: usize =
+    CHECKPOINT_HEADER + MAX_TOWNS * PAID_TIERS * RECEIPT_BYTES + CHECKPOINT_CRC;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IndustryCheckpointError {
+    Envelope,
+    Checksum,
+    InvalidReceipt,
+    Clock,
+    DebitUnverified,
+}
+impl std::fmt::Display for IndustryCheckpointError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "industry checkpoint: {self:?}")
+    }
+}
+impl std::error::Error for IndustryCheckpointError {}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stores {
@@ -281,13 +305,14 @@ pub enum CraftOutcome {
     Complete,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Workshop {
     tier: WorkshopTier,
     culture: Option<Culture>,
     tick: u64,
+    paid: [Option<CraftReceipt>; PAID_TIERS],
 }
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Industry {
     towns: [Workshop; MAX_TOWNS],
 }
@@ -412,12 +437,78 @@ impl Industry {
         self.commit(i, r);
         Ok(())
     }
+    /// Staged ABI1 checkpoint, separate from the world's normal ABJ journal.
+    /// The whole paid receipt chain preserves exact tier, culture and last
+    /// successful tick for every workshop. Transient failed attempts have
+    /// never changed the workshop clock and intentionally carry no state.
+    pub fn encode_checkpoint(&self) -> Vec<u8> {
+        let receipts = || self.towns.iter().flat_map(|w| w.paid.iter().flatten());
+        let count = receipts().count();
+        let mut out =
+            Vec::with_capacity(CHECKPOINT_HEADER + count * RECEIPT_BYTES + CHECKPOINT_CRC);
+        out.extend_from_slice(CHECKPOINT_MAGIC);
+        out.extend_from_slice(&(count as u16).to_le_bytes());
+        out.extend_from_slice(&[0; 2]);
+        for &r in receipts() {
+            out.extend_from_slice(&r.encode());
+        }
+        out.extend_from_slice(&crc32_ieee(&out).to_le_bytes());
+        out
+    }
+
+    /// Decode into a new state after validating the entire canonical
+    /// envelope, chronology and every tier/recipe. The callback must be a
+    /// read-only query against the original authoritative paid debit log;
+    /// a CRC is not proof of payment. This never charges stores.
+    pub fn decode_checkpoint_verified(
+        bytes: &[u8],
+        max_tick: u64,
+        mut verify_debit: impl FnMut(&CraftReceipt) -> bool,
+    ) -> Result<Self, IndustryCheckpointError> {
+        if !(CHECKPOINT_HEADER + CHECKPOINT_CRC..=MAX_CHECKPOINT_BYTES).contains(&bytes.len())
+            || &bytes[..4] != CHECKPOINT_MAGIC
+            || bytes[6..8] != [0; 2]
+        {
+            return Err(IndustryCheckpointError::Envelope);
+        }
+        let count = usize::from(u16::from_le_bytes([bytes[4], bytes[5]]));
+        let end = bytes.len() - CHECKPOINT_CRC;
+        if count > MAX_TOWNS * PAID_TIERS || end != CHECKPOINT_HEADER + count * RECEIPT_BYTES {
+            return Err(IndustryCheckpointError::Envelope);
+        }
+        if crc32_ieee(&bytes[..end]).to_le_bytes() != bytes[end..] {
+            return Err(IndustryCheckpointError::Checksum);
+        }
+        let mut recovered = Self::default();
+        let mut prior = (0, 0);
+        let mut parsed = Vec::with_capacity(count);
+        for raw in bytes[CHECKPOINT_HEADER..end].chunks_exact(RECEIPT_BYTES) {
+            let r = CraftReceipt::decode(raw).ok_or(IndustryCheckpointError::InvalidReceipt)?;
+            let key = (r.town_id, r.tier as u8);
+            if key <= prior {
+                return Err(IndustryCheckpointError::InvalidReceipt);
+            }
+            if r.tick > max_tick {
+                return Err(IndustryCheckpointError::Clock);
+            }
+            recovered
+                .replay_verified(r, |_| true)
+                .map_err(|_| IndustryCheckpointError::InvalidReceipt)?;
+            prior = key;
+            parsed.push(r);
+        }
+        if !parsed.iter().all(&mut verify_debit) {
+            return Err(IndustryCheckpointError::DebitUnverified);
+        }
+        Ok(recovered)
+    }
+
     fn commit(&mut self, i: usize, r: CraftReceipt) {
-        self.towns[i] = Workshop {
-            tier: r.tier,
-            culture: Some(r.culture),
-            tick: r.tick,
-        };
+        let w = &mut self.towns[i];
+        w.tier = r.tier;
+        w.culture = Some(r.culture);
+        w.tick = r.tick;
+        w.paid[r.tier as usize - 1] = Some(r);
     }
 }
 
@@ -575,5 +666,130 @@ mod tests {
         raw = r.encode();
         raw[17] = 80;
         assert!(CraftReceipt::decode(&raw).is_none());
+    }
+
+    fn paid(i: &mut Industry, tick: u64, t: &mut Town) -> CraftReceipt {
+        let mut after = Stores::from_town(t);
+        let outcome = i.advance(
+            tick,
+            t,
+            WorkshopSurvey::sample(t.x, t.y, stone),
+            |id, cost| {
+                assert_eq!(id, t.id);
+                after.food -= cost.food;
+                after.wood -= cost.wood;
+                after.stone -= cost.stone;
+                true
+            },
+        );
+        let CraftOutcome::Completed(r) = outcome else {
+            panic!("fixture could not afford actual advancement")
+        };
+        t.food = after.food;
+        t.wood = after.wood;
+        t.stone = after.stone;
+        r
+    }
+
+    #[test]
+    fn checkpoint_preserves_all_paid_progress_and_next_transaction_bytes() {
+        let mut provider = Industry::default();
+        let mut home = town();
+        let mut other = Town {
+            id: 12,
+            culture: Culture::Verdant,
+            ..home
+        };
+        let paid_other = paid(&mut provider, 16, &mut other);
+        let a = paid(&mut provider, 8, &mut home);
+        let b = paid(&mut provider, 24, &mut home);
+        let bytes = provider.encode_checkpoint();
+        let original_balances = (Stores::from_town(&home), Stores::from_town(&other));
+        let mut verified = Vec::new();
+        let mut cold = Industry::decode_checkpoint_verified(&bytes, 24, |r| {
+            verified.push(*r);
+            [a, b, paid_other].contains(r)
+        })
+        .unwrap();
+        assert_eq!(verified, [a, b, paid_other]);
+        assert_eq!(provider, cold);
+        assert_eq!(cold.encode_checkpoint(), bytes);
+        assert_eq!(
+            original_balances,
+            (Stores::from_town(&home), Stores::from_town(&other))
+        );
+
+        let mut clone = home;
+        for i in [&mut provider, &mut cold] {
+            let survey = WorkshopSurvey::sample(home.x, home.y, stone);
+            assert_eq!(
+                i.advance(24, &home, survey, |_, _| panic!("stale attempted debit")),
+                CraftOutcome::Blocked(IndustryBlock::StaleTick)
+            );
+            assert_eq!(
+                i.advance(25, &home, survey, |_, _| false),
+                CraftOutcome::Blocked(IndustryBlock::DebitRefused)
+            );
+            assert_eq!(i.encode_checkpoint(), bytes);
+        }
+        assert_eq!(
+            paid(&mut provider, 32, &mut home),
+            paid(&mut cold, 32, &mut clone)
+        );
+        assert_eq!(Stores::from_town(&home), Stores::from_town(&clone));
+        assert_eq!(provider.encode_checkpoint(), cold.encode_checkpoint());
+    }
+
+    #[test]
+    fn checkpoint_rejects_duplicate_future_unpaid_and_corrupt_receipts() {
+        let mut i = Industry::default();
+        let mut town = town();
+        let _ = paid(&mut i, 10, &mut town);
+        let latest = paid(&mut i, 20, &mut town);
+        let raw = i.encode_checkpoint();
+        let no_verify = |_: &CraftReceipt| panic!("malformed envelope invoked verification");
+        assert_eq!(
+            Industry::decode_checkpoint_verified(&raw[..raw.len() - 1], 99, no_verify),
+            Err(IndustryCheckpointError::Envelope)
+        );
+        assert_eq!(
+            Industry::decode_checkpoint_verified(&raw, 19, no_verify),
+            Err(IndustryCheckpointError::Clock)
+        );
+        assert_eq!(
+            Industry::decode_checkpoint_verified(&raw, 20, |r| r != &latest),
+            Err(IndustryCheckpointError::DebitUnverified)
+        );
+        let mut damaged = raw.clone();
+        damaged[CHECKPOINT_HEADER + 17] ^= 1;
+        assert_eq!(
+            Industry::decode_checkpoint_verified(&damaged, 99, no_verify),
+            Err(IndustryCheckpointError::Checksum)
+        );
+
+        for replacement in [
+            raw[CHECKPOINT_HEADER..CHECKPOINT_HEADER + RECEIPT_BYTES].to_vec(),
+            CraftReceipt { tick: 10, ..latest }.encode().to_vec(),
+            CraftReceipt {
+                spent: Stores {
+                    food: latest.spent.food + 1,
+                    ..latest.spent
+                },
+                ..latest
+            }
+            .encode()
+            .to_vec(),
+        ] {
+            let mut forged = raw.clone();
+            let end = forged.len() - CHECKPOINT_CRC;
+            forged[end - RECEIPT_BYTES..end].copy_from_slice(&replacement);
+            let crc = crc32_ieee(&forged[..end]).to_le_bytes();
+            forged[end..].copy_from_slice(&crc);
+            assert_eq!(
+                Industry::decode_checkpoint_verified(&forged, 99, no_verify),
+                Err(IndustryCheckpointError::InvalidReceipt)
+            );
+        }
+        assert_eq!(i.encode_checkpoint(), raw);
     }
 }
