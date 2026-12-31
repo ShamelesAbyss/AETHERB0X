@@ -3350,7 +3350,7 @@ mod close_wildlife_tests {
         let pane = [540, 720];
         let mut w = World::new(404, Preset::BoxWorld, 48).unwrap();
         let mut j = Journal::new(404, Preset::BoxWorld, 48).unwrap();
-        for (x, y) in [(24, 20), (11, 20)] {
+        for (x, y) in [(24, 20), (14, 20)] {
             j.commit(
                 &mut w,
                 Command::Terrain {
@@ -3379,7 +3379,7 @@ mod close_wildlife_tests {
         }
         for (kind, x) in [
             (CalamityKind::Cindercoil, 24),
-            (CalamityKind::Flintskitter, 11),
+            (CalamityKind::Flintskitter, 14),
         ] {
             assert!(matches!(
                 j.commit(&mut w, Command::Summon { kind, x, y: 20 })
@@ -3432,7 +3432,7 @@ mod close_wildlife_tests {
         }
         select(&mut ui, &mut w, &mut j, Category::Inspect, Action::Drive);
         assert_eq!(
-            ui.tap(&mut w, &mut j, camera, pane, tile(11., 20.))
+            ui.tap(&mut w, &mut j, camera, pane, tile(14., 20.))
                 .unwrap(),
             Tap::Action(Receipt::Driven),
         );
