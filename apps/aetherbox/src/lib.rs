@@ -57,6 +57,8 @@ pub mod staged_population_report;
 pub mod staged_presentation_cursors;
 pub mod staged_realm_history;
 pub mod staged_realm_identity;
+#[cfg(test)]
+mod staged_farmhands;
 pub mod staged_world_checkpoint;
 pub mod staged_world_install;
 pub mod studio;
