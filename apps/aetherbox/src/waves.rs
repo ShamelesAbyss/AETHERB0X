@@ -166,9 +166,17 @@ pub fn append_waves(
                         let normal = if horizontal { y } else { x };
                         let line_key =
                             hash_domain(0x4142_5857, 0x464f_414d, face as u64, normal, 0, 0);
-                        let shared_cycle =
-                            (phase_s.rem_euclid(65536.0) * 0.31 + unit(line_key)).fract();
-                        stitched_crest(out, pane, tile, pitch, face, matched, shared_cycle);
+                        let tangent = if horizontal { x } else { y };
+                        let phase =
+                            (f64::from(phase_s) * 0.31).rem_euclid(1.0) as f32 + unit(line_key);
+                        // Use the grid expression for both sides of every
+                        // join. Adding pitch to a rounded screen origin can
+                        // disagree by an ULP after a fractional camera pan.
+                        let far = [
+                            origin[0] + (x + 1) as f32 * pitch,
+                            origin[1] + (y + 1) as f32 * pitch,
+                        ];
+                        stitched_crest(out, pane, [tile, far], face, matched, tangent, phase);
                     } else {
                         shallow_arc(out, pane, tile, pitch, face, c.water_mu, cycle, key);
                     }
@@ -232,36 +240,52 @@ fn coast_rect(face: Face, l: f32, r: f32, c: f32, d: f32) -> [f32; 4] {
     }
 }
 
-/// The two seam pieces have identical screen-normal bounds and tint on
-/// neighboring authoritative cells. A soft body separates those shoulders.
-#[allow(clippy::too_many_arguments)]
+/// Adjacent wet cells sample precisely the same crest at their shared grid
+/// edge. A long traveling wave keeps neighboring facets overlapping in depth
+/// without moving the white line in lockstep along an entire coast.
 fn stitched_crest(
     out: &mut Vec<LumenQuadInstance>,
     pane: [u16; 2],
-    tile: [f32; 2],
-    pitch: f32,
+    [tile, far]: [[f32; 2]; 2],
     face: Face,
     [low, high]: [bool; 2],
-    cycle: f32,
+    tangent: i32,
+    phase: f32,
 ) {
-    let swell = (std::f32::consts::PI * cycle).sin();
-    let retreat = 0.045 + 0.12 * cycle;
-    let thick = (0.035 + 0.018 * swell).max(0.7 / pitch);
-    let alpha = 0.18 + 0.18 * swell;
+    let sample = |s: f32| {
+        let swirl = (std::f32::consts::TAU * (phase - s / 17.0).fract()).cos();
+        let swell = 0.5 + 0.5 * swirl;
+        (
+            0.05 + 0.12 * swell,
+            0.045 + 0.018 * swell,
+            0.14 + 0.23 * swell,
+        )
+    };
+    let t = tangent as f32;
     let tint = [0.64, 0.88, 0.91];
-    for (l, r, lift, opacity) in [
-        (if low { 0.0 } else { 0.17 }, 0.33, 0.0, alpha * 0.80),
-        (0.31, 0.69, 0.018 * swell, alpha),
-        (0.67, if high { 1.0 } else { 0.83 }, 0.0, alpha * 0.80),
+    let project = |axis: usize, v: f32| match v {
+        0.0 => tile[axis],
+        1.0 => far[axis],
+        _ => tile[axis] + (far[axis] - tile[axis]) * v,
+    };
+    for (l, r, position, lift, opacity) in [
+        (if low { 0.0 } else { 0.17 }, 0.35, 0.0, 0.0, 0.8),
+        (0.30, 0.70, 0.5, 0.012, 1.0),
+        (0.65, if high { 1.0 } else { 0.83 }, 1.0, 0.0, 0.8),
     ] {
-        push(
+        let (retreat, thick, alpha) = sample(t + position);
+        let [x0, y0, x1, y1] = coast_rect(face, l, r, retreat + lift, retreat + lift + thick);
+        push_screen(
             out,
             pane,
-            tile,
-            pitch,
-            coast_rect(face, l, r, retreat + lift, retreat + lift + thick),
+            [
+                project(0, x0),
+                project(1, y0),
+                project(0, x1),
+                project(1, y1),
+            ],
             tint,
-            opacity,
+            alpha * opacity,
         );
     }
 }
@@ -323,13 +347,32 @@ fn push(
     tile: [f32; 2],
     pitch: f32,
     [l, t, r, b]: [f32; 4],
+    tint: [f32; 3],
+    alpha: f32,
+) {
+    push_screen(
+        out,
+        pane,
+        [
+            tile[0] + pitch * l.clamp(0.0, 1.0),
+            tile[1] + pitch * t.clamp(0.0, 1.0),
+            tile[0] + pitch * r.clamp(0.0, 1.0),
+            tile[1] + pitch * b.clamp(0.0, 1.0),
+        ],
+        tint,
+        alpha,
+    );
+}
+
+fn push_screen(
+    out: &mut Vec<LumenQuadInstance>,
+    pane: [u16; 2],
+    [x0, y0, x1, y1]: [f32; 4],
     [red, green, blue]: [f32; 3],
     alpha: f32,
 ) {
-    let x0 = (tile[0] + pitch * l.clamp(0.0, 1.0)).max(0.0);
-    let y0 = (tile[1] + pitch * t.clamp(0.0, 1.0)).max(0.0);
-    let x1 = (tile[0] + pitch * r.clamp(0.0, 1.0)).min(f32::from(pane[0]));
-    let y1 = (tile[1] + pitch * b.clamp(0.0, 1.0)).min(f32::from(pane[1]));
+    let (x0, y0) = (x0.max(0.0), y0.max(0.0));
+    let (x1, y1) = (x1.min(f32::from(pane[0])), y1.min(f32::from(pane[1])));
     if x0 >= x1 || y0 >= y1 || alpha <= 0.001 {
         return;
     }
@@ -509,6 +552,58 @@ mod tests {
             .iter()
             .chain(&gap)
             .all(|q| q.flags == 0 && q.y0 >= north && q.y1 <= north + pitch));
+    }
+
+    #[test]
+    fn stitched_crest_travels_along_bank_and_keeps_fractional_pan_joins_exact() {
+        use eidolith::entropy::EntropyMaterial;
+        let mut cam = Camera::fit(32, PANE);
+        cam.zoom_at(32, PANE, [259.7, 201.7], 1.13);
+        // Use a vertical coast to exercise transposed join geometry; a lava
+        // tile is a hole, not an alternate wet crest or an eligible bank.
+        let render = |cam, phase, cut| {
+            collect(cam, phase, |x, y| {
+                let wet = x == 16 && (10..=17).contains(&y);
+                Some(EntropyCell {
+                    water_mu: if wet { 72 } else { 0 },
+                    lava_mu: u32::from(cut && x == 16 && y == 13),
+                    material: EntropyMaterial::Sand,
+                    ..EntropyCell::default()
+                })
+            })
+        };
+        let origin = cam.origin(PANE);
+        let pitch = cam.pitch();
+        let joins = |cam: Camera, quads: &[LumenQuadInstance], y: i32| {
+            let screen = cam.origin(PANE)[1] + y as f32 * cam.pitch();
+            let a = quads.iter().find(|q| q.y1 == screen)?;
+            let b = quads.iter().find(|q| q.y0 == screen)?;
+            (a.x0 == b.x0 && a.x1 == b.x1 && a.ta == b.ta).then_some(*a)
+        };
+        let original = render(cam, 0.75, false);
+        assert_eq!(original.len(), 24);
+        let a = joins(cam, &original, 12).unwrap();
+        let b = joins(cam, &original, 13).unwrap();
+        assert_ne!(
+            a.x0, b.x0,
+            "crest depth varies along the same straight bank"
+        );
+        let travel = render(cam, 0.75 + (1.0 / 17.0) / 0.31, false);
+        let next = joins(cam, &travel, 13).unwrap();
+        assert!((a.x0 - next.x0).abs() < 0.001);
+        assert!((a.ta - next.ta).abs() < 0.001);
+        cam.pan(32, PANE, [11.73, -13.41]);
+        let shifted = render(cam, 0.75, false);
+        let c = joins(cam, &shifted, 12).unwrap();
+        assert!((a.x0 - origin[0] - (c.x0 - cam.origin(PANE)[0])).abs() < 0.001);
+        assert_eq!(a.ta, c.ta);
+        let cut = render(cam, 0.75, true);
+        assert_eq!(cut.len(), 21);
+        assert!(joins(cam, &cut, 12).is_some());
+        assert!(joins(cam, &cut, 13).is_none() && joins(cam, &cut, 14).is_none());
+        let y0 = cam.origin(PANE)[1] + 13.0 * pitch;
+        let y1 = cam.origin(PANE)[1] + 14.0 * pitch;
+        assert!(cut.iter().all(|q| q.y1 <= y0 || q.y0 >= y1));
     }
 
     #[test]
