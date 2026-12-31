@@ -31,6 +31,7 @@ pub mod population;
 pub mod powers;
 pub mod presentation;
 pub mod realm_capsule;
+pub mod relief_shading;
 pub mod runic_patterns;
 pub mod settlement_architecture;
 pub mod settlers;

@@ -280,6 +280,18 @@ pub fn build_studio_frame(
     camera: Camera,
     pane: [u16; 2],
     studio: Option<&StudioAtlas>,
+    get: impl FnMut(u16, u16) -> Option<EntropyCell>,
+    overlays: impl IntoIterator<Item = StudioOverlay>,
+) -> Vec<LumenQuadInstance> {
+    build_studio_frame_with_relief(side, camera, pane, studio, true, get, overlays)
+}
+
+pub(crate) fn build_studio_frame_with_relief(
+    side: u16,
+    camera: Camera,
+    pane: [u16; 2],
+    studio: Option<&StudioAtlas>,
+    allow_relief: bool,
     mut get: impl FnMut(u16, u16) -> Option<EntropyCell>,
     overlays: impl IntoIterator<Item = StudioOverlay>,
 ) -> Vec<LumenQuadInstance> {
@@ -382,6 +394,16 @@ pub fn build_studio_frame(
                 }
             }
         }
+    }
+    if allow_relief {
+        crate::relief_shading::append(
+            side,
+            camera,
+            pane,
+            MAX_FRAME_QUADS - OVERLAY_QUOTA,
+            &mut get,
+            &mut ground,
+        );
     }
     if pitch < MIN_SPRITE_PITCH {
         return ground;

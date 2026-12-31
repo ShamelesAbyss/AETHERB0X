@@ -42,11 +42,12 @@ fn world_frame(
                     .any(|t| t.residents > 0 && u64::from(t.id) == (o.stable_id & 0xffff_ffff))
         });
     }
-    let mut frame = crate::studio_view::build_studio_frame(
+    let mut frame = crate::studio_view::build_studio_frame_with_relief(
         state.side(),
         camera,
         pane,
         Some(studio),
+        pressure < 2,
         |x, y| state.cell(x, y),
         overlays,
     );

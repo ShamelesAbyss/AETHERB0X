@@ -229,3 +229,20 @@ Calamity capture is bounded, and oversized or incomplete combat history
 fails instead of silently omitting it; a legacy staged core without the
 explicit tape can be examined but cannot be installed. This is still a
 host test path, not Android save-slot migration or a released build.
+
+Android named local fast-resume integration at `7cd83be` passed all
+244 app workspace tests, 14 Android Rust host ABI tests, JVM cache
+authentication/framing tests, and exact static SDK 35 Java/D8/AAPT2 and
+ARM64/C++17 package checks (27 JNI exports, 16 KiB alignment). Its optional
+private HMAC cache is bound to the exact ABJ slot. Authenticated-cache and
+ordinary ABJ fallback both stage an isolated candidate before claiming a
+lifecycle-generation ticket and replacing a world. No prior save format
+is replaced. The AndroidKeyStore provider, process death, fold/unfold and
+playback are not device-tested; no APK has been delivered.
+
+World-fit terrain relief adds restrained sunward crests, shaded escarpments,
+and dry land-side coast lips from adjacent native ENTROPY tiles. It culls
+before close shore treatment and disables under higher AEGIS pressure. In
+an offscreen Vulkan full-map test, removing only 96 relief records changed
+1,100 pixels, all inside their footprints, and did not change the save.
+This is a shading refinement, not new geometry or device performance.
