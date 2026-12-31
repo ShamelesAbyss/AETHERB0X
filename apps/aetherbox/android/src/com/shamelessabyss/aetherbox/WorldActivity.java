@@ -63,6 +63,8 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private volatile int audioRequest;
     private ScaleGestureDetector pinch;
     private boolean down, drag, scaled, uiSurface;
+    private boolean brushDragEnabled, brushGesture;
+    private static final int BRUSH_BEGIN=6, BRUSH_MOVE=7, BRUSH_END=8, BRUSH_CANCEL=9;
     private float lastX,lastY,startX,startY;
     private int width,height;
     private long lastMoveMs;
@@ -325,6 +327,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         button(studioRow,"Back to world",()->work.post(()->leaveStudio("World resumed in pause · no specimen installed")));
         pinch=new ScaleGestureDetector(this,new ScaleGestureDetector.SimpleOnScaleGestureListener() {
             @Override public boolean onScaleBegin(ScaleGestureDetector detector) {
+                cancelBrushGesture();
                 scaled=true;return uiSurface&&down;
             }
             @Override public boolean onScale(ScaleGestureDetector detector) {
@@ -367,9 +370,24 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private void postInput(int op,float x,float y,float value) {
         if(storagePending||studioOpen) return;
         final int generation=requestedGeneration;
+        final boolean brushOperation=op>=BRUSH_BEGIN&&op<=BRUSH_CANCEL;
+        final long brushEpoch=brushOperation?storageEpoch.get():0L;
+        final long brushRevision=brushOperation?worldRevision:0L;
         work.post(()->{
             if(!active()||studioOpen||generation!=requestedGeneration)return;
+            if(brushOperation&&(brushEpoch!=storageEpoch.get()||brushRevision!=worldRevision||storagePending))return;
             int response=action(nativeHost,op,x,y,value);
+            if(brushOperation){
+                if(op!=BRUSH_END)return;
+                if(response==4||response==6){
+                    ++gameplayReceipts;
+                    maybeCue();
+                    changed();
+                }
+                if(response==6)announce("Some tiles could not be painted");
+                else if(response==7)announce("No tiles painted");
+                return;
+            }
             if((op==0&&response!=1)||response==STEP_REPLAY_CEILING){reportStepRefusal(response);return;}
             if(response==2||response==3) {
                 playing=response==3;nextStepMs=0;updatePlay();
@@ -393,14 +411,42 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         });
     }
 
+    private void cancelBrushGesture() {
+        if(!brushGesture)return;
+        brushGesture=false;
+        // This cancellation is ordered before a queued resize/stop or a plain tap.
+        // Do not route it through active(), which storage/pause may have closed.
+        final long revision=worldRevision;
+        if(work!=null)work.post(()->{
+            if(nativeHost!=0&&revision==worldRevision)action(nativeHost,BRUSH_CANCEL,0,0,0);
+        });
+    }
+
+    private void toggleBrushDrag() {
+        cancelBrushGesture();
+        down=false;
+        brushDragEnabled=!brushDragEnabled;
+        final boolean enabled=brushDragEnabled;
+        work.post(()->{
+            if(!destroyed)announce(enabled?"Brush drag on · Paint or Biome with one finger; pinch to zoom"
+                    :"Brush drag off · one finger pans");
+        });
+    }
+
     private boolean touch(MotionEvent e) {
-        if(!uiSurface||storagePending||studioOpen)return true;
+        if(!uiSurface||storagePending||studioOpen){cancelBrushGesture();return true;}
+        final int gesture=e.getActionMasked();
+        if(gesture==MotionEvent.ACTION_POINTER_DOWN||gesture==MotionEvent.ACTION_CANCEL)
+            cancelBrushGesture();
         pinch.onTouchEvent(e);
         final float x=e.getX(),y=e.getY();
-        switch(e.getActionMasked()){
+        switch(gesture){
             case MotionEvent.ACTION_DOWN:
+                cancelBrushGesture();
                 down=true;drag=false;scaled=false;lastMoveMs=0;
                 startX=lastX=x;startY=lastY=y;
+                brushGesture=brushDragEnabled&&e.getPointerCount()==1;
+                if(brushGesture)postInput(BRUSH_BEGIN,px(x),py(y),1);
                 break;
             case MotionEvent.ACTION_POINTER_DOWN:
             case MotionEvent.ACTION_POINTER_UP:
@@ -410,14 +456,26 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 if(down&&!scaled) {
                     if(Math.hypot(x-startX,y-startY)>12f*getResources().getDisplayMetrics().density)drag=true;
                     if(drag&&e.getEventTime()-lastMoveMs>=16) {
-                        postInput(1,px(x-lastX),py(y-lastY),1);
+                        if(brushGesture)postInput(BRUSH_MOVE,px(x),py(y),1);
+                        else if(!brushDragEnabled)postInput(1,px(x-lastX),py(y-lastY),1);
                         lastMoveMs=e.getEventTime();
                     }
                     if(!drag||e.getEventTime()==lastMoveMs){lastX=x;lastY=y;}
                 }
                 break;
             case MotionEvent.ACTION_UP:
-                if(down&&!scaled&&!drag)postInput(3,px(x),py(y),1);
+                if(down&&!scaled) {
+                    // A release may be the first delivered point past touch slop.
+                    if(brushGesture&&Math.hypot(x-startX,y-startY)
+                            >12f*getResources().getDisplayMetrics().density)drag=true;
+                    if(brushGesture&&drag){
+                        brushGesture=false;
+                        postInput(BRUSH_END,px(x),py(y),1);
+                    }else{
+                        cancelBrushGesture();
+                        if(!drag)postInput(3,px(x),py(y),1);
+                    }
+                }else cancelBrushGesture();
                 down=false;
                 break;
             case MotionEvent.ACTION_CANCEL:
@@ -432,7 +490,8 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             .setItems(new String[]{"Renderer & lifecycle report","Run separate rehearsal","Export map PNG",
                 "Export ORACLE diagnostics JSON","Export inspected creature portrait PNG",
                 "Export inspected creature ETH1","Import ETH1 at inspected tile","Specimen Studio","Preview living ambience","World Chronicle","Export history CSV",
-                audio.scoreActive()?"Stop live world score":"Start live world score"},(dialog,index)->{
+                audio.scoreActive()?"Stop live world score":"Start live world score",
+                brushDragEnabled?"Brush drag: On (turn off)":"Brush drag: Off (turn on)"},(dialog,index)->{
                 if(index==0)showDiagnostics();
                 else if(index==1)new AlertDialog.Builder(this).setTitle("Run separate rehearsal?")
                         .setMessage("Runs a six-tick scripted test in a temporary world. Your current world pauses. No checkpoint or live world is modified.")
@@ -448,6 +507,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 else if(index==9)worldChronicle(false);
                 else if(index==10)worldChronicle(true);
                 else if(index==11)toggleScore();
+                else if(index==12)toggleBrushDrag();
             }).setNegativeButton("Close",null).show();
     }
 
@@ -1067,6 +1127,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
 
     private void queueStorage(StorageJob job,String error) {
         if(storagePending||recoveringStudioRenderer||destroyed||!foreground)return;
+        cancelBrushGesture();
         storagePending=true;
         ui.post(this::closeInspector);
         down=false;
@@ -1107,6 +1168,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     }
     private void requestPrivateLoad(String slot) {
         if(storagePending||recoveringStudioRenderer||destroyed||!foreground)return;
+        cancelBrushGesture();
         storagePending=true;
         ui.post(this::closeInspector);
         down=false;
@@ -1207,6 +1269,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     @Override public void surfaceCreated(SurfaceHolder holder) {}
     @Override public void surfaceChanged(SurfaceHolder holder,int format,int w,int h) {
         if(holder!=board.getHolder())return;
+        cancelBrushGesture();
         closeInspector();
         storageEpoch.incrementAndGet();
         audio.pause();
@@ -1227,6 +1290,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     }
     @Override public void surfaceDestroyed(SurfaceHolder holder) {
         if(holder!=board.getHolder())return;
+        cancelBrushGesture();
         closeInspector();
         storageEpoch.incrementAndGet();
         audio.pause();
@@ -1252,6 +1316,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         dispatchReturnedDocument();
     }
     @Override protected void onPause(){
+        cancelBrushGesture();
         closeInspector();
         storageEpoch.incrementAndGet();
         down=false;foreground=false;
@@ -1264,6 +1329,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         super.onPause();
     }
     @Override protected void onDestroy(){
+        cancelBrushGesture();
         closeInspector();
         storageEpoch.incrementAndGet();
         destroyed=true;foreground=false;

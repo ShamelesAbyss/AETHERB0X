@@ -21,6 +21,8 @@ use std::{
     thread::{self, ThreadId},
 };
 
+mod paint_gesture;
+
 const MAX_QUADS: usize = 16_384;
 const MAX_ATLAS_EDGE: usize = 1024;
 const STEP_REPLAY_CEILING: i32 = -1;
@@ -152,6 +154,7 @@ pub struct Host {
     auxiliary_watch: Option<InspectionSubject>,
     prepared_export: Vec<u8>,
     prepared_checkpoint: Vec<u8>,
+    paint_gesture: Option<paint_gesture::Gesture>,
 }
 
 fn boundary<T>(fallback: T, body: impl FnOnce() -> T) -> T {
@@ -195,7 +198,7 @@ pub extern "C" fn ab_android_create_sized(
             ui.set_paused(true);
             return Box::into_raw(Box::new(Host {
                 owner:thread::current().id(), world, atlas, ui, journal, camera:None, inspected:None,
-                selected_creature:None,auxiliary_watch:None,prepared_export:Vec::new(),prepared_checkpoint:Vec::new(),
+                selected_creature:None,auxiliary_watch:None,prepared_export:Vec::new(),prepared_checkpoint:Vec::new(),paint_gesture:None,
             }));
         }
         let Some(preset) = [Preset::Continents, Preset::Archipelago, Preset::Ring, Preset::BoxWorld, Preset::Wasteland, Preset::Custom]
@@ -227,7 +230,7 @@ pub extern "C" fn ab_android_create_sized(
             selected_creature: None,
             auxiliary_watch: None,
             prepared_export: Vec::new(),
-            prepared_checkpoint: Vec::new(),
+            prepared_checkpoint: Vec::new(), paint_gesture: None,
         }))
     })
 }
@@ -258,7 +261,7 @@ pub unsafe extern "C" fn ab_android_reopen(data: *const u8, len: usize) -> *mut 
             selected_creature: None,
             auxiliary_watch: None,
             prepared_export: Vec::new(),
-            prepared_checkpoint: Vec::new(),
+            prepared_checkpoint: Vec::new(), paint_gesture: None,
         }))
     })
 }
@@ -283,7 +286,7 @@ pub unsafe extern "C" fn ab_android_reopen_local(
         Box::into_raw(Box::new(Host {
             owner: thread::current().id(), world, atlas, ui: WorldUi::default(), journal,
             camera: None, inspected: None, selected_creature: None, auxiliary_watch: None, prepared_export: Vec::new(),
-            prepared_checkpoint: Vec::new(),
+            prepared_checkpoint: Vec::new(), paint_gesture: None,
         }))
     })
 }
@@ -871,11 +874,42 @@ pub unsafe extern "C" fn ab_android_action(
         let Some(host) = (unsafe { own(p) }) else {
             return 0;
         };
-        let Some(pane) = pane(w, h) else { return 0 };
-        let side = host.world.side();
-        if ![x, y, value].into_iter().all(f32::is_finite) {
+        if action == 9 {
+            host.paint_gesture=None;
             return 0;
         }
+        let Some(pane) = pane(w, h) else {
+            host.paint_gesture=None;
+            return if action==8 {paint_gesture::DISCARDED} else {0};
+        };
+        let side = host.world.side();
+        if ![x, y, value].into_iter().all(f32::is_finite) {
+            host.paint_gesture=None;
+            return if action==8 {paint_gesture::DISCARDED} else {0};
+        }
+        if (6..=8).contains(&action) {
+            let camera=*host.camera(pane);
+            let point=[x,y];
+            let pick=host.ui.paint_gesture_pick(&host.world,camera,pane,point);
+            if action==6 {
+                host.paint_gesture=pick.and_then(|(selection,tile)|paint_gesture::Gesture::start(selection,camera,pane,point,side,tile));
+                return 0;
+            }
+            let Some(mut pending)=host.paint_gesture.take() else {return if action==8 {paint_gesture::DISCARDED} else {0};};
+            if let Some((selection,tile))=pick {
+                if pending.matches(selection,camera,pane)
+                    && host.ui.paint_gesture_segment_clear(pane,pending.previous(),point)
+                    && pending.sample(point,tile) {
+                    if action==8 {return pending.finish(&mut host.journal,&mut host.world);}
+                    host.paint_gesture=Some(pending);
+                    return 0;
+                }
+            }
+            return if action==8 {paint_gesture::DISCARDED} else {0};
+        }
+        // Normal simulation may advance during a stroke. Other inputs change
+        // its camera, tool or presentation context and discard the candidate.
+        if action != 0 { host.paint_gesture=None; }
         match action {
             0 => step_status(host.journal.replay_ticks_remaining(), ||
                 host.journal.advance(&mut host.world).is_ok()),

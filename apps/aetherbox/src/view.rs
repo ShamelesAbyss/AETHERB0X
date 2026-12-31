@@ -8,7 +8,7 @@ use eidolith_prometheus::{chroma::GrayScottField, png::encode_rgba_png};
 pub const MAX_FRAME_QUADS: usize = 16_384;
 const AXIS_BUDGET: u16 = 120;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
     center: [f32; 2],
     pitch: f32,

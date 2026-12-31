@@ -426,3 +426,12 @@ never replaced with the next occupant. Original tile tokens still govern
 imports. The owner thread computes each read-only report, with one refresh
 in flight and cancellation on dismissal, surface/world changes, and pause.
 Other tile and field reports remain anchored to the selected tile.
+
+Android More → Brush drag is off by default. Turn it on to paint terrain
+or biomes with a single-finger stroke; pinch still zooms and cancels
+pending paint. Only a valid release submits the existing individual
+journal commands, in unique first-visit order, up to 24 tiles from 32
+samples. Oversize or canceled strokes, HUD crossings, and stale touch
+contexts submit nothing. A live terrain rejection can still leave a
+reported partial set of otherwise accepted tiles; there is no batch
+transaction or new save format. Single-shot powers remain tap-only.

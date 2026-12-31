@@ -31,6 +31,7 @@ pub mod local_checkpoint_payload;
 pub mod motion;
 pub mod nexus_cursor;
 pub mod observatory;
+pub mod paint_stroke;
 pub mod political;
 pub mod population;
 pub mod powers;

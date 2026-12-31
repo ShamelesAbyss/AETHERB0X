@@ -964,6 +964,14 @@ impl Default for WorldUi {
     }
 }
 
+/// Explicit allow-list for repeatable, world-coordinate brush strokes.
+/// A single-shot power, actor action, or inspector tap is never a paint tool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaintSelection {
+    Paint(eidolith::entropy::EntropyMaterial),
+    Biome(crate::biome_brush::Profile),
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Tap {
     Consumed,
@@ -976,6 +984,45 @@ pub enum Tap {
 }
 
 impl WorldUi {
+    pub fn paint_selection(&self) -> Option<PaintSelection> {
+        match self.hud.selected() {
+            crate::hud::Action::Paint(material) => Some(PaintSelection::Paint(material)),
+            crate::hud::Action::Biome(profile) => Some(PaintSelection::Biome(profile)),
+            _ => None,
+        }
+    }
+
+    /// Read-only screen-space pick. The same HUD backing that intercepts a
+    /// tap also blocks brush capture, even between its actionable buttons.
+    pub fn paint_gesture_pick(
+        &self,
+        state: &World,
+        camera: Camera,
+        pane: [u16; 2],
+        point: [f32; 2],
+    ) -> Option<(PaintSelection, [u16; 2])> {
+        let selection = self.paint_selection()?;
+        if self.hud.captures_point(pane, point) {
+            return None;
+        }
+        let tile = camera.hit(state.side(), pane, point)?;
+        Some((selection, tile))
+    }
+
+    /// Validate the entire finite viewport segment rather than its sample
+    /// endpoints, so sparse MOVE events cannot jump across the toolbar.
+    pub fn paint_gesture_segment_clear(
+        &self,
+        pane: [u16; 2],
+        from: [f32; 2],
+        to: [f32; 2],
+    ) -> bool {
+        let in_viewport = |point: [f32; 2]| {
+            (0..2).all(|axis| (0.0..f32::from(pane[axis])).contains(&point[axis]))
+        };
+        in_viewport(from) && in_viewport(to) && !self.hud.intersects_segment(pane, from, to)
+    }
+
     pub fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
         self.hud.set_paused(paused);
@@ -1395,6 +1442,71 @@ impl WorldUi {
 #[cfg(test)]
 mod citizen_projection_tests {
     use super::*;
+    #[test]
+    fn gesture_picks_only_paint_and_biome_and_never_captures_hud_backing() {
+        use crate::{biome_brush::Profile, hud::Action, Preset};
+        use eidolith::entropy::EntropyMaterial;
+        let world = World::new(17, Preset::BoxWorld, 32).unwrap();
+        let before = world.canonical_bytes().unwrap();
+        let mut ui = WorldUi::default();
+        for pane in [[420, 390], [2152, 2076], [1080, 2320]] {
+            let camera = Camera::fit(world.side(), pane);
+            let origin = camera.origin(pane);
+            let surface = [
+                origin[0] + camera.pitch() * 4.5,
+                origin[1] + camera.pitch() * 1.5,
+            ];
+            let backing = [f32::from(pane[0]) / 2.0, f32::from(pane[1]) - 10.0];
+            assert!(ui.hud.captures_point(pane, backing));
+            assert!(!ui.hud.captures_point(pane, surface));
+            for action in [
+                Action::Inspect,
+                Action::StarfallScatter,
+                Action::ShepherdPull,
+            ] {
+                ui.hud.select_for_pick_test(action);
+                assert_eq!(ui.paint_selection(), None);
+                assert_eq!(ui.paint_gesture_pick(&world, camera, pane, surface), None);
+            }
+            for (action, expect) in [
+                (
+                    Action::Paint(EntropyMaterial::Soil),
+                    PaintSelection::Paint(EntropyMaterial::Soil),
+                ),
+                (
+                    Action::Biome(Profile::Tidemark),
+                    PaintSelection::Biome(Profile::Tidemark),
+                ),
+            ] {
+                ui.hud.select_for_pick_test(action);
+                assert_eq!(ui.paint_selection(), Some(expect));
+                assert_eq!(
+                    ui.paint_gesture_pick(&world, camera, pane, surface),
+                    Some((expect, [4, 1]))
+                );
+                assert_eq!(ui.paint_gesture_pick(&world, camera, pane, backing), None);
+                assert_eq!(
+                    ui.paint_gesture_pick(&world, camera, pane, [f32::NAN, 0.0]),
+                    None
+                );
+                assert_eq!(
+                    ui.paint_gesture_pick(&world, camera, pane, [-1.0, 0.0]),
+                    None
+                );
+            }
+        }
+        let wide = [2300, 1200];
+        let inside = [0.0, 1190.0];
+        let opposite = [2299.0, 1190.0];
+        assert!(!ui.hud.captures_point(wide, inside));
+        assert!(!ui.hud.captures_point(wide, opposite));
+        assert!(!ui.paint_gesture_segment_clear(wide, inside, opposite));
+        assert!(!ui.paint_gesture_segment_clear(wide, opposite, inside));
+        assert!(ui.paint_gesture_segment_clear(wide, [0.0, 5.0], [2299.0, 5.0]));
+        assert!(!ui.paint_gesture_segment_clear(wide, inside, [f32::INFINITY, 0.0]));
+        assert_eq!(world.canonical_bytes().unwrap(), before);
+    }
+
     #[test]
     fn real_harbor_worker_uses_motion_between_authoritative_tiles_and_pause_stays_still() {
         let (mut journal, mut world) = crate::harbor_pact::prepare().unwrap();

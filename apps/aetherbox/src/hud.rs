@@ -1447,6 +1447,48 @@ impl Hud {
         })
     }
 
+    /// True anywhere on the same clipped HUD backing used to route taps,
+    /// including gaps between buttons. This never handles an input event.
+    pub(crate) fn captures_point(self, pane: [u16; 2], point: [f32; 2]) -> bool {
+        self.layout(pane)
+            .is_some_and(|view| view.backing.contains(point[0], point[1]))
+    }
+
+    /// Conservative clipping against the exact visible backing bounds.
+    /// A segment touching the panel edge is blocked, including corner grazes.
+    pub(crate) fn intersects_segment(self, pane: [u16; 2], a: [f32; 2], b: [f32; 2]) -> bool {
+        let Some(layout) = self.layout(pane) else {
+            return false;
+        };
+        let rect = layout.backing;
+        let min = [f64::from(rect.x), f64::from(rect.y)];
+        let max = [min[0] + f64::from(rect.w), min[1] + f64::from(rect.h)];
+        let (mut enter, mut exit) = (0.0f64, 1.0f64);
+        for i in 0..2 {
+            let start = f64::from(a[i]);
+            let delta = f64::from(b[i]) - start;
+            if delta == 0.0 {
+                if start < min[i] || start > max[i] {
+                    return false;
+                }
+                continue;
+            }
+            let near = (min[i] - start) / delta;
+            let far = (max[i] - start) / delta;
+            enter = enter.max(near.min(far));
+            exit = exit.min(near.max(far));
+            if enter > exit {
+                return false;
+            }
+        }
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn select_for_pick_test(&mut self, action: Action) {
+        self.selected = action;
+    }
+
     pub fn tap(&mut self, pane: [u16; 2], x: f32, y: f32) -> HudHit {
         let Some(layout) = self.layout(pane) else {
             return HudHit::Outside;
