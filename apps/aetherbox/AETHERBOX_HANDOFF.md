@@ -563,3 +563,26 @@ founding only when the council is enabled. In-progress and terminal saves
 cold-replayed exactly without a manual launch command. This first rule can
 miss healthy residents that are away from the center on the council tick;
 it does not establish unrestricted autonomous expansion.
+
+
+### Combined Civilizations and God Tools checkpoint (post-v0.1.0)
+
+At `92509fc`, the real three-town scenario qualified paid naval siege,
+Flintskitter burst, and Magma Vent with exact mixed-save reopen, plus the
+legacy v0.1.0 replay cases. The supported new-world ruleset records `ABJ8`;
+legacy worlds retain their existing rules. The new procedural siege cue
+plays once on accepted departure; rejected orders and cold reopen are
+silent. Host audio checks are not speaker tests.
+
+The 64×64 live ecology test now exercises both rulesets: two cultures and
+a moving rain front with 10,000 live actor identities at creation,
+checkpoint, and through three more ticks after cold reopen. Both runs
+check budgeted work and exact state and journal continuation. This is a
+short headless replay gate, not a throughput, thermal, FPS, or long-soak
+benchmark.
+
+The `92509fc` Android ARM64 compile-only package passed the JNI export
+and 16 KiB ELF/ZIP alignment gates. It is unsigned, not for distribution,
+and did not run on a device. Physical Fold, panel and audio claims remain
+unmeasured. Long-world persistence and full milestone coverage are separate
+gates.

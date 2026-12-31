@@ -6,7 +6,7 @@ use aetherbox::{
     population::{ActorView, Lod, MAX_ADVANCED_PER_TICK, MAX_PROBES_PER_TICK},
     powers::Direction,
     skyfronts::{FrontKind, FrontSpec},
-    Preset, World,
+    Preset, Ruleset, World,
 };
 
 const SIDE: u16 = 64;
@@ -63,8 +63,17 @@ fn living(w: &World) -> Vec<ActorView> {
 
 #[test]
 fn ten_thousand_live_rows_share_real_cultures_and_weather_then_reload_exactly() {
-    let mut w = World::new(SEED, PRESET, SIDE).unwrap();
-    let mut journal = Journal::new(SEED, PRESET, SIDE).unwrap();
+    replay_living_realm(Ruleset::V010);
+}
+
+#[test]
+fn ten_thousand_live_rows_in_abj8_reload_exactly() {
+    replay_living_realm(Ruleset::V020);
+}
+
+fn replay_living_realm(ruleset: Ruleset) {
+    let mut w = World::new_with_ruleset(SEED, PRESET, SIDE, ruleset).unwrap();
+    let mut journal = Journal::new_with_ruleset(SEED, PRESET, SIDE, ruleset).unwrap();
     assert_eq!(
         journal
             .commit(&mut w, Command::Populate { requested: ACTORS })
@@ -160,6 +169,7 @@ fn ten_thousand_live_rows_share_real_cultures_and_weather_then_reload_exactly() 
     assert_eq!(w.civilizations().towns()[1].culture, Culture::Stonekin);
 
     let bytes = journal.encode();
+    assert_eq!(&bytes[..4] == b"ABJ8", ruleset == Ruleset::V020);
     let (mut replay, mut cold) = Journal::reopen(&bytes).unwrap();
     assert_eq!(replay.encode(), bytes);
     assert_eq!(
