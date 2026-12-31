@@ -1,0 +1,248 @@
+{
+  "schema": "ethelia.creature_package.v1",
+  "generator": "ethelia-0.8.0-rc1",
+  "species_code": "ETH-SP-C68B9460",
+  "binomial_name": "Mycelan lucens",
+  "common_name": "Mist Lantern",
+  "kingdom": "Bioluminescent Fungal",
+  "bauplan": "Myceloid Biped",
+  "locomotion": "Biped Walk",
+  "diet": "Myco-Cultivator",
+  "atlas_size": [352, 132],
+  "frame_count": 22,
+  "mesh_vertices": 460,
+  "mesh_triangles": 920,
+  "collision_radius_m": 0.804,
+  "mass_kg": 9.09,
+  "stride_freq_hz": 0.564,
+  "manifest_sha256": "c703e4b760bece5cc2cf6428b60ca7a74b7619b85c472d36f55b927628ddffca",
+  "atlas_manifest": {
+  "origin": "top_left",
+  "alpha_mode": "straight",
+  "gutter_px": 2,
+  "atlas_size": [352, 132],
+  "frames": [
+    {
+      "name": "eth-sp-c68b9460_idle_00",
+      "clip": "idle",
+      "frame_index": 0,
+      "facing": "east",
+      "rect": [2, 2, 40, 40],
+      "pivot_px": [20.66, 35.20],
+      "duration_ms": 160,
+      "anchors": {"center_mass": [20.66, 20.00]}
+    },
+    {
+      "name": "eth-sp-c68b9460_idle_01",
+      "clip": "idle",
+      "frame_index": 1,
+      "facing": "east",
+      "rect": [46, 2, 40, 40],
+      "pivot_px": [20.66, 35.20],
+      "duration_ms": 160,
+      "anchors": {"center_mass": [20.66, 19.90]}
+    },
+    {
+      "name": "eth-sp-c68b9460_idle_02",
+      "clip": "idle",
+      "frame_index": 2,
+      "facing": "east",
+      "rect": [90, 2, 40, 40],
+      "pivot_px": [20.66, 35.20],
+      "duration_ms": 160,
+      "anchors": {"center_mass": [20.66, 19.85]}
+    },
+    {
+      "name": "eth-sp-c68b9460_idle_03",
+      "clip": "idle",
+      "frame_index": 3,
+      "facing": "east",
+      "rect": [134, 2, 40, 40],
+      "pivot_px": [20.66, 35.20],
+      "duration_ms": 160,
+      "anchors": {"center_mass": [20.66, 19.90]}
+    },
+    {
+      "name": "eth-sp-c68b9460_idle_04",
+      "clip": "idle",
+      "frame_index": 4,
+      "facing": "east",
+      "rect": [178, 2, 40, 40],
+      "pivot_px": [20.66, 35.20],
+      "duration_ms": 160,
+      "anchors": {"center_mass": [20.66, 20.00]}
+    },
+    {
+      "name": "eth-sp-c68b9460_idle_05",
+      "clip": "idle",
+      "frame_index": 5,
+      "facing": "east",
+      "rect": [222, 2, 40, 40],
+      "pivot_px": [20.66, 35.20],
+      "duration_ms": 160,
+      "anchors": {"center_mass": [20.66, 20.10]}
+    },
+    {
+      "name": "eth-sp-c68b9460_idle_06",
+      "clip": "idle",
+      "frame_index": 6,
+      "facing": "east",
+      "rect": [266, 2, 40, 40],
+      "pivot_px": [20.66, 35.20],
+      "duration_ms": 160,
+      "anchors": {"center_mass": [20.66, 20.15]}
+    },
+    {
+      "name": "eth-sp-c68b9460_idle_07",
+      "clip": "idle",
+      "frame_index": 7,
+      "facing": "east",
+      "rect": [310, 2, 40, 40],
+      "pivot_px": [20.66, 35.20],
+      "duration_ms": 160,
+      "anchors": {"center_mass": [20.66, 20.10]}
+    },
+    {
+      "name": "eth-sp-c68b9460_walk_00",
+      "clip": "walk",
+      "frame_index": 0,
+      "facing": "east",
+      "rect": [2, 46, 40, 40],
+      "pivot_px": [20.85, 35.20],
+      "duration_ms": 100,
+      "anchors": {"center_mass": [20.85, 20.17]}
+    },
+    {
+      "name": "eth-sp-c68b9460_walk_01",
+      "clip": "walk",
+      "frame_index": 1,
+      "facing": "east",
+      "rect": [46, 46, 40, 40],
+      "pivot_px": [21.36, 35.20],
+      "duration_ms": 100,
+      "anchors": {"center_mass": [21.36, 20.00]}
+    },
+    {
+      "name": "eth-sp-c68b9460_walk_02",
+      "clip": "walk",
+      "frame_index": 2,
+      "facing": "east",
+      "rect": [90, 46, 40, 40],
+      "pivot_px": [21.87, 35.20],
+      "duration_ms": 100,
+      "anchors": {"center_mass": [21.87, 19.83]}
+    },
+    {
+      "name": "eth-sp-c68b9460_walk_03",
+      "clip": "walk",
+      "frame_index": 3,
+      "facing": "east",
+      "rect": [134, 46, 40, 40],
+      "pivot_px": [22.38, 35.20],
+      "duration_ms": 100,
+      "anchors": {"center_mass": [22.38, 20.00]}
+    },
+    {
+      "name": "eth-sp-c68b9460_walk_04",
+      "clip": "walk",
+      "frame_index": 4,
+      "facing": "east",
+      "rect": [178, 46, 40, 40],
+      "pivot_px": [22.90, 35.20],
+      "duration_ms": 100,
+      "anchors": {"center_mass": [22.90, 20.25]}
+    },
+    {
+      "name": "eth-sp-c68b9460_walk_05",
+      "clip": "walk",
+      "frame_index": 5,
+      "facing": "east",
+      "rect": [222, 46, 40, 40],
+      "pivot_px": [23.41, 35.20],
+      "duration_ms": 100,
+      "anchors": {"center_mass": [23.41, 20.00]}
+    },
+    {
+      "name": "eth-sp-c68b9460_walk_06",
+      "clip": "walk",
+      "frame_index": 6,
+      "facing": "east",
+      "rect": [266, 46, 40, 40],
+      "pivot_px": [23.92, 35.20],
+      "duration_ms": 100,
+      "anchors": {"center_mass": [23.92, 19.83]}
+    },
+    {
+      "name": "eth-sp-c68b9460_walk_07",
+      "clip": "walk",
+      "frame_index": 7,
+      "facing": "east",
+      "rect": [310, 46, 40, 40],
+      "pivot_px": [24.43, 35.20],
+      "duration_ms": 100,
+      "anchors": {"center_mass": [24.43, 20.01]}
+    },
+    {
+      "name": "eth-sp-c68b9460_curious_00",
+      "clip": "curious",
+      "frame_index": 0,
+      "facing": "east",
+      "rect": [2, 90, 40, 40],
+      "pivot_px": [20.66, 35.20],
+      "duration_ms": 125,
+      "anchors": {"center_mass": [20.66, 20.00]}
+    },
+    {
+      "name": "eth-sp-c68b9460_curious_01",
+      "clip": "curious",
+      "frame_index": 1,
+      "facing": "east",
+      "rect": [46, 90, 40, 40],
+      "pivot_px": [20.92, 35.20],
+      "duration_ms": 125,
+      "anchors": {"center_mass": [20.92, 19.92]}
+    },
+    {
+      "name": "eth-sp-c68b9460_curious_02",
+      "clip": "curious",
+      "frame_index": 2,
+      "facing": "east",
+      "rect": [90, 90, 40, 40],
+      "pivot_px": [21.11, 35.20],
+      "duration_ms": 125,
+      "anchors": {"center_mass": [21.11, 19.86]}
+    },
+    {
+      "name": "eth-sp-c68b9460_curious_03",
+      "clip": "curious",
+      "frame_index": 3,
+      "facing": "east",
+      "rect": [134, 90, 40, 40],
+      "pivot_px": [21.18, 35.20],
+      "duration_ms": 125,
+      "anchors": {"center_mass": [21.18, 19.84]}
+    },
+    {
+      "name": "eth-sp-c68b9460_curious_04",
+      "clip": "curious",
+      "frame_index": 4,
+      "facing": "east",
+      "rect": [178, 90, 40, 40],
+      "pivot_px": [21.11, 35.20],
+      "duration_ms": 125,
+      "anchors": {"center_mass": [21.11, 19.86]}
+    },
+    {
+      "name": "eth-sp-c68b9460_curious_05",
+      "clip": "curious",
+      "frame_index": 5,
+      "facing": "east",
+      "rect": [222, 90, 40, 40],
+      "pivot_px": [20.92, 35.20],
+      "duration_ms": 125,
+      "anchors": {"center_mass": [20.92, 19.92]}
+    }
+  ]
+}
+
+}

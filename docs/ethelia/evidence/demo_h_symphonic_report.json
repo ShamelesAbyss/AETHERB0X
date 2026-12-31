@@ -1,0 +1,10 @@
+{
+  "schema": "ethelia.symphonic_morphogenesis.v1",
+  "generator": "ethelia-0.8.0-rc1",
+  "oscillators": 7,
+  "steps": 240,
+  "r_initial": 0.2967,
+  "r_final": 0.9966,
+  "halo_awaken_step": 88,
+  "choir_wav_frames": 384000
+}

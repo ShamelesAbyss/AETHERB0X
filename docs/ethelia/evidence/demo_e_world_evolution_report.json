@@ -1,0 +1,12 @@
+{
+  "schema": "ethelia.evolution_report.v1",
+  "generator": "ethelia-0.8.0-rc1",
+  "generations": 40,
+  "population_per_biome": 36,
+  "biomes": [
+    {"biome": "VERDANT BASIN", "thermal_opt_c": 19.6, "bioluminescence": 0.176, "limb_length_gene": 628, "hue_deg": 120.2},
+    {"biome": "CRYSTAL ABYSS", "thermal_opt_c": -3.8, "bioluminescence": 0.920, "limb_length_gene": 461, "hue_deg": 205.2},
+    {"biome": "VOLCANIC CALDERA", "thermal_opt_c": 49.0, "bioluminescence": 0.736, "limb_length_gene": 417, "hue_deg": 16.6},
+    {"biome": "TWILIGHT MIRE", "thermal_opt_c": 10.5, "bioluminescence": 0.888, "limb_length_gene": 782, "hue_deg": 299.2}
+  ]
+}

@@ -1,15 +1,25 @@
 <p align="center"><img src="docs/brand/zenith.svg" width="100%" alt="EIDOLITH — From mathematics, worlds emerge."></p>
 
 <p align="center">
-  <b>EIDOLITH v0.7.0 | PROMETHEUS — Modular Procedural Simulation, Computational Artistry, Rendering &amp; ALife Engine</b><br>
+  <b>EIDOLITH v0.7.0 + ETHELIA | Modular Procedural Simulation, Computational Artistry, Biodiversity &amp; ALife Engine</b><br>
   Independent procedural &amp; adaptive-simulation engine by Shameless Abyss<br>
   Pure Safe Rust (<code>#![forbid(unsafe_code)]</code> · Zero External Crates) · C11 / C++17 · Vulkan · Android ARM64<br><br>
-  <a href="#downloads">Downloads</a> · <a href="#prometheus-computational-artistry">Prometheus</a> · <a href="PROMETHEUS_ASTRA_INTEGRATION_HANDOFF.md">Astra Handoff</a> · <a href="#aion-architecture">Architecture</a> · <a href="#capabilities">Capabilities</a> · <a href="#getting-started">Quick start</a> · <a href="docs/prometheus/DOWNSTREAM_ADOPTION_GUIDE.md">Adoption</a> · <a href="https://github.com/ShamelesAbyss/EIDOLITH/actions">CI</a> · <a href="LICENSE">Apache 2.0</a>
+  <a href="#downloads">Downloads</a> · <a href="#operation-ethelia--the-infinite-bestiary">Ethelia</a> · <a href="#prometheus-computational-artistry">Prometheus</a> · <a href="PROMETHEUS_ASTRA_INTEGRATION_HANDOFF.md">Astra Handoff</a> · <a href="#aion-architecture">Architecture</a> · <a href="#capabilities">Capabilities</a> · <a href="#getting-started">Quick start</a> · <a href="docs/ethelia/DOWNSTREAM_INTEGRATION_GUIDE.md">Adoption</a> · <a href="https://github.com/ShamelesAbyss/EIDOLITH/actions">CI</a> · <a href="LICENSE">Apache 2.0</a>
 </p>
 
-**From mathematics, worlds emerge. From worlds, intelligence evolves.**
+**From mathematics, worlds emerge. From worlds, life emerges.**
 
-**[EIDOLITH v0.7.0 · PROMETHEUS](docs/release-v0.7.0.md)** adds the opt-in standalone **[`eidolith-prometheus`](engine/eidolith-prometheus/)** computational artistry crate (`MORPHOS`, `CHROMA`, `FLORA`, `ANIMA`, `ICONOGRAPH`, `SONORA`, `ARGUS`, `DAEDALUS`) and fixes the Cosmogenesis `PassInspector::inspect_rect` debug overflow (PR #14), while preserving 100% of **[v0.6.0 · AION](docs/release-v0.6.0.md)**, **[v0.5.0 · NOOSPHERE](docs/release-v0.5.0.md)**, **[v0.4.0 · LEVIATHAN](docs/release-v0.4.0.md)**, **[v0.3.0 · INFINITUM](docs/release-v0.3.0.md)**, and **[v0.2.0 · CONVERGENCE](docs/release-v0.2.0.md)** APIs, save codecs, C/C++ ABIs, minimal binary sizes, and Android 2D-only isolation (`HAS_3D_SYMBOLS=0`, `HAS_PROMETHEUS_SYMBOLS=0`).
+**[Operation Ethelia · The Infinite Bestiary](docs/ethelia/README.md)** extends **[EIDOLITH v0.7.0 · PROMETHEUS](docs/release-v0.7.0.md)** with the opt-in standalone **[`eidolith-ethelia`](engine/eidolith-ethelia/)** procedural biodiversity and artificial-life crate (11 Kingdoms, 16 parametric SDF Bauplans, 32-gene `HEREDITAS` schema, coupled CPG + analytical IK/FABRIK gaits, `CORTEX` + `MNEMOSYNE` companion trust arcs, 4-level LOD ecosystems, 1,000,000-seed streaming benchmark, and an offline HTML5/WebAudio Discovery Observatory), while preserving 100% of **[v0.7.0 · PROMETHEUS](docs/release-v0.7.0.md)**, **[v0.6.0 · AION](docs/release-v0.6.0.md)**, **[v0.5.0 · NOOSPHERE](docs/release-v0.5.0.md)**, **[v0.4.0 · LEVIATHAN](docs/release-v0.4.0.md)**, **[v0.3.0 · INFINITUM](docs/release-v0.3.0.md)**, and **[v0.2.0 · CONVERGENCE](docs/release-v0.2.0.md)** APIs, save codecs, C/C++ ABIs, minimal binary sizes, and Android 2D-only isolation (`HAS_3D_SYMBOLS=0`, `HAS_PROMETHEUS_SYMBOLS=0`, `HAS_ETHELIA_SYMBOLS=0`).
+
+## Operation Ethelia — The Infinite Bestiary
+
+Opt-in pure-Rust procedural organism & ecosystem foundry (`0` external crates, `0` third-party models/artwork, `100%` original procedural audio):
+
+- **11 Kingdoms & 16 Anatomical Bauplans** — Domain-separated 64-bit SplitMix64 streams (`Taxonomy`, `Morphology`, `Skeleton`, `MaterialChroma`, `BehaviorCortex`, `AudioSonora`, `Rarity`, `CosmeticDetail`), 32-gene `HEREDITAS` v2 schema + compact `102 B` `ETH1` binary codec, 7 life stages (`Dormant` → `AncientExtraordinary`), interchangeable `AfflictionProfile` presets, and **`726,289 org/s`** measured 1,000,000-seed generation throughput (`100.000%` valid, `0/100,000` sampled hash duplicates).
+- **Coupled CPG / IK / FABRIK Locomotion & Perceptual Bio-Chroma** — Bounding-sphere-culled 3D SDF compiler, per-species 28-swatch OKLCh/OKLab palettes, 8 biological surface marking generators (including Chladni standing-wave eigenmodes), `108/108` glow-on/glow-off readability pass, **`0.000000 px`** stance foot-pin drift across `2/4/6/8`-legged gaits, and **`590×` faster** `SharedSpeciesTemplate` OKLab runtime variant instancing.
+- **`CORTEX` + `MNEMOSYNE` Companions, Multi-LOD Ecosystems & Symphonic Morphogenesis** — Recurrent neural controllers + bounded social memories driving divergent visitor trust arcs (*Shy/Hiding → Trusted Companion*), Holling Type-II predator-prey oscillations with exact `Level 0 ↔ 3` LOD identity conservation, trust-weighted Kuramoto Resonance Choir synchronization (`R: 0.297 → 0.997`), and **6/6 bit-exact SHA-256** clean-room reconstruction.
+
+<p align="center"><img src="docs/ethelia/assets/demo_a_first_hundred_poster.png" width="100%" alt="Operation Ethelia — The First Hundred: 108 procedurally generated species across 11 Kingdoms and 16 Anatomical Bauplans"><br><sub>The First Hundred &nbsp; / &nbsp; Demo A master poster (108 species · 11 Kingdoms · 16 Bauplans · 108/108 QA pass) · <a href="docs/ethelia/VISUAL_GALLERY.md">Full Ethelia visual gallery (Demos A–H) →</a> · <a href="docs/ethelia/DIVERSITY_AND_BENCHMARKS.md">Million-Seed benchmarks →</a> · <a href="docs/ethelia/observatory/ethelia_discovery_observatory.html">Offline Discovery Observatory →</a></sub></p>
 
 ## Prometheus Computational Artistry
 

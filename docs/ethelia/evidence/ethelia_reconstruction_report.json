@@ -1,0 +1,14 @@
+{
+  "schema": "ethelia.reconstruction.v1",
+  "generator": "ethelia-0.8.0-rc1",
+  "external_rust_crates": 0,
+  "all_bit_exact": true,
+  "artifacts": [
+    {"artifact": "hexa_mycelith_blueprint.json", "bytes": 639, "sha256": "6249ab24295031639568d12ffbcc850dff1711a47a92e3c05e30c3a5b83dc88f", "bit_exact": true},
+    {"artifact": "hexa_mycelith_walk_02.png", "bytes": 1274, "sha256": "510ae85e3298fc68c105e3c35abd298faf7a0fec2f483f8d43adf636274a0eae", "bit_exact": true},
+    {"artifact": "hexa_mycelith.obj", "bytes": 38907, "sha256": "80f90a5e709e8eef785ca49936888f2b3b74f9b2ea350ca544e5007e65a08cf7", "bit_exact": true},
+    {"artifact": "hexa_mycelith_contacts.json", "bytes": 3330, "sha256": "ba06e2b63e8dcc4d21ad031cadda506cc36ff0a49b573beabb8989df742a1532", "bit_exact": true},
+    {"artifact": "xeno_harmonic_song.wav", "bytes": 172844, "sha256": "3c1f2d6ea2ced8842651abbbd2de91bef8302ec2604dbe2fd18b0a08eec2dcff", "bit_exact": true},
+    {"artifact": "ecosystem_300_digest.hex", "bytes": 16, "sha256": "cb4b161259d876c6ca50516f592282e51987b4a5eaee79b59b485622f17a4453", "bit_exact": true}
+  ]
+}

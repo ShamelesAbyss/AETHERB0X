@@ -1,0 +1,12 @@
+{
+  "schema": "ethelia.anatomy_diagnostics.v1",
+  "generator": "ethelia-0.8.0-rc1",
+  "gaits": [
+    {"bauplan": "Cervid Quadruped", "gait": "QUADRUPED TROT", "max_pin_drift_px": 0.000000, "ground_pen_m": 0.000000, "max_stretch_ratio": 0.000000, "contrast_glow_on": 10.42, "contrast_glow_off": 11.40, "loco_pass": true, "aesthetic_pass": true},
+    {"bauplan": "Hexapod Arthropod", "gait": "HEXAPOD TRIPOD", "max_pin_drift_px": 0.000000, "ground_pen_m": 0.000000, "max_stretch_ratio": 0.000000, "contrast_glow_on": 10.05, "contrast_glow_off": 10.05, "loco_pass": true, "aesthetic_pass": true},
+    {"bauplan": "Octopod Arachnid", "gait": "OCTOPOD WAVE", "max_pin_drift_px": 0.000000, "ground_pen_m": 0.000000, "max_stretch_ratio": 0.000000, "contrast_glow_on": 7.46, "contrast_glow_off": 7.46, "loco_pass": true, "aesthetic_pass": true},
+    {"bauplan": "Serpentine Segmented", "gait": "SERPENTINE FABRIK", "max_pin_drift_px": 0.000000, "ground_pen_m": 0.000000, "max_stretch_ratio": 0.000000, "contrast_glow_on": 6.50, "contrast_glow_off": 8.36, "loco_pass": true, "aesthetic_pass": true},
+    {"bauplan": "Avian Winged", "gait": "AVIAN FLIGHT", "max_pin_drift_px": 0.000000, "ground_pen_m": 0.000000, "max_stretch_ratio": 0.000000, "contrast_glow_on": 11.27, "contrast_glow_off": 11.27, "loco_pass": true, "aesthetic_pass": true},
+    {"bauplan": "Aerostat Medusa", "gait": "AEROSTAT JET-PULSE", "max_pin_drift_px": 0.000000, "ground_pen_m": 0.000000, "max_stretch_ratio": 0.000000, "contrast_glow_on": 6.21, "contrast_glow_off": 8.04, "loco_pass": true, "aesthetic_pass": true}
+  ]
+}

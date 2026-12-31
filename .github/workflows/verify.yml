@@ -61,6 +61,9 @@ jobs:
       - run: cargo clippy --manifest-path engine/eidolith-prometheus/Cargo.toml --locked --offline --all-targets -- -D warnings
       - run: cargo test --manifest-path engine/eidolith-prometheus/Cargo.toml --locked --offline --release
       - run: cargo run --manifest-path engine/eidolith-prometheus/Cargo.toml --locked --offline --release --example demo_e_reconstruction_test -- "$RUNNER_TEMP/prometheus-evidence"
+      - run: cargo clippy --manifest-path engine/eidolith-ethelia/Cargo.toml --locked --offline --all-targets -- -D warnings
+      - run: cargo test --manifest-path engine/eidolith-ethelia/Cargo.toml --locked --offline --release
+      - run: cargo run --manifest-path engine/eidolith-ethelia/Cargo.toml --locked --offline --release --example demo_reconstruct_ethelia -- "$RUNNER_TEMP/ethelia-evidence"
       - run: cargo test --manifest-path engine/eidolith/Cargo.toml --locked --offline --release --example worldforge_atlas
       - run: cargo test --manifest-path engine/eidolith/Cargo.toml --locked --offline --release --example worldforge_ecology_survey
       - run: cargo run --manifest-path engine/eidolith/Cargo.toml --locked --offline --release --example independent_engine_demo
