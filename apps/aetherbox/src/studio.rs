@@ -81,6 +81,18 @@ pub enum StudioFrame {
     DwarfStep,
     ElfStep,
     OrcStep,
+    CrystalCrown,
+    CrystalCrownMove,
+    CrystalBlade,
+    CrystalBladeMove,
+    DriftCrown,
+    DriftCrownMove,
+    DriftVeil,
+    DriftVeilMove,
+    GloomBramble,
+    GloomBrambleMove,
+    GloomRazor,
+    GloomRazorMove,
 }
 
 const NAMES: &[&str] = &[
@@ -136,10 +148,22 @@ const NAMES: &[&str] = &[
     "dwarf_step",
     "elf_step",
     "orc_step",
+    "crystal_crown",
+    "crystal_crown_move",
+    "crystal_blade",
+    "crystal_blade_move",
+    "drift_crown",
+    "drift_crown_move",
+    "drift_veil",
+    "drift_veil_move",
+    "gloom_bramble",
+    "gloom_bramble_move",
+    "gloom_razor",
+    "gloom_razor_move",
 ];
 
 impl StudioFrame {
-    pub const ALL: [Self; 52] = [
+    pub const ALL: [Self; 64] = [
         Self::DeepWater,
         Self::Shallows,
         Self::Sand,
@@ -192,6 +216,18 @@ impl StudioFrame {
         Self::DwarfStep,
         Self::ElfStep,
         Self::OrcStep,
+        Self::CrystalCrown,
+        Self::CrystalCrownMove,
+        Self::CrystalBlade,
+        Self::CrystalBladeMove,
+        Self::DriftCrown,
+        Self::DriftCrownMove,
+        Self::DriftVeil,
+        Self::DriftVeilMove,
+        Self::GloomBramble,
+        Self::GloomBrambleMove,
+        Self::GloomRazor,
+        Self::GloomRazorMove,
     ];
 
     /// A fixed-camera passing/contact pose paired to the existing rest sprite.
@@ -211,6 +247,22 @@ impl StudioFrame {
     }
 
     /// Match the authoritative bestiary species with its stable idle and motion taps.
+    /// Use an immutable native lineage to select a close phenotype. These
+    /// are original anatomical exemplars, not exact per-individual meshes.
+    pub fn detailed_bestiary(kind: Kind, lineage: u64) -> Option<(Self, Self)> {
+        let h = lineage.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let alternate = (h ^ h.rotate_right(29)) >> 63 != 0;
+        Some(match (kind, alternate) {
+            (Kind::CrystalGrazer, false) => (Self::CrystalCrown, Self::CrystalCrownMove),
+            (Kind::CrystalGrazer, true) => (Self::CrystalBlade, Self::CrystalBladeMove),
+            (Kind::AetherDrift, false) => (Self::DriftCrown, Self::DriftCrownMove),
+            (Kind::AetherDrift, true) => (Self::DriftVeil, Self::DriftVeilMove),
+            (Kind::GloomStalker, false) => (Self::GloomBramble, Self::GloomBrambleMove),
+            (Kind::GloomStalker, true) => (Self::GloomRazor, Self::GloomRazorMove),
+            _ => return None,
+        })
+    }
+
     pub fn bestiary(kind: Kind) -> (Self, Self) {
         match kind {
             Kind::VerdantStag => (Self::Grazer, Self::GrazerWalk),
@@ -338,6 +390,18 @@ impl StudioAtlas {
                     | StudioFrame::AetherPulse
                     | StudioFrame::GloomStalker
                     | StudioFrame::GloomScuttle => organism(key, seed),
+                    StudioFrame::CrystalCrown
+                    | StudioFrame::CrystalCrownMove
+                    | StudioFrame::CrystalBlade
+                    | StudioFrame::CrystalBladeMove
+                    | StudioFrame::DriftCrown
+                    | StudioFrame::DriftCrownMove
+                    | StudioFrame::DriftVeil
+                    | StudioFrame::DriftVeilMove
+                    | StudioFrame::GloomBramble
+                    | StudioFrame::GloomBrambleMove
+                    | StudioFrame::GloomRazor
+                    | StudioFrame::GloomRazorMove => detailed_organism(key, seed),
                     StudioFrame::Boat => boat(),
                     StudioFrame::Cindercoil
                     | StudioFrame::Flintskitter
@@ -372,6 +436,10 @@ impl StudioAtlas {
                         | StudioFrame::SkimmerSwim
                         | StudioFrame::AetherDrift
                         | StudioFrame::AetherPulse
+                        | StudioFrame::DriftCrown
+                        | StudioFrame::DriftCrownMove
+                        | StudioFrame::DriftVeil
+                        | StudioFrame::DriftVeilMove
                         | StudioFrame::CalamityGlint
                         | StudioFrame::CanopySkimmer
                         | StudioFrame::CanopySkimmerWingbeat
@@ -721,6 +789,200 @@ fn organism(key: StudioFrame, seed: u64) -> ImageRgba {
         org.hue_primary_deg,
     );
     frame(template.instantiate_variant(hue, 0.0))
+}
+
+// Authored close phenotypes use the stock Ethelia body plans, animation and
+// voxel-style lighting. The variants change silhouette, not just palette.
+fn detailed_organism(key: StudioFrame, seed: u64) -> ImageRgba {
+    use StudioFrame::*;
+    let (index, moving) = match key {
+        CrystalCrown => (0, false),
+        CrystalCrownMove => (0, true),
+        CrystalBlade => (1, false),
+        CrystalBladeMove => (1, true),
+        DriftCrown => (2, false),
+        DriftCrownMove => (2, true),
+        DriftVeil => (3, false),
+        DriftVeilMove => (3, true),
+        GloomBramble => (4, false),
+        GloomBrambleMove => (4, true),
+        GloomRazor => (5, false),
+        GloomRazorMove => (5, true),
+        _ => unreachable!("caller chooses an appended detail frame"),
+    };
+    let (kind, elongated, limbs, thickness, crown, crest, hue, accent) = [
+        (
+            Kind::CrystalGrazer,
+            0.79,
+            0.95,
+            1.30,
+            0.90,
+            0.85,
+            210.0,
+            175.0,
+        ),
+        (
+            Kind::CrystalGrazer,
+            1.55,
+            1.18,
+            0.62,
+            0.32,
+            0.42,
+            268.0,
+            312.0,
+        ),
+        (
+            Kind::AetherDrift,
+            0.68,
+            0.54,
+            1.48,
+            0.65,
+            0.76,
+            171.0,
+            123.0,
+        ),
+        (
+            Kind::AetherDrift,
+            1.65,
+            1.56,
+            0.67,
+            0.30,
+            0.60,
+            201.0,
+            275.0,
+        ),
+        (Kind::GloomStalker, 0.78, 1.23, 1.48, 0.92, 0.84, 33.0, 59.0),
+        (
+            Kind::GloomStalker,
+            1.64,
+            0.64,
+            0.66,
+            0.29,
+            0.55,
+            14.0,
+            344.0,
+        ),
+    ][index];
+    let (king, plan, _) = kind.template();
+    let mut org = ExpressedOrganism::from_seed_kingdom_plan(
+        seed ^ 0xa37e_c402_2ee1_8f73,
+        170 + index as u32,
+        king,
+        plan,
+        DevelopmentalStage::MatureAdult,
+    );
+    org.elongation = elongated;
+    org.limb_length = limbs;
+    org.limb_thickness = thickness;
+    org.cranial_ornament_kind = if index % 2 == 0 { 4 } else { 2 };
+    org.cranial_ornament_size = crown;
+    org.dorsal_feature_kind = if index % 2 == 0 { 3 } else { 1 };
+    org.dorsal_feature_size = crest;
+    org.hue_primary_deg = hue;
+    org.hue_accent_deg = accent;
+    let pal = generate_bio_palette(king, hue, accent, None);
+    let rest = evaluate_creature_pose(&org, CreatureClip::Idle, 0);
+    let silhouette = |hints: &eidolith_ethelia::anatomy::PoseHints| {
+        use eidolith_prometheus::math::Quat;
+        let mut sdf = build_organism_sdf(&org, &pal, hints, -0.34, 0.0);
+        let o = Vec3::new(hints.root_x, hints.body_bob, 0.0);
+        let pigment = pal.accent_lin;
+        let mut spur = |a: [f32; 3], b: [f32; 3], root, tip, glow| {
+            sdf.push_cone(
+                o + Vec3::new(a[0], a[1], a[2]),
+                o + Vec3::new(b[0], b[1], b[2]),
+                root,
+                tip,
+                0.012,
+                6,
+                4,
+                pigment,
+                glow,
+            );
+        };
+        match index {
+            // A crystalline crown of three bold prongs versus a raked,
+            // laterally split blade chassis. Both grow off the same core.
+            0 => {
+                for (x, z, s) in [(-0.23, 0.0, -1.0), (0.21, -0.08, 1.0), (0.06, 0.16, 0.0)] {
+                    spur(
+                        [x * 0.45, 0.78, z],
+                        [x + s * 0.12, 1.38, z * 1.1],
+                        0.132,
+                        0.019,
+                        0.48,
+                    );
+                }
+            }
+            1 => {
+                for direction in [-1.0, 1.0] {
+                    spur(
+                        [0.0, 0.70, 0.13 * direction],
+                        [0.71 * direction, 0.46, 0.27 * direction],
+                        0.14,
+                        0.019,
+                        0.53,
+                    );
+                    spur(
+                        [0.27 * direction, 0.58, 0.17 * direction],
+                        [0.53 * direction, 0.89, 0.28 * direction],
+                        0.085,
+                        0.013,
+                        0.48,
+                    );
+                }
+            }
+            // Wide bloom plus lobes, versus long articulated trailing veils.
+            2 => {
+                for sign in [-1.0f32, 1.0] {
+                    let flare = 0.90 + 0.10 * hints.pulse_scale;
+                    sdf.push_ellipsoid(
+                        o + Vec3::new(sign * 0.37 * flare, 0.82, 0.14),
+                        Quat::from_euler_xyz(0.0, 0.0, sign * 0.27),
+                        Vec3::new(0.29, 0.12, 0.25),
+                        0.026,
+                        6,
+                        4,
+                        pigment,
+                        0.66,
+                    );
+                }
+            }
+            3 => {
+                for side in [-1.0f32, 0.0, 1.0] {
+                    let sway = (hints.tail_phase + side).sin() * 0.12;
+                    spur(
+                        [0.18 * side, 0.59, 0.05],
+                        [side * 0.23 + sway, 0.10, 0.16],
+                        0.075,
+                        0.055,
+                        0.61,
+                    );
+                    spur(
+                        [side * 0.23 + sway, 0.10, 0.16],
+                        [0.34 * side + 1.5 * sway, -0.35, 0.15],
+                        0.055,
+                        0.018,
+                        0.73,
+                    );
+                }
+            }
+            // The real arthropod SDF already responds strongly to the
+            // elongated/thick variants, so do not occlude its gait.
+            _ => {}
+        }
+        sdf.recompute_bounds();
+        sdf
+    };
+    let rest_sdf = silhouette(&rest.hints);
+    let (eye, target, span) = rest_sdf.auto_camera(0.39);
+    let pose = if moving {
+        evaluate_creature_pose(&org, CreatureClip::Walk, 2)
+    } else {
+        rest
+    };
+    let sdf = silhouette(&pose.hints);
+    frame(bake_creature_ortho(&sdf, &cfg(eye, target, span), &pal).sprite)
 }
 
 /// Bake a representative using the exact live species factory and biome
@@ -1325,7 +1587,7 @@ mod tests {
     #[test]
     fn calamity_frames_are_distinct_and_preserve_the_fixed_atlas() {
         let a = StudioAtlas::bake(52).unwrap();
-        assert_eq!((a.image.width, a.image.height), (216, 324));
+        assert_eq!((a.image.width, a.image.height), (216, 396));
         let frames = [
             StudioFrame::Cindercoil,
             StudioFrame::Flintskitter,
@@ -1357,7 +1619,7 @@ mod tests {
     #[test]
     fn exotic_pairs_append_without_reindexing_and_have_distinct_silhouettes() {
         let a = StudioAtlas::bake(52).unwrap();
-        assert_eq!((a.image.width, a.image.height), (216, 324));
+        assert_eq!((a.image.width, a.image.height), (216, 396));
         assert_eq!(a.rect(StudioFrame::CalamityGlint), [182, 182, 32, 32]);
         let mask = |k| {
             let [x, y, w, h] = a.rect(k);
@@ -1427,6 +1689,47 @@ mod tests {
             Some(StudioFrame::MyceliteWalk)
         );
         assert_eq!(StudioFrame::Boat.citizen_motion(), None);
+    }
+
+    #[test]
+    fn detail_appends_distinct_phenotypes_and_preserves_stock_anchors() {
+        let atlas = StudioAtlas::bake(9181).unwrap();
+        let mask = |key| {
+            let [x, y, w, h] = atlas.rect(key);
+            (y..y + h)
+                .flat_map(|y| (x..x + w).map(move |x| (x, y)))
+                .map(|(x, y)| atlas.image.get(x, y)[3] > 0)
+                .collect::<Vec<_>>()
+        };
+        let diff = |a, b| {
+            mask(a)
+                .into_iter()
+                .zip(mask(b))
+                .filter(|(a, b)| a != b)
+                .count()
+        };
+        for kind in [Kind::CrystalGrazer, Kind::AetherDrift, Kind::GloomStalker] {
+            let a = StudioFrame::detailed_bestiary(kind, 0).unwrap();
+            let b = (1..32)
+                .find_map(|lineage| {
+                    StudioFrame::detailed_bestiary(kind, lineage).filter(|&pair| pair != a)
+                })
+                .unwrap();
+            let base = StudioFrame::bestiary(kind).0;
+            for (rest, motion) in [a, b] {
+                assert!(rest as usize >= 52 && motion as usize == rest as usize + 1);
+                assert_eq!(atlas.pivot(base), atlas.pivot(rest));
+                assert_eq!(atlas.pivot(rest), atlas.pivot(motion));
+                assert!(diff(base, rest) >= 8);
+                assert!(diff(rest, motion) >= 2);
+            }
+            assert!(
+                diff(a.0, b.0) >= 12,
+                "{kind:?} pair alpha delta {}",
+                diff(a.0, b.0)
+            );
+        }
+        assert!(StudioFrame::detailed_bestiary(Kind::VerdantStag, 1).is_none());
     }
 
     #[test]

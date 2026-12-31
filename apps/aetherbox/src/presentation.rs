@@ -836,6 +836,22 @@ fn visible_overlays(
 ) -> Vec<crate::studio_view::StudioOverlay> {
     use crate::{studio::StudioFrame, studio_view::StudioOverlay};
     let mut out = phased_overlays(state, progress);
+    // One sprite per real animal, as before. A close phenotype changes only
+    // atlas choice; active motion, stage scale and picking remain native.
+    if camera.pitch() >= 32.0 && !pane.contains(&0) {
+        for overlay in out.iter_mut().filter(|o| o.stable_id >> 60 == 4) {
+            let id = overlay.stable_id & ((1u64 << 60) - 1);
+            if let Some(animal) = state.bestiary().get(id) {
+                if let Some((idle, moving)) = StudioFrame::detailed_bestiary(
+                    animal.kind,
+                    animal.organism().blueprint.genome.lineage_id.0,
+                ) {
+                    overlay.frame = idle;
+                    overlay.motion = Some(moving);
+                }
+            }
+        }
+    }
     let Some(population) = state.population() else {
         return out;
     };
@@ -864,7 +880,19 @@ fn visible_overlays(
                 .filter(|actor| (a..=b).contains(&actor.x) && (c..=d).contains(&actor.y))
                 .take(density_limit)
             {
-                let (frame, _) = StudioFrame::bestiary(actor.kind);
+                let (coarse, _) = StudioFrame::bestiary(actor.kind);
+                // Mass ecology has stable row identities but rendering must
+                // not materialize up to 256 genomes each frame. ID+world seed
+                // picks the same close phenotype even across region movement.
+                let detail = (pitch >= 32.0)
+                    .then(|| {
+                        StudioFrame::detailed_bestiary(
+                            actor.kind,
+                            state.seed() ^ u64::from(actor.id).rotate_left(19),
+                        )
+                    })
+                    .flatten();
+                let frame = detail.map_or(coarse, |pair| pair.0);
                 out.push(StudioOverlay {
                     frame,
                     motion: None,
@@ -874,7 +902,7 @@ fn visible_overlays(
                         f32::from(actor.x) + 0.25 + (actor.id % 3) as f32 * 0.25,
                         f32::from(actor.y) + 0.8,
                     ],
-                    size_tiles: 0.72,
+                    size_tiles: if detail.is_some() { 0.92 } else { 0.72 },
                     facing_left: false,
                     tint: [1.0; 4],
                     stable_id: (9u64 << 60) | u64::from(actor.id),
@@ -2761,4 +2789,97 @@ fn siltweave_weather_hud_reports_no_transfer_on_dry_native_terrain() {
     assert_eq!(&before[..4], b"ABJ1");
     assert_eq!(journal.encode(), before);
     assert_eq!(world.canonical_bytes().unwrap(), old_state);
+}
+
+#[cfg(test)]
+mod close_wildlife_tests {
+    use super::*;
+    use crate::{
+        bestiary::Kind,
+        journal::{Command, Journal, Receipt},
+        studio::StudioFrame,
+        Preset,
+    };
+
+    #[test]
+    fn native_close_view_replaces_only_the_atlas_choice_for_a_real_animal() {
+        let (seed, side, preset) = (9181, 64, Preset::Continents);
+        let mut world = World::new(seed, preset, side).unwrap();
+        let mut journal = Journal::new(seed, preset, side).unwrap();
+        let kind = Kind::AetherDrift;
+        let Receipt::Spawn(id) = journal
+            .commit(&mut world, Command::Spawn { x: 22, y: 22, kind })
+            .unwrap()
+        else {
+            panic!("native Aether Drift fixture")
+        };
+        let stable = (4u64 << 60) | id;
+        let actor = world.bestiary().get(id).unwrap();
+        let lineage = actor.organism().blueprint.genome.lineage_id.0;
+        let before = world.canonical_bytes().unwrap();
+        let pane = [512, 512];
+        let far = Camera::fit(side, pane);
+        let mut near = far;
+        near.zoom_at(side, pane, [256.0; 2], 4.0);
+        let get = |camera| {
+            visible_overlays(&world, camera, pane, 1.0)
+                .into_iter()
+                .find(|o| o.stable_id == stable)
+                .unwrap()
+        };
+        let a = get(far);
+        let b = get(near);
+        assert_eq!(
+            (a.frame, a.motion),
+            (
+                StudioFrame::bestiary(kind).0,
+                Some(StudioFrame::bestiary(kind).1)
+            )
+        );
+        let close = StudioFrame::detailed_bestiary(kind, lineage).unwrap();
+        assert_eq!((b.frame, b.motion), (close.0, Some(close.1)));
+        assert_eq!(
+            (a.feet, a.size_tiles, a.tint, a.facing_left),
+            (b.feet, b.size_tiles, b.tint, b.facing_left)
+        );
+        assert_eq!(world.canonical_bytes().unwrap(), before);
+    }
+    #[test]
+    fn ecology_detail_resolves_real_visible_actor_ids_without_increasing_offers() {
+        let (seed, side, preset) = (4507, 64, Preset::Continents);
+        let mut world = World::new(seed, preset, side).unwrap();
+        let mut j = Journal::new(seed, preset, side).unwrap();
+        let Receipt::Populated(1024) = j
+            .commit(&mut world, Command::Populate { requested: 1024 })
+            .unwrap()
+        else {
+            panic!("native population fixture")
+        };
+        let state = world.canonical_bytes().unwrap();
+        let pane = [512, 512];
+        let mut camera = Camera::fit(side, pane);
+        camera.zoom_at(side, pane, [256.; 2], 4.);
+        let mut count = 0;
+        for overlay in visible_overlays(&world, camera, pane, 1.0) {
+            if overlay.stable_id >> 60 != 9 {
+                continue;
+            }
+            count += 1;
+            let id = overlay.stable_id as u32;
+            let actor = world.population().unwrap().actor(id).unwrap();
+            let close =
+                StudioFrame::detailed_bestiary(actor.kind, seed ^ u64::from(id).rotate_left(19));
+            assert_eq!(
+                overlay.frame,
+                close.map_or(StudioFrame::bestiary(actor.kind).0, |p| p.0)
+            );
+            assert_eq!(
+                overlay.size_tiles,
+                if close.is_some() { 0.92 } else { 0.72 }
+            );
+            assert!(!overlay.moving);
+        }
+        assert!((1..=256).contains(&count));
+        assert_eq!(state, world.canonical_bytes().unwrap());
+    }
 }

@@ -3673,10 +3673,16 @@ mod tests {
                     .unwrap();
                 let mut frame = Vec::new();
                 hud.build(pane, Age::Stillglass, &mut frame);
-                assert!(frame.iter().any(|q| q.x0 == f32::from(b.rect.x)
-                    && q.y0 == f32::from(b.rect.y)
-                    && q.x1 == f32::from(b.rect.x + b.rect.w)
-                    && q.y1 == f32::from(b.rect.y + b.rect.h)));
+                // The glass dock deliberately insets its artwork. Verify the
+                // real category accent stays inside the full-size hit target.
+                let [r, g, blue] = cat.theme().0;
+                assert!(frame.iter().any(|q| {
+                    [q.tr, q.tg, q.tb, q.ta] == [r, g, blue, 0.95]
+                        && q.x0 >= f32::from(b.rect.x)
+                        && q.y0 >= f32::from(b.rect.y)
+                        && q.x1 <= f32::from(b.rect.x + b.rect.w)
+                        && q.y1 <= f32::from(b.rect.y + b.rect.h)
+                }), "visible inset accent for {cat:?} at {pane:?}");
                 assert_eq!(
                     hud.tap(
                         pane,
@@ -3689,6 +3695,15 @@ mod tests {
                     hud.tap(pane, f32::from(b.rect.x), f32::from(b.rect.y)),
                     HudHit::Consumed
                 );
+                assert_eq!(hud.category(), cat);
+                // The right/lower pixel remains tappable despite visibly
+                // inset corners, with the outside boundary still excluded.
+                let right = f32::from(b.rect.x + b.rect.w);
+                let bottom = f32::from(b.rect.y + b.rect.h);
+                assert!(b.rect.contains(right - 0.5, bottom - 0.5));
+                assert!(!b.rect.contains(right, bottom - 0.5));
+                assert!(!b.rect.contains(right - 0.5, bottom));
+                assert_eq!(hud.tap(pane, right - 0.5, bottom - 0.5), HudHit::Consumed);
                 assert_eq!(hud.category(), cat);
             }
         }
