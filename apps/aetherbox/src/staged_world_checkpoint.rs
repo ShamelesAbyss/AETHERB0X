@@ -33,6 +33,7 @@ pub enum StagedWorldError {
     Calamity(TapeError),
     CalamityTooLarge,
     CalamityClock,
+    TornadoRequiresJournal,
     GroundCivic(CapsuleError),
     Atlas(ProjectionError),
     Era(EraCheckpointError),
@@ -60,6 +61,9 @@ impl std::error::Error for StagedWorldError {}
 /// Capture authoritative owned values without changing the live world or
 /// paying any receipt again. Derived caches are intentionally omitted.
 pub fn capture_staged_world(world: &World) -> Result<Vec<u8>, StagedWorldError> {
+    if world.tornadoes().is_some() {
+        return Err(StagedWorldError::TornadoRequiresJournal);
+    }
     let binding = Binding {
         side: world.side(),
         seed: world.seed(),

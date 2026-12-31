@@ -203,6 +203,7 @@ pub enum Action {
     Aethermire,
     TideCall,
     Skyfront(FrontKind),
+    Tornado(Spin),
     Found(Culture),
     SendSettlers(Culture),
     Fortify,
@@ -361,6 +362,7 @@ pub enum ActionResult {
     Aethermire(u16),
     Tide(TideReceipt),
     Skyfront(u32),
+    Tornado(u32),
     Settlement(u32),
     Chartered(u32),
     Settlers(u64),
@@ -673,6 +675,11 @@ fn entries(category: Category, paused: bool, scene_page_ready: bool) -> Vec<Entr
             (Select(Action::Gale(Spin::CounterClockwise)), "Gale CCW"),
             (Select(Action::Skyfront(FrontKind::Rain)), "Rain front"),
             (Select(Action::Skyfront(FrontKind::Snow)), "Snow front"),
+            (Select(Action::Tornado(Spin::Clockwise)), "Tornado CW"),
+            (
+                Select(Action::Tornado(Spin::CounterClockwise)),
+                "Tornado CCW",
+            ),
         ],
         Category::Life => vec![
             power(Power::SeedBlessing, "Seed bless"),
@@ -898,6 +905,26 @@ impl Hud {
         }
     }
 
+    pub fn tornado_spec(self, x: u16, y: u16, spin: Spin) -> crate::tornadoes::StormSpec {
+        let (radius, steps) = self.brush().map_or((2, 6), |b| {
+            (
+                b.radius.clamp(2, 4),
+                match b.intensity {
+                    Intensity::Gentle => 4,
+                    Intensity::Steady => 6,
+                    Intensity::Grand => 8,
+                },
+            )
+        });
+        crate::tornadoes::StormSpec {
+            center: (x, y),
+            direction: self.direction,
+            spin,
+            radius,
+            steps,
+        }
+    }
+
     /// Aim is cardinal, Size sets the strip width and travel distance.
     /// Force changes travel distance only, not rain or chill per cell.
     pub fn skyfront_spec(self, x: u16, y: u16, kind: FrontKind) -> FrontSpec {
@@ -1052,6 +1079,8 @@ impl Hud {
             TideCall => "Tide call",
             Skyfront(FrontKind::Rain) => "Rain front",
             Skyfront(FrontKind::Snow) => "Snow front",
+            Tornado(Spin::Clockwise) => "Tornado clockwise",
+            Tornado(Spin::CounterClockwise) => "Tornado counterclockwise",
             Found(c) => c.name(),
             SendSettlers(c) => settler_label(c),
             Fortify => "Fortify",
@@ -1094,7 +1123,7 @@ impl Hud {
             Ward | ReleaseControl => "Tap boss part",
             Drive => "Tap Flintskitter to steer",
             TideCall => "Aim then tap existing water",
-            Skyfront(_) => "Aim then tap to start",
+            Skyfront(_) | Tornado(_) => "Aim then tap to start",
             SendSettlers(_) => "Travels before founding",
             Fortify => "Tap an owned town",
             PlantCrop => "Tap owned soil",
@@ -1452,6 +1481,9 @@ impl Hud {
             Action::RuneOfChance => ActionResult::Chance(godcraft::rune_of_chance(world, x, y)?),
             Action::Aethermire => ActionResult::Aethermire(world.cast_mire(x, y)?),
             Action::TideCall => ActionResult::Tide(world.cast_tide(self.tide_spec(x, y))?),
+            Action::Tornado(spin) => {
+                ActionResult::Tornado(world.cast_tornado(self.tornado_spec(x, y, spin))?)
+            }
             Action::Skyfront(kind) => {
                 ActionResult::Skyfront(world.cast_skyfront(self.skyfront_spec(x, y, kind))?)
             }
@@ -3105,6 +3137,60 @@ mod tests {
             ));
         }
     }
+    #[test]
+    fn weather_toolbar_casts_both_native_tornado_spins_with_aim_and_force() {
+        let pane = [420, 390];
+        let mut world = World::new(313, Preset::BoxWorld, 32).unwrap();
+        let mut hud = Hud {
+            category: Category::Weather,
+            direction: Direction::South,
+            brush: Some(Brush {
+                shape: BrushShape::Disk,
+                radius: 6,
+                intensity: Intensity::Grand,
+            }),
+            ..Hud::default()
+        };
+        for (y, spin) in [(7, Spin::Clockwise), (14, Spin::CounterClockwise)] {
+            let selected = Action::Tornado(spin);
+            for _ in 0..8 {
+                let layout = hud.layout(pane).unwrap();
+                if let Some(b) = layout
+                    .buttons
+                    .iter()
+                    .find(|b| matches!(b.target, Target::Select(a) if a == selected))
+                {
+                    assert_eq!(
+                        hud.tap(pane, b.rect.x.into(), b.rect.y.into()),
+                        HudHit::Consumed
+                    );
+                    break;
+                }
+                hit(
+                    TargetMatching(|t| matches!(t, Target::Next)),
+                    &mut hud,
+                    pane,
+                );
+            }
+            assert_eq!(hud.selected(), selected);
+            assert!(matches!(
+                hud.dispatch(&mut world, 8, y),
+                Ok(ActionResult::Tornado(_))
+            ));
+            let storm = world.tornadoes().unwrap().active().last().unwrap();
+            assert_eq!(
+                (
+                    storm.center,
+                    storm.direction,
+                    storm.spin,
+                    storm.radius,
+                    storm.remaining
+                ),
+                ((8, y), Direction::South, spin, 4, 8)
+            );
+        }
+    }
+
     #[test]
     fn auto_age_button_waits_for_authoritative_confirmation() {
         let mut hud = Hud {

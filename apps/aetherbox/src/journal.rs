@@ -31,6 +31,7 @@ pub struct Brush {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(clippy::large_enum_variant)] // Import owns fixed bytes; no borrowed data or extra allocation.
 pub enum Command {
+    Tornado(crate::tornadoes::StormSpec),
     Skyfront(crate::skyfronts::FrontSpec),
     AgeCycle(bool),
     Supply {
@@ -197,6 +198,7 @@ pub enum Command {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Receipt {
+    Tornado(u32),
     Skyfront(u32),
     AgeCycle(bool),
     Fortified,
@@ -560,6 +562,15 @@ fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
                 Err(JournalError::InvalidRecord)
             }
         }
+        Command::Tornado(spec) => {
+            use crate::tornadoes::{MAX_RADIUS, MAX_STEPS, MIN_RADIUS};
+            if !(MIN_RADIUS..=MAX_RADIUS).contains(&spec.radius)
+                || !(1..=MAX_STEPS).contains(&spec.steps)
+            {
+                return Err(JournalError::InvalidRecord);
+            }
+            spec.center
+        }
         Command::Skyfront(spec) => {
             if spec.half_width > crate::skyfronts::MAX_HALF_WIDTH
                 || !(1..=crate::skyfronts::MAX_STEPS).contains(&spec.steps)
@@ -746,6 +757,7 @@ fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
 fn apply(w: &mut World, e: Entry) -> Result<Receipt, JournalError> {
     let tick = e.tick;
     Ok(match e.command {
+        Command::Tornado(spec) => Receipt::Tornado(w.cast_tornado(spec)?),
         Command::Skyfront(spec) => Receipt::Skyfront(w.cast_skyfront(spec)?),
         Command::AgeCycle(enabled) => Receipt::AgeCycle(w.set_age_cycle(enabled)?),
         Command::Fortify(town) => {
@@ -1027,6 +1039,13 @@ fn encode_entry(e: Entry) -> [u8; RECORD] {
             out[16..24].copy_from_slice(&id.to_le_bytes());
             (31, 0, 0)
         }
+        Command::Tornado(spec) => {
+            out[13] = encode_enum(&DIRECTIONS, spec.direction);
+            out[14] = spec.spin as u8;
+            out[15] = spec.radius;
+            out[16] = spec.steps;
+            (40, spec.center.0, spec.center.1)
+        }
         Command::Skyfront(spec) => {
             out[13] = spec.kind as u8;
             out[14] = encode_enum(&DIRECTIONS, spec.direction);
@@ -1292,6 +1311,17 @@ fn decode_entry(bytes: &[u8]) -> Result<Entry, JournalError> {
             origin: u32_at(bytes, 16),
             destination: u32_at(bytes, 20),
         },
+        40 => Command::Tornado(crate::tornadoes::StormSpec {
+            center: (x, y),
+            direction: decode_enum(&DIRECTIONS, bytes[13])?,
+            spin: match bytes[14] {
+                0 => crate::gales::Spin::Clockwise,
+                1 => crate::gales::Spin::CounterClockwise,
+                _ => return Err(JournalError::InvalidRecord),
+            },
+            radius: bytes[15],
+            steps: bytes[16],
+        }),
         39 => Command::CancelLandCaravan(u32_at(bytes, 16)),
         37 => Command::Skyfront(crate::skyfronts::FrontSpec {
             x,

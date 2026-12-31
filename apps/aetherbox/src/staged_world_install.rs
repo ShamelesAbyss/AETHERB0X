@@ -155,6 +155,8 @@ pub fn reopen_world(
         exotics: life.exotics,
         runes: land.runes.ok_or(InstallError::Missing(SectionTag::Rune))?,
         mire: land.mire.ok_or(InstallError::Missing(SectionTag::Mire))?,
+        tornadoes: None,
+        tornado_receipts: Default::default(),
         skyfronts: land.skyfronts,
         skyfront_receipts: history.skyfronts().iter().copied().collect(),
         field: life.field,

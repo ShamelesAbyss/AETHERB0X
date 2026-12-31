@@ -320,3 +320,22 @@ in focused tests. It is not activated in cache capture: old CIV1/2 fails
 closed if a caravan has existed, and Android uses the intact ABJ replay
 fallback for those worlds. Cargo render packets distinguish actual timber
 and stone, with no authored phantom route or duplicate worker.
+
+Life now offers the fungal hexapod, crystal shellback, and ember serpent:
+their native mature cards require respectively damp forest floor, mineral
+shelf, and cooled volcanic ground. These bring the live field catalog to
+ten preferred pairs; the remaining preferred pairs still have studio cards,
+not all-field deployment. Towns exposes Found Lantern Kin. It selects a
+qualified adult Mycelith on its current tile and journals the existing
+native Uplift command. Repeated charters fail, and the founder is unchanged.
+
+Weather's two tornado powers use an authoritative bounded storm clock and
+drift one tile per tick in the selected direction, ending at the edge or
+on their final pulse. They reuse KINETICS wildlife collision and live
+ENTROPY vegetation/fuel; overlapping funnels do not move an individual or
+strip a tile twice in one tick. They do not claim to move civilians, field
+specimens, aggregate populations, or water. CLI syntax is
+`TORNADO x y direction cw|ccw radius steps` and `TORNADO_LOG` reports
+measured outcomes. The optional fast snapshot refuses tornado histories;
+portable ABJ remains authoritative and resumes a live storm exactly.
+Funnel bands use a separate capped procedural LUMEN presentation layer.

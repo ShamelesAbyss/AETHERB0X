@@ -56,6 +56,8 @@ pub mod studio_species_page;
 pub mod studio_view;
 pub mod terrain;
 pub mod tide_call;
+pub mod tornado_art;
+pub mod tornadoes;
 pub mod trait_book;
 pub mod trait_cards;
 pub mod view;
@@ -102,6 +104,7 @@ pub enum WorldError {
     MireRejected(aethermire::MireError),
     TideRejected(tide_call::TideError),
     SkyfrontRejected(skyfronts::FrontError),
+    TornadoRejected(tornadoes::StormError),
     FieldRejected(field_specimens::FieldError),
     SettlerRejected(settlers::SettlerError),
     CropRejected(crop_plots::CropError),
@@ -211,6 +214,8 @@ pub struct World {
     exotics: Option<exotics::ExtraFauna>,
     runes: runic_patterns::RunicPatterns,
     mire: aethermire::Aethermire,
+    tornadoes: Option<tornadoes::Tornadoes>,
+    tornado_receipts: VecDeque<tornadoes::StormReceipt>,
     skyfronts: Option<skyfronts::Skyfronts>,
     skyfront_receipts: VecDeque<(u64, skyfronts::FrontReceipt)>,
     field: Option<field_specimens::FieldSpecimens>,
@@ -302,6 +307,8 @@ impl World {
             exotics: None,
             runes: runic_patterns::RunicPatterns::default(),
             mire: aethermire::Aethermire::new(side).map_err(WorldError::MireRejected)?,
+            tornadoes: None,
+            tornado_receipts: VecDeque::new(),
             skyfronts: None,
             skyfront_receipts: VecDeque::with_capacity(32),
             field: None,
@@ -814,6 +821,127 @@ impl World {
             self.note_sound(x, soundscape::EventKind::Bloom);
         }
         Ok(receipt.changed)
+    }
+
+    pub fn tornadoes(&self) -> Option<&tornadoes::Tornadoes> {
+        self.tornadoes.as_ref()
+    }
+
+    pub fn tornado_receipts(&self) -> impl ExactSizeIterator<Item = &tornadoes::StormReceipt> {
+        self.tornado_receipts.iter()
+    }
+
+    pub fn cast_tornado(&mut self, spec: tornadoes::StormSpec) -> Result<u32, WorldError> {
+        if let Some(storms) = self.tornadoes.as_mut() {
+            return storms.cast(spec).map_err(WorldError::TornadoRejected);
+        }
+        let mut storms = tornadoes::Tornadoes::new_at(self.side, self.tick())
+            .map_err(WorldError::TornadoRejected)?;
+        let id = storms.cast(spec).map_err(WorldError::TornadoRejected)?;
+        self.tornadoes = Some(storms);
+        Ok(id)
+    }
+
+    fn step_tornadoes(&mut self, tick: u64) -> Result<(), WorldError> {
+        let Some(storms) = self.tornadoes.as_ref() else {
+            return Ok(());
+        };
+        let pulses = storms.claim(tick).map_err(WorldError::TornadoRejected)?;
+        let mut impacts = Vec::with_capacity(pulses.len());
+        let mut touched_actors = BTreeSet::new();
+        let mut touched_tiles = BTreeSet::new();
+        for pulse in pulses {
+            let (x, y) = pulse.center;
+            let actors: Vec<_> = self
+                .bestiary
+                .individuals()
+                .map(|a| gales::GaleActor {
+                    id: a.id,
+                    kind: a.kind,
+                    x: a.x,
+                    y: a.y,
+                })
+                .collect();
+            let plan = gales::plan(
+                self.side,
+                pulse.center,
+                pulse.radius,
+                pulse.spin,
+                &actors,
+                |x, y| self.cell(x, y),
+            )
+            .map_err(WorldError::GaleRejected)?;
+            let mut impact = tornadoes::Impact {
+                id: pulse.id,
+                ..Default::default()
+            };
+            for contact in plan.contacts {
+                if touched_actors.insert(contact.id) {
+                    impact.stopped += 1;
+                }
+            }
+            for hop in plan.moves {
+                if !touched_actors.insert(hop.id) {
+                    continue;
+                }
+                if self.relocate(hop.id, hop.to.0, hop.to.1).is_ok() {
+                    impact.moved += 1;
+                } else {
+                    impact.stopped += 1;
+                }
+            }
+            let r = i32::from(pulse.radius);
+            let [cx, cy] = [i32::from(x), i32::from(y)];
+            // Nearest first, with row then column as the stable tie breaker.
+            let mut candidates = Vec::new();
+            for dy in -r..=r {
+                for dx in -r..=r {
+                    let d2 = dx * dx + dy * dy;
+                    if d2 <= r * r {
+                        candidates.push((d2, cy + dy, cx + dx));
+                    }
+                }
+            }
+            candidates.sort_unstable();
+            for (_, py, px) in candidates {
+                let Some(mut tile) = self.surface.get_cell(px, py) else {
+                    continue;
+                };
+                if !tile.material.is_flammable()
+                    || tile.water_mu >= 50
+                    || tile.lava_mu > 0
+                    || (tile.vegetation_mu == 0 && tile.fuel_mu == 0)
+                    || !touched_tiles.insert((px, py))
+                {
+                    continue;
+                }
+                let lost_vegetation = tile.vegetation_mu.min(36);
+                let lost_fuel = tile.fuel_mu.min(12);
+                tile.vegetation_mu -= lost_vegetation;
+                tile.fuel_mu -= lost_fuel;
+                self.surface.set_cell(px, py, tile)?;
+                impact.damaged_cells += 1;
+                impact.vegetation_lost += u32::from(lost_vegetation);
+                impact.fuel_lost += u32::from(lost_fuel);
+                if impact.damaged_cells == tornadoes::MAX_DAMAGED_CELLS {
+                    break;
+                }
+            }
+            impacts.push(impact);
+        }
+        let receipts = self
+            .tornadoes
+            .as_mut()
+            .expect("tornado owner is retained through its tick")
+            .finish(tick, &impacts)
+            .map_err(WorldError::TornadoRejected)?;
+        for r in receipts {
+            if self.tornado_receipts.len() == 32 {
+                self.tornado_receipts.pop_front();
+            }
+            self.tornado_receipts.push_back(r);
+        }
+        Ok(())
     }
 
     pub fn gale(
@@ -1425,6 +1553,7 @@ impl World {
                 .map_err(WorldError::FieldRejected)?;
             self.field_previous = report.moves.into_iter().map(|m| (m.id, m.from)).collect();
         }
+        self.step_tornadoes(tick)?;
         for kind in bestiary_tick.extinctions {
             if self.extinctions.len() >= 24 {
                 self.extinctions.pop_front();
@@ -1640,6 +1769,33 @@ impl World {
             let bytes = fronts.encode();
             out.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
             out.extend_from_slice(&bytes);
+        }
+        if let Some(storms) = self.tornadoes() {
+            let bytes = storms.encode();
+            out.extend_from_slice(b"TWND");
+            out.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
+            out.extend_from_slice(&bytes);
+            out.push(self.tornado_receipts.len() as u8);
+            for r in &self.tornado_receipts {
+                out.extend_from_slice(&r.tick.to_le_bytes());
+                out.extend_from_slice(&r.pulse.id.to_le_bytes());
+                out.extend_from_slice(&r.pulse.center.0.to_le_bytes());
+                out.extend_from_slice(&r.pulse.center.1.to_le_bytes());
+                out.extend_from_slice(&[
+                    r.pulse.spin as u8,
+                    r.pulse.radius,
+                    match r.pulse.end {
+                        None => 0,
+                        Some(tornadoes::EndReason::Spent) => 1,
+                        Some(tornadoes::EndReason::Boundary) => 2,
+                    },
+                ]);
+                out.extend_from_slice(&r.impact.moved.to_le_bytes());
+                out.extend_from_slice(&r.impact.stopped.to_le_bytes());
+                out.push(r.impact.damaged_cells);
+                out.extend_from_slice(&r.impact.vegetation_lost.to_le_bytes());
+                out.extend_from_slice(&r.impact.fuel_lost.to_le_bytes());
+            }
         }
         Ok(out)
     }

@@ -603,6 +603,44 @@ fn command(
             )
             .into_bytes());
         }
+        ["TORNADO", x, y, direction, spin, radius, steps] => {
+            let spec = aetherbox::tornadoes::StormSpec {
+                center: (x.parse()?, y.parse()?),
+                direction: parse_direction(direction)?,
+                spin: match *spin {
+                    "cw" => aetherbox::gales::Spin::Clockwise,
+                    "ccw" => aetherbox::gales::Spin::CounterClockwise,
+                    _ => return Err("invalid tornado spin".into()),
+                },
+                radius: radius.parse()?,
+                steps: steps.parse()?,
+            };
+            let result = journal.commit(state, Command::Tornado(spec))?;
+            return Ok(format!("OK {result:?}\n").into_bytes());
+        }
+        ["TORNADO_LOG"] => {
+            let mut out = String::from(
+                "OK tick,id,x,y,moved,stopped,damaged_tiles,vegetation_lost,fuel_lost,end\n",
+            );
+            for r in state.tornado_receipts() {
+                use std::fmt::Write as _;
+                writeln!(
+                    out,
+                    "{},{},{},{},{},{},{},{},{},{:?}",
+                    r.tick,
+                    r.pulse.id,
+                    r.pulse.center.0,
+                    r.pulse.center.1,
+                    r.impact.moved,
+                    r.impact.stopped,
+                    r.impact.damaged_cells,
+                    r.impact.vegetation_lost,
+                    r.impact.fuel_lost,
+                    r.pulse.end
+                )?;
+            }
+            return Ok(out.into_bytes());
+        }
         ["SKYFRONT", kind, x, y, direction, width, steps] => {
             let spec = aetherbox::skyfronts::FrontSpec {
                 kind: match *kind {

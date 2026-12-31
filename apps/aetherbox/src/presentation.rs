@@ -66,6 +66,22 @@ fn world_frame(
             crate::atmosphere::append(fronts, state.side(), camera, pane, progress, &mut frame);
         }
     }
+    if let Some(storms) = state.tornadoes() {
+        for storm in storms.active() {
+            crate::tornado_art::append(
+                crate::tornado_art::Funnel {
+                    center: storm.center,
+                    radius: storm.radius,
+                    clockwise: storm.spin == crate::gales::Spin::Clockwise,
+                    tick: state.tick(),
+                    progress,
+                },
+                camera,
+                pane,
+                &mut frame,
+            );
+        }
+    }
     if pressure < 4 {
         state.fx().append(
             1,
@@ -1208,6 +1224,7 @@ impl WorldUi {
                 radius: self.hud.gale_radius(),
                 spin,
             },
+            Action::Tornado(spin) => Command::Tornado(self.hud.tornado_spec(x, y, spin)),
             Action::Skyfront(kind) => Command::Skyfront(self.hud.skyfront_spec(x, y, kind)),
             Action::TideCall => Command::Tide(self.hud.tide_spec(x, y)),
             Action::Aethermire => Command::Aethermire { x, y },
