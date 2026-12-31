@@ -752,7 +752,6 @@ fn entries(category: Category, paused: bool, scene_page_ready: bool) -> Vec<Entr
             (Select(Spawn(Kind::CrystalGrazer)), "Grazer"),
             (Select(Spawn(Kind::AetherDrift)), "Aether drift"),
             (Select(Spawn(Kind::GloomStalker)), "Stalker"),
-            (Select(Action::Breed), "Pair wildlife"),
             (Select(Afflict(AfflictionEffect::PrismBind)), "Prism bind"),
             (
                 Select(Afflict(AfflictionEffect::LanternSurge)),
@@ -788,6 +787,7 @@ fn entries(category: Category, paused: bool, scene_page_ready: bool) -> Vec<Entr
                 .filter(move |_| scene_page_ready)
                 .map(|choice| (Select(Action::DeployField(choice)), choice.label())),
         )
+        .chain([(Select(Action::Breed), "Pair wildlife")])
         .collect(),
         Category::Towns => Culture::ALL
             .into_iter()
