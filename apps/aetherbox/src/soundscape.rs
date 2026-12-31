@@ -27,6 +27,7 @@ pub enum EventKind {
     Trade,
     Conflict,
     SiltSettled,
+    SiegeLaunched,
     Creature { species: u32, individual: u64 },
 }
 
@@ -127,6 +128,25 @@ fn play(seed: u64, e: SoundEvent, pan: f32) -> (AudioBusId, Vec<f32>) {
             base ^ 0x5349_4c54_5346_5831,
         );
         stamp_stereo(&mut clip, &tail, 27, 0.64);
+        return (AudioBusId::WorldSfx, clip);
+    }
+    if e.kind == EventKind::SiegeLaunched {
+        // A low timber knock, then a short splash as the vessel pushes off.
+        // Both layers are original procedural SONORA material resonances.
+        let base = seed ^ e.id;
+        let mut hull = path(pan);
+        hull.brightness = 0.39;
+        let mut wake = path(pan);
+        wake.brightness = 0.30;
+        let mut clip = synthesize_modal_impact(MaterialId::Wood, 1.14, hull, 262, base);
+        let splash = synthesize_modal_impact(
+            MaterialId::Water,
+            0.70,
+            wake,
+            194,
+            base ^ 0x5349_4547_4557_414b,
+        );
+        stamp_stereo(&mut clip, &splash, 62, 0.60);
         return (AudioBusId::WorldSfx, clip);
     }
     let material = match e.kind {
@@ -304,6 +324,7 @@ mod tests {
             FoundSettlement,
             Trade,
             Conflict,
+            SiegeLaunched,
             Creature {
                 species: 3,
                 individual: 12,

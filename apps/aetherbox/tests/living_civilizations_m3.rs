@@ -279,7 +279,10 @@ fn prove_mixed_tools_during_paid_siege(mid_bytes: &[u8], participant: u32, targe
 
 #[test]
 fn three_hearths_dispute_war_naval_siege_alliance_and_peace() {
-    use aetherbox::civilizations::{FORT_STONE_COST, FORT_WOOD_COST};
+    use aetherbox::{
+        civilizations::{FORT_STONE_COST, FORT_WOOD_COST},
+        soundscape::{self, EventKind as SoundKind},
+    };
     let (mut j, mut w) = three_hearths::prepare().unwrap();
     assert_eq!(w.seed(), three_hearths::SEED);
     assert_eq!(w.side(), three_hearths::SIDE);
@@ -292,6 +295,7 @@ fn three_hearths_dispute_war_naval_siege_alliance_and_peace() {
 
     // Pre-war siege must be rejected cleanly with zero journal mutation.
     let before_reject = j.encode();
+    w.take_sound_events();
     assert!(matches!(
         j.commit(
             &mut w,
@@ -305,6 +309,7 @@ fn three_hearths_dispute_war_naval_siege_alliance_and_peace() {
         )))
     ));
     assert_eq!(j.encode(), before_reject);
+    assert!(w.take_sound_events().is_empty());
 
     // Phase 1: Supply Emberborn naturally via terrain brush until it can pay
     // for a real Harbor Fort (12w/16s). Never inject free stock.
@@ -450,9 +455,15 @@ fn three_hearths_dispute_war_naval_siege_alliance_and_peace() {
             panic!("war ended before siege could launch");
         }
         let before = w.civilizations().towns()[0];
-        if before.wood >= SIEGE_WOOD
+        w.take_sound_events();
+        let funded = before.wood >= SIEGE_WOOD
             && before.stone >= SIEGE_STONE
-            && before.food >= u16::from(before.residents) * 2 + SIEGE_FOOD
+            && before.food >= u16::from(before.residents) * 2 + SIEGE_FOOD;
+        let before_launch = funded
+            .then(|| std::env::var_os("AETHERBOX_EXPORT_M3_PRE_SIEGE_SAVE"))
+            .flatten()
+            .map(|path| (path, j.encode()));
+        if funded
             && j.commit(
                 &mut w,
                 Command::NavalSiege {
@@ -462,10 +473,32 @@ fn three_hearths_dispute_war_naval_siege_alliance_and_peace() {
             )
             .is_ok()
         {
+            if let Some((path, bytes)) = before_launch {
+                std::fs::write(path, bytes).unwrap();
+            }
             let after_debit = w.civilizations().towns()[0];
             assert_eq!(after_debit.wood, before.wood - SIEGE_WOOD);
             assert_eq!(after_debit.stone, before.stone - SIEGE_STONE);
             assert_eq!(after_debit.food, before.food - SIEGE_FOOD);
+            let departure = w.take_sound_events();
+            assert_eq!(departure.len(), 1);
+            assert_eq!(departure[0].kind, SoundKind::SiegeLaunched);
+            assert_eq!(
+                departure[0].pan,
+                (f32::from(before.x) + 0.5) / f32::from(w.side()) * 2.0 - 1.0
+            );
+            let clip = soundscape::synthesize(w.seed(), &departure, &[], 360);
+            assert_eq!(clip.len(), 360 * (soundscape::SAMPLE_RATE as usize / 1000) * 2);
+            assert_eq!(clip, soundscape::synthesize(w.seed(), &departure, &[], 360));
+            assert!(clip.iter().all(|sample| sample.is_finite() && sample.abs() <= 1.0));
+            assert!(clip.iter().any(|sample| sample.abs() > 0.002));
+            assert!(clip.chunks_exact(2).any(|lr| lr[0] != lr[1]));
+            let mut generic = departure[0];
+            generic.kind = SoundKind::Conflict;
+            assert_ne!(clip, soundscape::synthesize(w.seed(), &[generic], &[], 360));
+            assert!(w.take_sound_events().is_empty());
+            let (_, mut replay) = Journal::reopen(&j.encode()).unwrap();
+            assert!(replay.take_sound_events().is_empty(), "cold paid siege must not play old audio");
             let participant = w.civilizations().voyages()[0].passenger;
             let pre_residents = (
                 w.civilizations().towns()[0].residents,

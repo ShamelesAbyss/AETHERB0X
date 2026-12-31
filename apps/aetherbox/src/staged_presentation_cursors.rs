@@ -196,6 +196,7 @@ impl PresentationCursors {
                     individual,
                 },
                 10 => EventKind::SiltSettled,
+                11 => EventKind::SiegeLaunched,
                 _ => return Err(CursorError::Sound),
             };
             out.sounds.push(SoundEvent {
@@ -228,6 +229,7 @@ fn sound_wire(kind: EventKind) -> (u8, u32, u64) {
         EventKind::Trade => 7,
         EventKind::Conflict => 8,
         EventKind::SiltSettled => 10,
+        EventKind::SiegeLaunched => 11,
         EventKind::Creature {
             species,
             individual,
@@ -300,6 +302,28 @@ mod tests {
                 .encode(),
             empty.encode()
         );
+    }
+
+    #[test]
+    fn siege_sound_has_distinct_strict_presentation_wire_tag() {
+        let mut w = World::new(83, Preset::Ring, 16).unwrap();
+        // Codec fixture only. Actual cue admission is proven by the paid
+        // Three Hearths sortie through the journal.
+        w.note_sound(5, EventKind::SiegeLaunched);
+        let captured = PresentationCursors::capture(&w).unwrap();
+        let data = captured.encode();
+        assert_eq!(data[HEADER + 24], 11);
+        let cold = PresentationCursors::decode(&data, 0, 16).unwrap();
+        assert_eq!(cold.sounds[0].kind, EventKind::SiegeLaunched);
+        assert_eq!(cold.encode(), data);
+
+        let mut invalid = data;
+        invalid[HEADER + 12] = 1;
+        repair(&mut invalid);
+        assert!(matches!(
+            PresentationCursors::decode(&invalid, 0, 16),
+            Err(CursorError::Sound)
+        ));
     }
 
     #[test]

@@ -1985,7 +1985,19 @@ impl World {
             .launch_siege(origin, destination, |x, y| {
                 surface.get_cell(i32::from(x), i32::from(y))
             })
-            .map_err(WorldError::VoyageRejected)
+            .map_err(WorldError::VoyageRejected)?;
+        // The successful paid departure has a real origin, not a viewport
+        // center or a prediction. Cue state is presentation-only.
+        if let Some(x) = self
+            .civilizations
+            .towns()
+            .iter()
+            .find(|town| town.id == origin)
+            .map(|town| town.x)
+        {
+            self.note_sound(x, soundscape::EventKind::SiegeLaunched);
+        }
+        Ok(())
     }
 
     pub fn edit_trait(&mut self, id: u64, slot: u8, value_permille: u16) -> Result<(), WorldError> {

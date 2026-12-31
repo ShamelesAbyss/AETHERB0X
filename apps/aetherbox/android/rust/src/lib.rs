@@ -2293,6 +2293,57 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires genuine pre-siege export from living_civilizations_m3"]
+    fn real_siege_cue_abi_plays_once_mutes_and_cold_reopens_silently() {
+        let path = std::env::var_os("AETHERBOX_EXPORT_M3_PRE_SIEGE_SAVE")
+            .expect("run the mandatory Three Hearths siege producer first");
+        let bytes = std::fs::read(path).unwrap();
+        let siege = Command::NavalSiege {
+            origin: aetherbox::three_hearths::VERDANT_TOWN,
+            destination: aetherbox::three_hearths::EMBERBORN_TOWN,
+        };
+        let mut pcm = vec![0.; CUE_SAMPLES];
+        unsafe {
+            let fresh = || {
+                let host = ab_android_reopen(bytes.as_ptr(), bytes.len());
+                assert!(!host.is_null());
+                host
+            };
+            let cue = |host, out: &mut [f32]| ab_android_cue(host, out.as_mut_ptr(), out.len());
+            let a = fresh();
+            assert_eq!(cue(a, &mut pcm), 0);
+            let host = own(a).unwrap();
+            assert!(host.journal.commit(&mut host.world, siege).is_ok());
+            let saved = host.journal.encode();
+            assert_eq!(cue(a, &mut pcm), CUE_SAMPLES);
+            assert!(pcm.iter().any(|sample| sample.abs() > 0.002));
+            assert!(pcm.chunks_exact(2).any(|lr| lr[0] != lr[1]));
+            assert_eq!(cue(a, &mut pcm), 0);
+            let host = own(a).unwrap();
+            assert!(host.journal.commit(
+                &mut host.world,
+                Command::NavalSiege {
+                    origin: aetherbox::three_hearths::VERDANT_TOWN,
+                    destination: aetherbox::three_hearths::VERDANT_TOWN,
+                },
+            ).is_err());
+            assert_eq!(cue(a, &mut pcm), 0);
+
+            let muted = fresh();
+            let host = own(muted).unwrap();
+            assert!(host.journal.commit(&mut host.world, siege).is_ok());
+            assert_eq!(ab_android_cue(muted, ptr::null_mut(), 0), 0);
+            assert_eq!(cue(muted, &mut pcm), 0);
+            let cold = ab_android_reopen(saved.as_ptr(), saved.len());
+            assert!(!cold.is_null());
+            assert_eq!(cue(cold, &mut pcm), 0);
+            for handle in [a, muted, cold] {
+                ab_android_destroy(handle);
+            }
+        }
+    }
+
+    #[test]
     fn real_siltweave_sounds_once_without_replay_or_failed_cast_noise() {
         use aetherbox::{
             powers::Intensity,
