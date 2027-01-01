@@ -57,40 +57,20 @@ fn street_gallery() {
     let mut world = World::new_frontier(seed, preset, side).unwrap();
     let mut journal = Journal::new_frontier(seed, preset, side).unwrap();
     let atlas = StudioAtlas::bake(seed).unwrap();
-    // Pick nearby real sites. Every admission and all further city growth go
-    // through the game's own journal and finite simulation economy.
-    let mut centers: Vec<(u16, u16)> = Vec::new();
-    for (culture, (u, v)) in Culture::ALL
-        .into_iter()
-        .zip([(26, 26), (37, 28), (31, 38), (22, 37)])
-    {
-        let site = (8..side - 8)
-            .flat_map(|y| (8..side - 8).map(move |x| (x, y)))
-            .filter(|&(x, y)| {
-                centers
-                    .iter()
-                    .all(|&(i, j)| x.abs_diff(i) + y.abs_diff(j) >= 9)
-                    && world.cell(x, y).is_some_and(|c| {
-                        c.material.is_solid()
-                            && c.water_mu == 0
-                            && !c.burning
-                            && c.lava_mu == 0
-                            && c.ice_mu == 0
-                            && c.vegetation_mu >= 70
-                            && c.temp_d10 < 350
-                    })
-            })
-            .min_by_key(|&(x, y)| x.abs_diff(u) + y.abs_diff(v));
-        if let Some((x, y)) = site {
-            if matches!(
-                journal.commit(&mut world, Command::Found { x, y, culture }),
-                Ok(Receipt::Found(_))
-            ) {
-                centers.push((x, y));
-            }
-        }
+    // Use the four legal sites in the population replay regression. This
+    // fixture adds neither wild animals nor orders after founding.
+    let centers = [
+        (Culture::Verdant, 31, 33),
+        (Culture::Stonekin, 34, 29),
+        (Culture::Emberborn, 28, 29),
+        (Culture::Dawnfolk, 33, 23),
+    ];
+    for (culture, x, y) in centers {
+        assert!(matches!(
+            journal.commit(&mut world, Command::Found { x, y, culture }),
+            Ok(Receipt::Found(_))
+        ));
     }
-    assert!(!centers.is_empty());
     let pane = [864, 864];
     println!("Founded at {centers:?}");
     let mut march_seen = false;
@@ -116,13 +96,19 @@ fn street_gallery() {
                     })
             })
             .flatten();
-        if !matches!(tick, 0 | 64 | 168) && march.is_none() {
-            if tick >= 168 && march_seen {
+        if !matches!(tick, 0 | 64 | 136 | 168 | 224) && march.is_none() {
+            if tick >= 224 && march_seen {
                 break;
             }
             continue;
         }
         if let Some(commander) = march {
+            for army in c.campaigns() {
+                println!(
+                    "Town {} vs {} · {:?} · roster {:?} · leader {}",
+                    army.origin, army.target, army.phase, army.roster, army.ruler
+                );
+            }
             println!(
                 "Active march at tick {tick}: commander {} at {},{}",
                 commander.id, commander.x, commander.y
@@ -139,12 +125,12 @@ fn street_gallery() {
             c.lanes().len(),
             c.workers().iter().filter(|w| c.is_hauling(w.id)).count()
         );
-        for span in [64, 22, 9] {
+        for span in [64, 22, 9, 5] {
             let mut camera = Camera::fit(side, pane);
             camera.focus(
                 side,
                 pane,
-                march.map_or([anchor.x, anchor.y], |w| [w.x, w.y]),
+                march.map_or([anchor.x, anchor.y - 4], |w| [w.x, w.y]),
                 Some(span as f32),
             );
             let at = Instant::now();
