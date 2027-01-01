@@ -1087,3 +1087,6 @@ mod tests {
         assert!(wide.x > narrow.x && wide.y < narrow.y);
     }
 }
+
+#[cfg(test)]
+mod awakening;

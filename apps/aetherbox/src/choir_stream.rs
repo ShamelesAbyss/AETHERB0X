@@ -33,6 +33,7 @@ pub struct ChoirFrame {
     wet: u8,
     snow: u8,
     war: u8,
+    fauna_load: u8,
 }
 
 impl ChoirFrame {
@@ -53,6 +54,15 @@ pub fn observe(w: &World) -> ChoirFrame {
         fog: climate.fog_permille,
         ..Default::default()
     };
+    // The exclusive mass ecology is not the eight-node Bestiary. Each
+    // publication reads its true current living count, no scans, history,
+    // playback feedback or newly generated entities.
+    if let Some(pop) = w.population() {
+        let cells = u32::from(w.side()).pow(2).max(1);
+        // At one living organism per two tiles the color is fully present.
+        let live = pop.len().min(cells as usize) as u32;
+        frame.fauna_load = ((live * 510) / cells).min(255) as u8;
+    }
     let civ = w.civilizations();
     for town in civ.towns().iter().filter(|t| t.residents > 0).take(4) {
         let mut trust = 98 + i16::from(town.residents.min(16)) * 3;
@@ -122,6 +132,7 @@ struct Controls {
     cold: f32,
     wet: f32,
     tension: f32,
+    fauna: f32,
 }
 impl Controls {
     fn from_frame(f: ChoirFrame) -> Self {
@@ -141,6 +152,7 @@ impl Controls {
             cold: (f32::from(-f.cold) / 100.0 + f32::from(f.snow) * 0.24).clamp(-1.0, 1.0),
             wet: (f32::from(f.fog) * 0.0007 + f32::from(f.wet) * 0.22).min(1.0),
             tension: (f32::from(f.war) * 0.22).min(1.0),
+            fauna: f32::from(f.fauna_load) / 255.0,
         }
     }
     fn step(&mut self, t: Self) {
@@ -149,6 +161,7 @@ impl Controls {
         self.cold += (t.cold - self.cold) * 0.000075;
         self.wet += (t.wet - self.wet) * 0.000083;
         self.tension += (t.tension - self.tension) * 0.000090;
+        self.fauna += (t.fauna - self.fauna) * 0.000065;
     }
 }
 
@@ -245,6 +258,7 @@ impl ChoirStream {
             );
             let mut l = 0.0;
             let mut r = 0.0;
+            let formant_amount = 0.16 + 0.31 * s.wet + 0.24 * s.fauna;
             for (i, p) in self.phase.iter_mut().enumerate() {
                 let frequency = self.root * (RATIOS[i] + s.cold * i as f32 * 0.014)
                     + i as f32 * (1.0 - s.lock) * 0.29
@@ -253,7 +267,14 @@ impl ChoirStream {
                 let wave = sample(&self.wave, *p);
                 let shifted = advance(*p, *p);
                 let color = sample(&self.formant, shifted);
-                let layer = (wave + color * (0.16 + 0.31 * s.wet))
+                // Reuse the doubled voice phase; do not restart or add
+                // voices when ecology changes.
+                let ecology = if s.fauna > 0.0 {
+                    sample(&self.wave, shifted) * (0.27 * s.fauna)
+                } else {
+                    0.0
+                };
+                let layer = (wave + color * formant_amount + ecology)
                     * (0.17 / (1.0 + i as f32 * 0.36))
                     * (0.88 + 0.12 * breath);
                 l += layer * (1.0 - PANS[i] * 0.51);
@@ -307,6 +328,57 @@ mod tests {
         a.reset();
         a.render(&frame, &mut split, true).unwrap();
         assert_eq!(full, split);
+    }
+
+    #[test]
+    fn actual_live_ecology_changes_score_continuously_without_new_audio_state_on_disk() {
+        use crate::journal::{Command, Journal, Receipt};
+        let mut w = World::new(4507, Preset::BoxWorld, 32).unwrap();
+        let mut journal = Journal::new(4507, Preset::BoxWorld, 32).unwrap();
+        let empty = observe(&w);
+        assert_eq!(empty.fauna_load, 0);
+        let Receipt::Populated(admitted) = journal
+            .commit(&mut w, Command::Populate { requested: 640 })
+            .unwrap()
+        else {
+            panic!("native mass ecology did not admit living organisms");
+        };
+        let snapshot = w.canonical_bytes().unwrap();
+        let dense = observe(&w);
+        assert_eq!(w.canonical_bytes().unwrap(), snapshot);
+        assert_eq!(w.population().unwrap().len(), usize::from(admitted));
+        assert!(dense.fauna_load >= 32);
+        assert_eq!((empty.count, dense.count), (0, 0));
+        let (_, cold) = Journal::reopen(&journal.encode()).unwrap();
+        assert_eq!(observe(&cold), dense);
+
+        let (mut a, mut b, mut control) = (
+            ChoirStream::new(4507),
+            ChoirStream::new(4507),
+            ChoirStream::new(4507),
+        );
+        let mut lead = [0.0; 8192];
+        let mut unchanged = lead;
+        let mut whole = lead;
+        let mut split = lead;
+        for stream in [&mut a, &mut b, &mut control] {
+            stream.render(&empty, &mut lead, true).unwrap();
+        }
+        a.render(&dense, &mut whole, true).unwrap();
+        b.render(&dense, &mut split[..1810], true).unwrap();
+        b.render(&dense, &mut split[1810..], true).unwrap();
+        control.render(&empty, &mut unchanged, true).unwrap();
+        assert_eq!(whole, split);
+        assert!(whole.iter().all(|x| x.is_finite() && x.abs() < 0.30));
+        assert!((whole[0] - lead[8190]).abs() < 0.008);
+        assert!((whole[1] - lead[8191]).abs() < 0.008);
+        // Material signal must be stronger than floating-point noise.
+        assert!(whole
+            .iter()
+            .zip(unchanged)
+            .any(|(a, b)| (a - b).abs() > 0.001));
+        a.render(&dense, &mut whole, false).unwrap();
+        assert!(whole.iter().all(|&s| s == 0.0));
     }
 
     #[test]
