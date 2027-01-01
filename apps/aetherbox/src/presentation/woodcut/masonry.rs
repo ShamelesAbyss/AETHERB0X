@@ -5,6 +5,7 @@ use super::{Pen, BEAM, CREAM, DARK, HONEY, INK, LIGHT, ROOFS, SHALE, STONE, WOOD
 use crate::studio::StudioFrame as F;
 
 mod homes;
+mod setts;
 
 const JADE: u32 = 0x319165;
 const MOSS: u32 = 0x82c95d;
@@ -250,7 +251,8 @@ impl Pen {
 
     // Distances use twice the pixel scale so the centerline lies between
     // texels on all four approaches. Bed, wheel ruts and curbs meet at seams.
-    pub(super) fn lane(&mut self, mask: usize) {
+    pub(super) fn lane(&mut self, mask: usize, seed: u64) {
+        let stones = setts::Setts::new(seed, mask);
         for y in 0i32..32 {
             for x in 0i32..32 {
                 let a = (2 * x - 31).abs();
@@ -263,43 +265,15 @@ impl Pen {
                     d = d.min(b);
                 }
                 let grit = (x * 131 + y * 223 + x * y * 19) % 31;
-                let row = y / 4;
-                let col = (x + row % 2 * 4) / 8;
-                let offset = (x + row % 2 * 4) % 8;
-                let tile = (row * 11 + col * 17) % 5;
                 let color = match d {
-                    1..=9 if y % 4 == 0 || offset == 0 => {
-                        if grit < 6 {
-                            0x94725c
-                        } else {
-                            0xad825f
-                        }
-                    }
-                    1..=9 if y % 4 == 1 && offset < 6 => {
-                        if tile % 2 == 1 {
-                            0xf0d399
-                        } else {
-                            0xffdfa5
-                        }
-                    }
-                    1..=9 => [0xd7a96e, 0xdfb783, 0xcba26e, 0xe4bf86, 0xd4ae81][tile as usize],
-                    11 => {
-                        if grit < 6 {
-                            0xa07950
-                        } else {
-                            0xba9164
-                        }
-                    }
-                    13 => 0x81583f,
+                    1..=11 => stones.color(x, y, grit),
+                    13 if grit < 7 => 0x997d59,
+                    13 => 0x8a684d,
                     15 if (x + y) % 5 != 0 => {
-                        if x + y < 32 {
-                            0xe1bd82
-                        } else {
-                            0xb98f67
-                        }
+                        if x + y < 32 { 0xd9bc8a } else { 0xb79870 }
                     }
-                    17 if grit < 20 => 0x725440,
-                    19 if grit < 4 => 0xab9357,
+                    17 if grit < 20 => 0x815f47,
+                    19 if grit < 4 => 0xaa945f,
                     _ => continue,
                 };
                 self.dot(x, y, color);
