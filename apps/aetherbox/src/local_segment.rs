@@ -42,17 +42,24 @@ impl std::fmt::Display for SegmentError {
     }
 }
 
-fn capture_anchor_bytes(world: &World) -> Result<Vec<u8>, SegmentError> {
+fn capture_anchor_bytes(world: &World, active_calamity_test: bool) -> Result<Vec<u8>, SegmentError> {
     let result = match (world.side(), world.ruleset()) {
         (256, Ruleset::V010) => capture_staged_world(world),
         (128, Ruleset::V020) => {
-            // This qualification is limited to an idle CAL2 scene. It does
-            // not smuggle active transcript history into an endless world.
-            if !world.calamities().encounters().is_empty()
-                || !world.calamities().projectiles().is_empty()
-                || !world.craft_receipts().is_empty()
-            {
+            if !world.craft_receipts().is_empty() {
                 return Err(SegmentError::Binding);
+            }
+            let calamities = world.calamities();
+            if !calamities.encounters().is_empty() || !calamities.projectiles().is_empty() {
+                // The historical detached private profiles are still idle CAL2.
+                // The isolated regression can exercise one authored boss with
+                // actual CAL2 validation, never an unrecorded production tape.
+                if !(cfg!(test) && active_calamity_test)
+                    || calamities.encounters().len() != 1
+                    || calamities.encounters()[0].kind != crate::calamities::CalamityKind::Flintskitter
+                {
+                    return Err(SegmentError::Binding);
+                }
             }
             capture_modern_world_for_test(world)
         }
@@ -65,6 +72,7 @@ struct Anchor {
     binding: Binding,
     preset: Preset,
     ruleset: Ruleset,
+    active_calamity_test: bool,
     bytes: Vec<u8>,
     /// Owned copies from the verified live authority, never interpreted from
     /// incoming wire bytes and never re-debited during cold restore.
@@ -72,7 +80,7 @@ struct Anchor {
 }
 impl Anchor {
     #[cfg(test)]
-    fn capture(source: &World) -> Result<(Self, World), SegmentError> {
+    fn capture(source: &World, active_calamity_test: bool) -> Result<(Self, World), SegmentError> {
         if source.tick() > MAX_CURSOR_TICK || source.craft_receipts().len() > MAX_PAID_RECEIPTS {
             return Err(SegmentError::Limit);
         }
@@ -84,7 +92,8 @@ impl Anchor {
             },
             preset: source.preset,
             ruleset: source.ruleset(),
-            bytes: capture_anchor_bytes(source)?,
+            active_calamity_test,
+            bytes: capture_anchor_bytes(source, active_calamity_test)?,
             paid: source.craft_receipts().to_vec(),
         };
         let context = anchor.reopen()?;
@@ -92,7 +101,7 @@ impl Anchor {
         // exact recapture of the owned anchor before allowing retirement.
         if context.canonical_bytes().map_err(SegmentError::World)?
             != source.canonical_bytes().map_err(SegmentError::World)?
-            || capture_anchor_bytes(&context)? != anchor.bytes
+            || capture_anchor_bytes(&context, active_calamity_test)? != anchor.bytes
         {
             return Err(SegmentError::ReplayDiverged);
         }
@@ -114,7 +123,7 @@ impl Anchor {
         if self.ruleset == Ruleset::V020 {
             // Independently check the decoded state has no unsupported
             // active owner and that the source profile matches byte-for-byte.
-            if capture_anchor_bytes(&world)? != self.bytes {
+            if capture_anchor_bytes(&world, self.active_calamity_test)? != self.bytes {
                 return Err(SegmentError::ReplayDiverged);
             }
         }
@@ -170,7 +179,12 @@ pub(super) struct LocalSegment {
 impl LocalSegment {
     #[cfg(test)]
     pub(super) fn capture(source: &World) -> Result<Self, SegmentError> {
-        let (anchor, current) = Anchor::capture(source)?;
+        Self::capture_with_active_gate(source, false)
+    }
+
+    #[cfg(test)]
+    fn capture_with_active_gate(source: &World, active_calamity_test: bool) -> Result<Self, SegmentError> {
+        let (anchor, current) = Anchor::capture(source, active_calamity_test)?;
         Ok(Self {
             terminal_tick: anchor.binding.tick,
             anchor,
@@ -345,8 +359,9 @@ impl LocalSegment {
         }
         let count = self.rollovers.checked_add(1).ok_or(SegmentError::Limit)?;
         let replayed = self.reopen()?;
-        let (replacement, _) = Anchor::capture(&replayed)?;
-        if replacement.bytes != capture_anchor_bytes(&self.current)? {
+        let active_calamity_test = self.anchor.active_calamity_test;
+        let (replacement, _) = Anchor::capture(&replayed, active_calamity_test)?;
+        if replacement.bytes != capture_anchor_bytes(&self.current, active_calamity_test)? {
             return Err(SegmentError::ReplayDiverged);
         }
         self.anchor = replacement;
@@ -853,6 +868,16 @@ mod closed_file_fixture {
         allow_default_rain: bool,
         allow_awakening_fixture: bool,
     ) -> Result<LocalSegment, SegmentError> {
+        recover_frame_with_active_gate(bytes, expected, allow_default_rain, allow_awakening_fixture, false)
+    }
+
+    fn recover_frame_with_active_gate(
+        bytes: &[u8],
+        expected: Expected,
+        allow_default_rain: bool,
+        allow_awakening_fixture: bool,
+        active_calamity_test: bool,
+    ) -> Result<LocalSegment, SegmentError> {
         let bad = || SegmentError::Binding;
         if !(HEADER + CRC..=MAX_FILE).contains(&bytes.len()) {
             return Err(bad());
@@ -970,6 +995,7 @@ mod closed_file_fixture {
             binding: Binding { seed, side, tick },
             preset,
             ruleset: expected.ruleset,
+            active_calamity_test,
             bytes: bytes[HEADER..HEADER + anchor_len].to_vec(),
             paid: Vec::new(),
         };
@@ -1046,7 +1072,7 @@ mod closed_file_fixture {
         }
         // Native replay can autonomously produce an unsupported owner
         // after the anchor. Refuse that terminal state too; never return it.
-        capture_anchor_bytes(recovered.world()).map_err(|_| Rejected)?;
+        capture_anchor_bytes(recovered.world(), false).map_err(|_| Rejected)?;
         Ok(DurableSlotPreview {
             descriptor,
             suffix_commands: stats.actions,
@@ -1279,6 +1305,99 @@ mod closed_file_fixture {
             let next = hot.world().canonical_bytes().unwrap();
             assert_eq!(cold.world().canonical_bytes().unwrap(), next);
             assert_eq!(resumed.world().canonical_bytes().unwrap(), next);
+        }
+    }
+
+    #[test]
+    fn active_cal2_flintskitter_rollover_keeps_real_drive_burst_and_cold_progress() {
+        use crate::{
+            calamities::CalamityKind,
+            calamity_tape::CalamityTape,
+            journal::Journal,
+            staged_world_checkpoint::capture_modern_world_for_test,
+        };
+        const SIDE: u16 = 128;
+        const SEED: u64 = 4507;
+        let preset = Preset::BoxWorld;
+        let ruleset = Ruleset::V020;
+        let mut live = World::new_with_ruleset(SEED, preset, SIDE, ruleset).unwrap();
+        let mut ordinary = World::new_with_ruleset(SEED, preset, SIDE, ruleset).unwrap();
+        assert_eq!(live.civilizations().workers().len(), 0);
+        live.calamities = CalamityTape::new_v020_proof(SIDE).unwrap();
+        let j = || Journal::new_with_ruleset(SEED, preset, SIDE, ruleset).unwrap();
+        let mut journal = j();
+        let mut ordinary_journal = j();
+        let (x,y) = (24..74)
+            .flat_map(|y| (24..74).map(move |x| (x,y)))
+            .find(|&(x,y)| (x..x+4).all(|xx| live.cell(xx,y).is_some_and(|c| {
+                c.material.is_solid() && !matches!(c.material, EntropyMaterial::Bedrock | EntropyMaterial::FirebreakStone)
+                    && c.water_mu == 0 && c.lava_mu == 0 && !c.burning
+            }))).expect("true open native corridor for Flintskitter");
+        let summon = Command::Summon {kind: CalamityKind::Flintskitter,x,y};
+        let Receipt::Summoned(boss) = journal.commit(&mut live,summon).unwrap()
+            else {panic!("native Flintskitter did not enter the realm")};
+        assert_eq!(ordinary_journal.commit(&mut ordinary,summon).unwrap(), Receipt::Summoned(boss));
+        let drive = Command::DriveCalamity {id: boss, dx: 1, dy: 0};
+        let burst = Command::CalamityBurst {id: boss, dx: 1, dy: 0};
+        for (command, receipt) in [(drive, Receipt::Driven), (burst, Receipt::CalamityBurst(3))] {
+            assert_eq!(journal.commit(&mut live,command).unwrap(),receipt);
+            assert_eq!(ordinary_journal.commit(&mut ordinary,command).unwrap(),receipt);
+        }
+        assert!(matches!(LocalSegment::capture(&live), Err(SegmentError::Binding)));
+        assert!(matches!(
+            LocalSegment::capture_with_active_gate(&ordinary, true),
+            Err(SegmentError::Capture(StagedWorldError::Calamity(_)))
+        ));
+        drop(ordinary);
+
+        let files = Scratch::new();
+        let zero = files.0.join("zero");
+        let one = files.0.join("one");
+        let two = files.0.join("two");
+        let expect = Expected {side:SIDE,ruleset,seed:SEED,preset,generation:0};
+        let mut hot = LocalSegment::capture_with_active_gate(&live,true).unwrap();
+        assert_eq!(live.calamities().projectiles().len(), 3);
+        let original = fixture_frame(&hot).unwrap();
+        closed_file(&zero, &original);
+        // Neither prior closed-file scope gets a broader permission merely
+        // because an otherwise well-formed ALS0 embeds an active ACS anchor.
+        assert!(recover_frame_for_profile(&original,expect,false,false).is_err());
+        assert!(recover_frame_for_profile(&original,expect,true,false).is_err());
+
+        hot.advance().unwrap();
+        journal.advance(&mut live).unwrap();
+        assert_eq!(hot.world().canonical_bytes().unwrap(),live.canonical_bytes().unwrap());
+        assert!(!live.calamities().projectiles().is_empty());
+        hot.rollover().unwrap();
+        let gen1 = Expected {generation:1, ..expect};
+        let replacement = fixture_frame(&hot).unwrap();
+        closed_file(&one,&replacement);
+        closed_file(&two,&replacement[..replacement.len()-2]);
+        let open = |p: &Path| {
+            recover_frame_with_active_gate(&read_closed_bytes(p)?,gen1,false,false,true)
+        };
+        assert!(open(&two).is_err());
+        let mut cold = open(&two).or_else(|_|open(&one)).unwrap();
+        assert_eq!(read_closed_bytes(&zero).unwrap(), original);
+        assert_eq!(read_closed_bytes(&one).unwrap(), replacement);
+        assert_eq!(fixture_frame(&cold).unwrap(), replacement);
+        let same = |realm: &World, owner: &World| {
+            let a = &realm.calamities().encounters()[0];
+            let b = &owner.calamities().encounters()[0];
+            assert_eq!(a.boss.id,boss);
+            assert_eq!((a.boss.x,a.boss.y,a.drive_intent(),a.last_burst()),
+                       (b.boss.x,b.boss.y,b.drive_intent(),b.last_burst()));
+            assert_eq!(realm.calamities().projectiles(),owner.calamities().projectiles());
+            assert_eq!(realm.canonical_bytes().unwrap(),owner.canonical_bytes().unwrap());
+            assert_eq!(capture_modern_world_for_test(realm).unwrap(),capture_modern_world_for_test(owner).unwrap());
+        };
+        same(cold.world(),&live);
+        assert_eq!(cold.world().calamities().encounters()[0].last_burst(),Some(0));
+        assert!(cold.world().calamities().encounters()[0].drive_intent().is_some());
+        for _ in 0..3 {
+            cold.advance().unwrap();
+            journal.advance(&mut live).unwrap();
+            same(cold.world(),&live);
         }
     }
 

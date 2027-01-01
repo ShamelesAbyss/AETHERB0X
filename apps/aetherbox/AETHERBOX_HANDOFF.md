@@ -720,3 +720,11 @@ anchor, rejects a truncated candidate, and preserves exact continuation
 for three more ticks. This proof uses an early forced rollover, not the
 4,096-tick boundary or live Android storage. Compatible detached profiles
 001 and 002 reject the test receipt format.
+
+A second early-rollover test retains a driven Flintskitter and its three
+real shots across a closed-file generation change. Reopen preserves the
+boss, controls, cooldown and exact authoritative state for three more
+ticks; a torn candidate does not replace the known-good file. This
+opt-in test uses a CAL2 proof tape with no defender inputs. Existing
+reader profiles still reject active anchors. Settlement-defender combat
+was not qualified and remains blocked for durable Android adoption.
