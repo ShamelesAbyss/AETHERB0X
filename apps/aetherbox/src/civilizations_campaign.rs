@@ -279,6 +279,7 @@ impl Civilizations {
         // Worker IDs only append and retire in order. Look up just the
         // mustered ranks, reusing their aligned indices for each army.
         let mut ranks = Vec::new();
+        let mut walking = frontier::Walking::default();
         let mut remaining = Vec::with_capacity(self.councils.armies.len());
         self.councils.roles.clear();
         for mut army in std::mem::take(&mut self.councils.armies) {
@@ -365,7 +366,7 @@ impl Civilizations {
                         }
                     }
                 }
-                if let Some((x, y)) = frontier::move_to(self.side, home, here, goal, terrain) {
+                if let Some((x, y)) = walking.move_to(self.side, home, here, goal, terrain) {
                     w.x = x;
                     w.y = y;
                     moving = true;

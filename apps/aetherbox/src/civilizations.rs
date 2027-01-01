@@ -2583,6 +2583,7 @@ impl Civilizations {
             self.march_campaigns(&terrain);
         }
         let labor=self.plan_labor(&terrain);
+        let mut walking = frontier::Walking::default();
         let mut reserved=Vec::new();
         if self.is_frontier(){
             // Keep space for the inbound parcel and for a full refund if a
@@ -2787,7 +2788,7 @@ impl Civilizations {
             // real enemy settlement if this worker chose to patrol.
             let shelter_here = caution.is_some() && tile == home && !vulnerable;
             if let Some(task)=duty {
-                if let Some((x,y))=frontier::move_to(self.side,t,tile,task.target,&terrain){
+                if let Some((x,y))=walking.move_to(self.side,t,tile,task.target,&terrain){
                     self.workers[i].x=x;
                     self.workers[i].y=y;
                 }
@@ -2797,7 +2798,7 @@ impl Civilizations {
                 // assigned store if it remains safe.
                 let goal = labor[i].filter(|_| hauling).map_or(home, |a| a.target);
                 let safe_route = |x,y| if Some((x,y)) == caution { None } else { terrain(x,y) };
-                if let Some((x,y)) = frontier::move_to(self.side,t,tile,goal,&safe_route) {
+                if let Some((x,y)) = walking.move_to(self.side,t,tile,goal,&safe_route) {
                     self.workers[i].x = x;
                     self.workers[i].y = y;
                 }

@@ -327,18 +327,19 @@ fn returning_workers_can_round_a_wall_or_wait_for_a_crossing() {
             valley(x, y)
         }
     };
+    let mut walking = Walking::default();
     let mut at = (14, 16);
     let mut seen = BTreeSet::from([at]);
     let goal = (16, 16);
     for _ in 0..8 {
-        let next = move_to(32, c.towns[0], at, goal, &wall).unwrap();
+        let next = walking.move_to(32, c.towns[0], at, goal, &wall).unwrap();
         assert_eq!(distance(next, at), 1);
         assert!(seen.insert(next));
         at = next;
     }
     assert_eq!(at, goal);
     let blocked = |x, y| if x == 15 { None } else { valley(x, y) };
-    assert!(move_to(32, c.towns[0], (14, 16), goal, &blocked).is_none());
+    assert!(walking.move_to(32, c.towns[0], (14, 16), goal, &blocked).is_none());
 }
 
 #[test]
