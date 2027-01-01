@@ -119,7 +119,12 @@ impl<'a> Garden<'a> {
         let h = hash_seeded(self.seed, x, y);
         let wooded = F::terrain(&c) == F::Woodland;
         let canopy = c.soil_moisture_mu >= 400 && h % 89 == 0;
-        if wooded && !canopy && (self.twilight < 0.02 || h % 9 != 0) {
+        // As meadows become woodland, keep the sunlit gaps in the crown
+        // distribution and a few nectar-rich understory patches. These sites
+        // share the same world-space flowers on both sides of succession.
+        let clearing = hash(x, y) >> 16 >= 45_000 && h % 100 < 25;
+        let nectar = h / 100 % 7 == 0 && h % 100 < 20;
+        if wooded && !canopy && !clearing && !nectar && (self.twilight < 0.02 || h % 9 != 0) {
             return None;
         }
         let mut woods = 0;
@@ -139,14 +144,15 @@ impl<'a> Garden<'a> {
                 woods += 1
             }
         }
-        let kind = if wooded {
-            if canopy && woods >= 2 {
-                Kind::Grove
-            } else if self.twilight >= 0.02 && h % 9 == 0 {
-                Kind::Lanterns
-            } else {
+        let kind = if wooded && canopy && woods >= 2 {
+            Kind::Grove
+        } else if wooded && self.twilight >= 0.02 && h % 9 == 0 {
+            Kind::Lanterns
+        } else if wooded {
+            if !clearing && !nectar {
                 return None;
             }
+            Kind::Flowers
         } else {
             let odds = if self.world.age() == Age::Seedtide {
                 65
@@ -511,6 +517,26 @@ mod tests {
             assert!(g.site(8, 9, bare, &stream).is_none());
         }
         assert!(g.site(8, 9, c, &|_, _| Some(fire)).is_none());
+    }
+
+    #[test]
+    fn a_nectar_patch_survives_the_transition_to_woodland() {
+        let (world, atlas, camera) = scene();
+        let garden = Garden::new(&world, &atlas, camera, [960; 2], 0., 0).unwrap();
+        let meadow = world.cell(25, 26).unwrap();
+        let woodland = EntropyCell {
+            vegetation_mu: 700,
+            ..meadow
+        };
+        assert_eq!(F::terrain(&meadow), F::Meadow);
+        assert_eq!(F::terrain(&woodland), F::Woodland);
+        for c in [meadow, woodland] {
+            let patch = garden.site(25, 26, c, &|_, _| Some(woodland)).unwrap();
+            assert!(patch.kind == Kind::Flowers);
+            let mut out = Layers::default();
+            garden.paint(patch, &mut out);
+            assert!(!out.rooted.is_empty());
+        }
     }
 
     #[test]
