@@ -251,6 +251,9 @@ impl LandCaravans {
             return Err(CaravanError::NoContract);
         }
         if from.wood < PARCEL
+            || civ.frontier.as_ref().is_some_and(|f|
+                from.stone.saturating_add(f.incoming(origin,Job::Quarry))>MAX_STOCK-PARCEL ||
+                to.wood.saturating_add(f.incoming(destination,Job::Fell))>MAX_STOCK-PARCEL)
             || from.food < u16::from(from.residents) * 2 + PROVISIONS
             || to.stone < PARCEL
             || to.wood > MAX_STOCK - PARCEL

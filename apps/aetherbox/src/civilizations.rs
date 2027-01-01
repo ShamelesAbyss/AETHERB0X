@@ -2580,6 +2580,26 @@ impl Civilizations {
             self.march_campaigns(&terrain);
         }
         let labor=self.plan_labor(&terrain);
+        let mut reserved=Vec::new();
+        if self.is_frontier(){
+            // Keep space for the inbound parcel and for a full refund if a
+            // crossing closes. Carriers can unload even at the harvest peak.
+            reserved.resize(self.towns.len(),[0u16;3]);
+            for cart in self.caravans(){
+                let i=cart.origin as usize-1;
+                reserved[i][Job::Fell as usize]=cart.parcel();
+                reserved[i][Job::Quarry as usize]=cart.parcel();
+                reserved[cart.destination as usize-1][Job::Fell as usize]=cart.parcel();
+            }
+            for lease in self.expeditions(){
+                reserved[lease.town_id as usize-1]=[MIGRATION_FOOD,MIGRATION_WOOD,0];
+            }
+            for boat in self.voyages(){
+                for port in [boat.origin,boat.destination]{
+                    reserved[port as usize-1][0]=boat.cargo_food;
+                }
+            }
+        }
         for i in 0..self.workers.len() {
             let worker = self.workers[i];
             if worker.hp == 0 || self.worker_away(worker.id) {
@@ -2712,7 +2732,8 @@ impl Civilizations {
             let town = &mut self.towns[worker.town as usize - 1];
             let e = equipment(worker.town);
             let district = self.frontier.is_some();
-            let incoming = self.frontier.as_ref().map_or(0, |f| f.incoming(t.id, action));
+            let incoming = self.frontier.as_ref().map_or(0, |f| f.incoming(t.id, action)
+                .saturating_add(reserved[t.id as usize-1].get(action as usize).copied().unwrap_or(0)));
             let q = |base, scale, stock: u16| {
                 let units = crate::industry::Equipment::apply(base, scale);
                 // A return trip carries a bundle, still debited from this tile.

@@ -77,6 +77,9 @@ mod tests {
             let mut probe = 0;
             let mut states = BTreeSet::new();
             let mut high = [0usize; 4];
+            let mut transport = [0usize; 3];
+            let mut diversion = None;
+            let initial_people = host.world.civilizations().workers().len();
             let mut restored_next = None;
             for tick in 0..=limit {
                 if tick != 0 {
@@ -86,6 +89,104 @@ mod tests {
                 }
                 let w = &host.world;
                 let c = w.civilizations();
+                let (born, lost, _, _, _) = w.civic_totals();
+                assert_eq!(
+                    initial_people + born,
+                    c.workers().len() + lost,
+                    "population balance seed {seed} tick {tick}"
+                );
+                for (v, n) in transport.iter_mut().zip([
+                    c.expeditions().count(),
+                    w.footbridges().map_or(0, |f| f.bridges().len()),
+                    c.towns()
+                        .iter()
+                        .filter(|t| w.protector_of(t.id).is_some())
+                        .count(),
+                ]) {
+                    *v = (*v).max(n);
+                }
+                // Copy the first active outbound route across a real bridge
+                // or a river bank. Change terrain in the fork only.
+                if diversion.is_none() && tick + 64 <= limit {
+                    let crossing =
+                        c.caravans()
+                            .iter()
+                            .filter(|cart| !cart.returning)
+                            .find_map(|cart| {
+                                cart.route()
+                                    .iter()
+                                    .copied()
+                                    .skip(cart.cursor() + 1)
+                                    .take_while(|&p| Some(&p) != cart.route().last())
+                                    .find_map(|(x, y)| {
+                                        let span = w.footbridges().is_some_and(|f| {
+                                            f.bridges()
+                                                .iter()
+                                                .any(|b| b.spec.wet == (x, y) && w.bridge_live(*b))
+                                        });
+                                        let bank = [(1i16, 0i16), (0, 1), (-1, 0), (0, -1)]
+                                            .into_iter()
+                                            .any(|(dx, dy)| {
+                                                let (Some(i), Some(j)) = (
+                                                    x.checked_add_signed(dx),
+                                                    y.checked_add_signed(dy),
+                                                ) else {
+                                                    return false;
+                                                };
+                                                w.cell(i, j).is_some_and(|v| v.water_mu > 32)
+                                            });
+                                        (span || bank).then_some((cart.id, x, y, span))
+                                    })
+                            });
+                    if let Some((id, x, y, span)) = crossing {
+                        let saved = host.journal.encode();
+                        let (mut branch, mut copy) = Journal::reopen(&saved).unwrap();
+                        assert_eq!(
+                            copy.canonical_bytes().unwrap(),
+                            w.canonical_bytes().unwrap()
+                        );
+                        fs::write(dir.join(format!("{seed}-control-{tick}.abj")), &saved).unwrap();
+                        use aetherbox::{journal::Command, Tool};
+                        for tool in [Tool::Lower, Tool::Lower, Tool::Rain] {
+                            branch
+                                .commit(&mut copy, Command::Terrain { x, y, tool })
+                                .unwrap();
+                        }
+                        fs::write(
+                            dir.join(format!("{seed}-diversion-{tick}.abj")),
+                            branch.encode(),
+                        )
+                        .unwrap();
+                        writeln!(
+                            report,
+                            "river seed={seed} tick={tick} cart={id} road=({x},{y}) bridge={span}"
+                        )
+                        .unwrap();
+                        diversion = Some((tick, id, branch, copy));
+                    }
+                }
+                if let Some((at, id, branch, copy)) = &mut diversion {
+                    let age = tick - *at;
+                    if (1..=64).contains(&age) {
+                        branch.advance(copy).unwrap();
+                        if [1, 4, 12, 32, 64].contains(&age) {
+                            for (case, world) in [("control", w), ("diverted", &*copy)] {
+                                let route = world
+                                    .civilizations()
+                                    .caravans()
+                                    .iter()
+                                    .find(|cart| cart.id == *id)
+                                    .map(|cart| (cart.position, cart.returning, cart.cargo));
+                                writeln!(
+                                    report,
+                                    "river seed={seed} after={age} {case} cart={route:?} {}",
+                                    summary(world)
+                                )
+                                .unwrap();
+                            }
+                        }
+                    }
+                }
                 if let Some(expected) = restored_next.take() {
                     assert_eq!(
                         w.canonical_bytes().unwrap(),
@@ -173,6 +274,9 @@ mod tests {
                     if w.migration_status().is_some() {
                         points.push("migration");
                     }
+                    if c.expeditions().count() > 1 {
+                        points.push("expeditions");
+                    }
                     if c.buildings().iter().any(|b| b.stage.is_some()) {
                         points.push("building");
                     }
@@ -198,8 +302,11 @@ mod tests {
                         points.push("disband");
                     }
                 }
-                if !c.voyages().is_empty() && seed == 713 {
+                if !c.voyages().is_empty() {
                     points.push("voyage");
+                }
+                if c.towns().iter().any(|t| w.protector_of(t.id).is_some()) {
+                    points.push("occupation");
                 }
                 if let Some(label) = points.into_iter().find(|p| !states.contains(p)) {
                     states.insert(label);
@@ -218,6 +325,11 @@ mod tests {
             }
             micros.sort_unstable();
             let c = host.world.civilizations();
+            writeln!(
+                report,
+                "seed={seed} peak_expeditions_bridges_occupations={transport:?}"
+            )
+            .unwrap();
             writeln!(report,"seed={seed} historical_towns={} abandoned={} peak_houses_residents_merchants_mobilized={high:?} checks={states:?}",
                 c.towns().len(),c.towns().iter().filter(|t|t.residents==0).count()).unwrap();
             writeln!(report,"seed={seed} first_home_colony_contact_war_strike_migration={first:?} peaks_town_people_ships={peak:?} host_step_us_p50_p95_p99={:?} replay_at={probe}",
