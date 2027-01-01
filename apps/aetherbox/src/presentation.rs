@@ -724,13 +724,25 @@ fn append_banners(
             *seats.entry(seat(town.id)).or_insert(0usize) += 1;
         }
     }
-    for town in civ.towns().iter().filter(|t| t.residents > 0 && window.sees(t.x,t.y)) {
+    let mut visible:Vec<_>=civ.towns().iter()
+        .filter(|t|t.residents>0 && window.sees(t.x,t.y))
+        .filter_map(|town| {
         let capital = seat(town.id);
         let held = frontier && state.protector_of(town.id).is_some();
         let united = seats.get(&capital).is_some_and(|&n|n>1);
-        if !held && !united && civ.leader(town.id).is_none() {
-            continue;
-        }
+        (held || united || civ.leader(town.id).is_some()).then_some((town,capital,held,united))
+    }).collect();
+    // Leave at least one colored marker per eligible seat before adding
+    // ceremonial detail. At extreme densities, favor capitals and subjects,
+    // then sample by town ID instead of erasing the youngest districts.
+    if frontier && visible.len()>320 {
+        visible.sort_unstable_by_key(|(t,capital,held,united)|{
+            (!(*held || *united && t.id==*capital),t.id.wrapping_mul(0x9e37_79b9))
+        });
+        visible.truncate(320);
+    }
+    let allowance=if frontier {320/visible.len().max(1)}else{usize::MAX};
+    for (town,capital,held,united) in visible {
         let [r, g, b] = if united || held {
             // Shared heraldry crosses culture boundaries without repainting
             // houses or residents. Only the actual capital carries the crown.
@@ -743,6 +755,15 @@ fn append_banners(
         // Hold the crown to a legible marker as the camera approaches
         // the streets, leaving the marching column visible behind it.
         let p = (pitch * 0.060).clamp(1.0, if frontier { 4.5 } else { f32::MAX });
+        if allowance<15 {
+            let trim=if held {
+                Some(settlement::colors(town.culture))
+            } else if united && town.id==capital {
+                Some([1.,0.79,0.15])
+            }else{None};
+            settlement::map_flag([x,y],p,[r,g,b],trim,allowance,&mut rect);
+            continue;
+        }
         if held {
             // The lower forked pennon keeps the town's own cultural colors
             // visible beneath its protector's banner.
