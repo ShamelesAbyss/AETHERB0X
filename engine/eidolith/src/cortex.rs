@@ -1179,6 +1179,31 @@ impl CortexRuntime {
         tick: u64,
         available_mask: &[bool],
     ) -> Result<ActionProposal, CortexError> {
+        let (selected_action, used_fallback) = self.infer_masked(handle, available_mask)?;
+        Ok(ActionProposal {
+            agent: handle,
+            tick,
+            scores: self.agents[handle.index as usize].out_buf.clone(),
+            selected_action,
+            used_fallback,
+        })
+    }
+
+    /// Advance the same controller as infer_single. For callers which only
+    /// consume the decision, keep the scores in their existing agent buffer.
+    pub fn infer_action(
+        &mut self,
+        handle: AgentHandle,
+        available_mask: &[bool],
+    ) -> Result<usize, CortexError> {
+        self.infer_masked(handle, available_mask).map(|(action, _)| action)
+    }
+
+    fn infer_masked(
+        &mut self,
+        handle: AgentHandle,
+        available_mask: &[bool],
+    ) -> Result<(usize, bool), CortexError> {
         if handle.world_id != self.world_id {
             return Err(CortexError::WrongWorldHandle);
         }
@@ -1207,13 +1232,7 @@ impl CortexRuntime {
         if slot.mode == ControllerMode::Paused {
             let selected = choose_fallback(slot.fallback, available_mask)?;
             slot.last_selected = Some(selected);
-            return Ok(ActionProposal {
-                agent: handle,
-                tick,
-                scores: slot.out_buf.clone(),
-                selected_action: selected,
-                used_fallback: true,
-            });
+            return Ok((selected, true));
         }
         if !slot.has_observation {
             return Err(CortexError::MissingObservation);
@@ -1231,13 +1250,7 @@ impl CortexRuntime {
             slot.last_selected = Some(selected);
         }
 
-        Ok(ActionProposal {
-            agent: handle,
-            tick,
-            scores: slot.out_buf.clone(),
-            selected_action: selected,
-            used_fallback: false,
-        })
+        Ok((selected, false))
     }
 
     /// Batched deterministic inference over a slice of `(handle, available_mask)`.
@@ -2010,6 +2023,40 @@ mod tests {
             output_bias: vec![0.0, 0.0],
             default_learning: LearningConfig::default(),
         }
+    }
+
+    #[test]
+    fn action_only_matches_proposals_and_all_saved_controller_state() {
+        let run = || {
+            let mut rt = CortexRuntime::new(1, 4);
+            let t = rt.register_template(&hand_calc_descriptor(TopologyKind::Dense)).unwrap();
+            let h = rt.create_agent(t, 11, ControllerMode::ActiveLearning, true, 9, 0.02).unwrap();
+            (rt, h)
+        };
+        let (mut full, h) = run();
+        let (mut lean, _) = run();
+        for mode in [ControllerMode::ActiveLearning, ControllerMode::FrozenInference,
+                     ControllerMode::Evaluation, ControllerMode::Paused] {
+            full.set_mode(h, mode).unwrap();
+            lean.set_mode(h, mode).unwrap();
+            for tick in 0..24 {
+                let input = [tick as f32 / 32.0, -0.2];
+                let mask = [tick % 3 != 0, tick % 4 != 0];
+                full.observe_snapshot(h, &input).unwrap();
+                lean.observe_snapshot(h, &input).unwrap();
+                let expected = full.infer_single(h, tick, &mask).map(|p| p.selected_action);
+                let got = lean.infer_action(h, &mask);
+                assert_eq!(expected, got);
+                if let (ControllerMode::ActiveLearning, Ok(action)) = (mode, got) {
+                    full.record_outcome(h, action, 0.25, tick).unwrap();
+                    lean.record_outcome(h, action, 0.25, tick).unwrap();
+                }
+                assert_eq!(full.snapshot_agent(h).unwrap(), lean.snapshot_agent(h).unwrap());
+                assert_eq!(full.state_hash(), lean.state_hash());
+            }
+        }
+        lean.destroy_agent(h).unwrap();
+        assert_eq!(lean.infer_action(h, &[true, true]), Err(CortexError::StaleHandle));
     }
 
     #[test]
