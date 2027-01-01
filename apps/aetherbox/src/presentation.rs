@@ -4,6 +4,7 @@ use eidolith::lumen_aion::LumenQuadInstance;
 
 mod follow;
 mod chart;
+pub(crate) mod bloom;
 pub(crate) mod countryside;
 #[cfg(test)]
 mod proof;
@@ -171,6 +172,7 @@ fn world_frame_with_facing(
         Some(studio),
         crate::studio_view::GroundDetail {
             streets: streets.as_ref(),
+            garden: bloom::Garden::new(state, studio, camera, pane, progress, pressure),
             tide: (pressure < 3).then(|| crate::studio_view::Tide::new(
                 state.seed(), state.tick(), progress, state.age(),
             )),

@@ -4,6 +4,7 @@
 //! rasterization, draw-time randomness or additional texture bindings.
 use crate::studio::{StudioFrame as F, INNER};
 use eidolith_prometheus::png::ImageRgba;
+mod hedgerow;
 
 type Color = u32;
 const INK: Color = 0x252037;
@@ -850,26 +851,14 @@ impl Pen {
                     self.line(x, y, x + w, y, 0xe4ffff)
                 }
             }
+            F::Tuft => self.wings(),
+            F::Bloom => self.clusters(),
             _ => {
-                let (stem, high) = if k == F::DuneGrass {
-                    (0xae7a40, 0xffdc83)
-                } else {
-                    (0x386431, 0xd5ea5f)
-                };
+                let (stem, high) = (0xae7a40, 0xffdc83);
                 for x in [5i32, 9, 12, 15, 18, 22, 25] {
                     let y = 20 + (x * 11) % 7;
                     self.line(x + 1, 26, x - 2, y, stem);
                     self.line(x, 25, x + 2, y - 2, high);
-                    if k == F::Bloom {
-                        self.oval(
-                            x + 1,
-                            y - 3,
-                            2,
-                            2,
-                            if x % 2 == 0 { LIGHT } else { 0xff7380 },
-                        );
-                        self.dot(x + 1, y - 3, HONEY);
-                    }
                 }
             }
         }
