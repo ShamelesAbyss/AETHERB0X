@@ -431,6 +431,17 @@ impl Streets {
             let crop = match f.growth {
                 0..=8 => F::Furrows,
                 _ if c.soil_moisture_mu < 12 && c.vegetation_mu < 5 => F::Wilt,
+                growth if civ.dominion_law().is_some() => {
+                    use crate::civilizations::CivicCrop;
+                    let base = match civ.field_crop(*f) {
+                        CivicCrop::Barley => F::Barley20,
+                        CivicCrop::Sunflower => F::Sunflower20,
+                        CivicCrop::Squash => F::Squash20,
+                        CivicCrop::Pea => F::Pea20,
+                    };
+                    let stage = usize::from((growth / 20).clamp(1, 5) - 1);
+                    F::ALL[base as usize + stage]
+                }
                 9..=68 => F::Sprouts,
                 _ => F::Barley,
             };

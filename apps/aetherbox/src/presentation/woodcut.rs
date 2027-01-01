@@ -10,6 +10,7 @@ mod hedgerow;
 mod heraldry;
 mod masonry;
 mod rivetkin;
+mod rotation;
 mod scales;
 mod sea;
 
@@ -423,6 +424,10 @@ pub(crate) fn paint(k: F) -> ImageRgba {
         p.lane(i - F::Lane1 as usize + 1);
     } else if (F::Bank1 as usize..=F::Bank15 as usize).contains(&i) {
         p.bank((i - F::Bank1 as usize + 1) as u32);
+    } else if (F::Barley20 as usize..=F::Pea100 as usize).contains(&i) {
+        use crate::civilizations::CivicCrop::*;
+        let at = i - F::Barley20 as usize;
+        p.rotation([Barley, Sunflower, Squash, Pea][at / 5], (at % 5) as i32);
     } else {
         match k {
             F::RivetHall | F::RivetCottage | F::RivetLoft | F::RivetLodge => p.rivet_home(i - F::RivetHall as usize),

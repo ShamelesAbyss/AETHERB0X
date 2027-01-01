@@ -233,6 +233,26 @@ pub enum StudioFrame {
     RivetLodge,
     RivetCitizen,
     RivetStride,
+    Barley20,
+    Barley40,
+    Barley60,
+    Barley80,
+    Barley100,
+    Sunflower20,
+    Sunflower40,
+    Sunflower60,
+    Sunflower80,
+    Sunflower100,
+    Squash20,
+    Squash40,
+    Squash60,
+    Squash80,
+    Squash100,
+    Pea20,
+    Pea40,
+    Pea60,
+    Pea80,
+    Pea100,
 }
 
 const NAMES: &[&str] = &[
@@ -438,6 +458,26 @@ const NAMES: &[&str] = &[
     "rivet_lodge",
     "rivet_citizen",
     "rivet_stride",
+    "barley20",
+    "barley40",
+    "barley60",
+    "barley80",
+    "barley100",
+    "sunflower20",
+    "sunflower40",
+    "sunflower60",
+    "sunflower80",
+    "sunflower100",
+    "squash20",
+    "squash40",
+    "squash60",
+    "squash80",
+    "squash100",
+    "pea20",
+    "pea40",
+    "pea60",
+    "pea80",
+    "pea100",
 ];
 
 /// Four-frame procedural animation set (2 idle + 2 locomotion frames) sharing one
@@ -451,7 +491,7 @@ pub struct LivingFrames {
 }
 
 impl StudioFrame {
-    pub const ALL: [Self; 202] = [
+    pub const ALL: [Self; 222] = [
         Self::DeepWater,
         Self::Shallows,
         Self::Sand,
@@ -654,6 +694,26 @@ impl StudioFrame {
         Self::RivetLodge,
         Self::RivetCitizen,
         Self::RivetStride,
+        Self::Barley20,
+        Self::Barley40,
+        Self::Barley60,
+        Self::Barley80,
+        Self::Barley100,
+        Self::Sunflower20,
+        Self::Sunflower40,
+        Self::Sunflower60,
+        Self::Sunflower80,
+        Self::Sunflower100,
+        Self::Squash20,
+        Self::Squash40,
+        Self::Squash60,
+        Self::Squash80,
+        Self::Squash100,
+        Self::Pea20,
+        Self::Pea40,
+        Self::Pea60,
+        Self::Pea80,
+        Self::Pea100,
     ];
 
     pub(crate) fn edge_to_edge(self)->bool{
@@ -2688,7 +2748,7 @@ mod tests {
     #[test]
     fn living_bestiary_frames_have_distinct_silhouettes_motion_and_life_stages() {
         let atlas = StudioAtlas::bake(6209).unwrap();
-        assert_eq!(StudioFrame::ALL.len(), 202);
+        assert_eq!(StudioFrame::ALL.len(), 222);
         assert!(atlas.image.width <= 1024 && atlas.image.height <= 1024);
         let mask = |key| {
             let [x, y, w, h] = atlas.rect(key);

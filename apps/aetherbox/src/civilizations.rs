@@ -18,6 +18,8 @@ pub(crate) mod freezer;
 
 #[path = "civilizations_frontier.rs"]
 mod frontier;
+mod rotation;
+pub use rotation::CivicCrop;
 pub use frontier::{CivicAddress, CivicSupply};
 pub use frontier::{CivicBuilding, CivicBuildingKind, CivicField, CivicFreight, CivicLane, CivicRole, CivicTask};
 #[path = "civilizations_campaign.rs"]
@@ -2816,15 +2818,16 @@ impl Civilizations {
             };
             let yield_ = match action {
                 Job::Forage if duty.and_then(|d|d.field).is_some() => {
-                    let index=duty.unwrap().field.unwrap();
+                    let index = duty.unwrap().field.unwrap();
+                    let room = frontier::PANTRY.saturating_sub(town.food).saturating_sub(incoming);
                     let units = if self.heritage.is_none() {
                         8
-                    } else if terrain(tile.0,tile.1).is_some_and(|c| c.soil_moisture_mu >= 160) {
-                        14
                     } else {
-                        10
+                        let field = self.fields()[index];
+                        let moisture = terrain(tile.0, tile.1).map_or(0, |c| c.soil_moisture_mu);
+                        self.field_crop(field).yield_at(moisture)
                     };
-                    self.frontier.as_mut().unwrap().harvest_field(index,tick,frontier::PANTRY.saturating_sub(town.food).saturating_sub(incoming),units)
+                    self.frontier.as_mut().unwrap().harvest_field(index, tick, room, units)
                 }
                 Job::Forage => {
                     let amount = q(traits.food_yield, e.food_permille, town.food);
