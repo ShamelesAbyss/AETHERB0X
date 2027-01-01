@@ -22,11 +22,11 @@ ENV = dict(GITHUB_SHA=REV, GITHUB_REPOSITORY=audit.REPO, GITHUB_REF="refs/heads/
            RELEASE_ID="8", CHECKSUMS_SHA256=PIN)
 
 
-def guest(changed=False, baseline=audit.FIRST, wrong_code=False, rise=False, defect=None, dominion=False):
-    previous, code = (8, 9) if dominion else (7, 8) if rise else (5, 6)
-    if dominion or rise:
-        baseline = audit.PANDAEMONIUM if dominion else audit.RISE
-    expected = baseline if dominion or rise else audit.FIRST
+def guest(changed=False, baseline=audit.FIRST, wrong_code=False, rise=False, defect=None, dominion=False, forge=False):
+    previous, code = (9, 10) if forge else (8, 9) if dominion else (7, 8) if rise else (5, 6)
+    if forge or dominion or rise:
+        baseline = audit.DOMINION if forge else audit.PANDAEMONIUM if dominion else audit.RISE
+    expected = baseline if forge or dominion or rise else audit.FIRST
     if defect == "prior":
         baseline = expected = audit.RISE
     buf = io.BytesIO()
@@ -43,7 +43,17 @@ def guest(changed=False, baseline=audit.FIRST, wrong_code=False, rise=False, def
             key = "legacy" if folder == "upgrade" else "watershed"
             h = "c" * 64 if phase == "unfolded" and changed else PIN
             extra = ""
-            if (rise or dominion) and folder == "upgrade":
+            if forge and folder != "upgrade":
+                seed = "0" if phase == "journey" or defect == "fixed" else "18446744073709551615"
+                if defect == "overflow":
+                    seed = "18446744073709551616"
+                h = PIN if defect == "same" else "a" * 64
+                fixture = "12" if defect == "seed" else "13762283057876645407"
+                actual = PIN if defect == "alias" else h
+                extra = (f"INSTRUMENTATION_RESULT: worldforge={actual}\n"
+                         f"INSTRUMENTATION_RESULT: opening_seed={seed}\n"
+                         f"INSTRUMENTATION_RESULT: worldforge_seed={fixture}\n")
+            if (rise or dominion or forge) and folder == "upgrade":
                 z.writestr(f"upgrade/{phase}-frontier.png", "test-only placeholder")
                 digest = "d" * 64
                 census = ("tick=8 people=20 homes=4 sites=0 towns=4 realms=4 food=75 fields=3 "
@@ -144,6 +154,15 @@ class ReleaseAuditTest(unittest.TestCase):
         for defect in ("bytes", "census", "missing", "reused", "prior"):
             with self.subTest(defect=defect), self.assertRaises(ValueError):
                 guest(dominion=True, defect=defect)
+
+    def test_worldforge_requires_dominion_and_distinct_unsigned_atlas_starts(self):
+        proof = guest(forge=True)
+        self.assertEqual(proof["worldforgeSha256"], "a" * 64)
+        self.assertEqual(proof["worldforgeTick"], proof["watershedTick"])
+        for defect in ("bytes", "census", "missing", "reused", "prior", "same",
+                       "alias", "seed", "fixed", "overflow"):
+            with self.subTest(defect=defect), self.assertRaises(ValueError):
+                guest(forge=True, defect=defect)
 
     def test_android_identity(self):
         info = (f"package: name='{audit.PACKAGE}' versionCode='6' versionName='0.5.0'\n"

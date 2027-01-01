@@ -19,6 +19,7 @@ CERT = "9ee383c63fb2899c3a729d010e4c3fc52e844f572e655a4c276198e74d91f077"
 FIRST = "cefec50717fcb167025de9c95b9efec8e8c12a44"
 RISE = "2c354cc86b1c4199a9fa33df327e1789129d5b76"
 PANDAEMONIUM = "862c8f57848772b2709945793cc519f623bc3754"
+DOMINION = "759e3a023deab0ccf7d36a97e05ba4529e799cc1"
 FIRST_APK = "49b588ede19dec449563c889ddf6889f8ca9152ab1f8b549700d40b1a14af96a"
 APP = Path(__file__).resolve().parents[1]
 SHA = r"[a-f0-9]{40}"
@@ -132,6 +133,13 @@ def check_guest(z, revision, previous, old_code, code):
             start = prefix + name + "="
             value, = [line[len(start):] for line in lines if line.startswith(start)]
             return value
+        if key == "worldforge":
+            check(field("worldforge_seed") == "13762283057876645407", "Unexpected Worldforge seed")
+            check(field(key) == field("watershed"), "Worldforge journal differs from compatibility field")
+            seed = field("opening_seed")
+            check(re.fullmatch(r"0|[1-9][0-9]{0,19}", seed) and int(seed) < 2**64,
+                  "Malformed unsigned atlas seed")
+            return strict(field(key), HASH), int(strict(field("saved_tick"), ID)), seed
         if key == "frontier":
             census = field("frontier_census")
             fields = ("tick people homes sites towns realms food fields roads caravans ships wars "
@@ -149,8 +157,15 @@ def check_guest(z, revision, previous, old_code, code):
     check(old == receipt("upgrade", "legacy") and new == receipt("unfolded", "watershed"),
           "Journal or tick changed after replacement or wide reopen")
     result = {"legacyTick": old[1], "watershedTick": new[1]}
-    if code in (8, 9):
-        expected = (RISE, 7) if code == 8 else (PANDAEMONIUM, 8)
+    if code == 10:
+        portrait = receipt("journey", "worldforge")
+        wide = receipt("unfolded", "worldforge")
+        check(portrait[:2] == wide[:2] == new and new[0] != old[0],
+              "Reused fixture or incorrect Worldforge reopen")
+        check(portrait[2] != wide[2], "Repeated fixed atlas opening")
+        result.update(worldforgeTick=new[1], worldforgeSha256=new[0])
+    if code in (8, 9, 10):
+        expected = {8: (RISE, 7), 9: (PANDAEMONIUM, 8), 10: (DOMINION, 9)}[code]
         check((previous, old_code) == expected, "Wrong production baseline for the Frontier upgrade")
         for phase in ("baseline", "upgrade"):
             check(z.getinfo(f"upgrade/{phase}-frontier.png").file_size > 0, "Missing Frontier screenshot")
