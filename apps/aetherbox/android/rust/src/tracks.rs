@@ -137,4 +137,78 @@ mod tests {
             }
         }
     }
+
+    fn spawn(journal: &mut Journal, world: &mut World, kind: Kind, x: u16, y: u16) -> u64 {
+        match journal
+            .commit(world, Command::Spawn { x, y, kind })
+            .unwrap()
+        {
+            Receipt::Spawn(id) => id,
+            other => panic!("expected a living animal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn stalker_cannot_hunt_diagonally_or_through_floodwater() {
+        use aetherbox::Tool;
+        let start = Journal::new_dominion(9181, Preset::ShatteredSeas, 64, false, true).unwrap();
+        let (mut journal, mut world) = Journal::reopen(&start.encode()).unwrap();
+        let hunter = spawn(&mut journal, &mut world, Kind::GloomStalker, 30, 7);
+        let read = |w: &World| {
+            inspection_subject(w, 30, 7, Some(InspectionSubject::Bestiary(hunter))).unwrap()
+        };
+        let diagonal = spawn(&mut journal, &mut world, Kind::VerdantStag, 31, 8);
+        assert_eq!(world.habitat_signs(diagonal).unwrap().nearby_hunters, 0);
+        assert!(read(&world).contains("no prey within reach"));
+        let east = spawn(&mut journal, &mut world, Kind::VerdantStag, 31, 7);
+        let prey =
+            inspection_subject(&world, 31, 7, Some(InspectionSubject::Bestiary(east))).unwrap();
+        assert!(prey.contains("Gloom Stalkers nearby · 1"));
+        assert!(read(&world).contains("· prey within reach"));
+        assert_eq!(world.habitat_signs(hunter).unwrap().open_exits, 4);
+
+        // A full western tile, flooded eastern prey and lava to the south
+        // leave only the northern tile as a potential next step.
+        for _ in 0..3 {
+            spawn(&mut journal, &mut world, Kind::GloomStalker, 29, 7);
+        }
+        for (x, y, tool) in [(31, 7, Tool::Rain), (30, 8, Tool::Lava)] {
+            journal
+                .commit(&mut world, Command::Terrain { x, y, tool })
+                .unwrap();
+        }
+        let signs = world.habitat_signs(hunter).unwrap();
+        assert_eq!(signs.open_exits, 1);
+        assert_eq!(signs.refuge, Some((30, 6)));
+        assert!(world.habitat_signs(east).unwrap().exposed);
+        let report = read(&world);
+        assert!(report.contains("no prey within reach"));
+        assert!(report.contains("Open passage · 30, 6"));
+        let (_, replay) = Journal::reopen(&journal.encode()).unwrap();
+        assert_eq!(read(&replay), report);
+    }
+
+    #[test]
+    fn pre_worldforge_saves_keep_their_original_inspection() {
+        for (start, x, y) in [
+            (Journal::new(9181, Preset::BoxWorld, 64), 13, 7),
+            (Journal::new_frontier(9181, Preset::Watershed, 64), 15, 6),
+            (
+                Journal::new_dominion(9181, Preset::Watershed, 64, false, true),
+                15,
+                6,
+            ),
+        ] {
+            let (mut journal, mut world) = Journal::reopen(&start.unwrap().encode()).unwrap();
+            let id = spawn(&mut journal, &mut world, Kind::VerdantStag, x, y);
+            let (_, replay) = Journal::reopen(&journal.encode()).unwrap();
+            assert!(replay.habitat_signs(id).is_none());
+            let report =
+                inspection_subject(&replay, x, y, Some(InspectionSubject::Bestiary(id))).unwrap();
+            assert!(report.contains("Bestiary · Verdant Stag"));
+            let mut tracks = String::new();
+            describe(&replay, replay.bestiary().get(id).unwrap(), &mut tracks);
+            assert!(tracks.is_empty());
+        }
+    }
 }
