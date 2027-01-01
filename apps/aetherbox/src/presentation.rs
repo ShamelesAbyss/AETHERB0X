@@ -3,6 +3,7 @@ use crate::{studio::StudioAtlas, view::Camera, World};
 use eidolith::lumen_aion::LumenQuadInstance;
 
 mod follow;
+mod chart;
 pub(crate) mod countryside;
 #[cfg(test)]
 mod proof;
@@ -262,6 +263,9 @@ fn world_frame_with_facing(
         append_banners(state, camera, pane, progress, &mut frame);
         append_charters(state, camera, pane, &mut frame);
         append_clouds(state, camera, pane, &mut frame);
+    }
+    if frontier {
+        chart::surround(state.side(), camera, pane, &mut frame);
     }
     let light = f32::from(weather.daylight_permille) / 1000.0;
     let lit = 0.52 + 0.48 * light;
@@ -703,9 +707,16 @@ fn append_banners(
             flags: 0,
         });
     };
-    for town in civ.towns().iter().filter(|t| t.residents > 0) {
+    let window = settlement::Window::new(camera,pane);
+    let mut seats = std::collections::BTreeMap::new();
+    if frontier {
+        for town in civ.towns().iter().filter(|t| t.residents > 0) {
+            *seats.entry(state.capital_of(town.id)).or_insert(0usize) += 1;
+        }
+    }
+    for town in civ.towns().iter().filter(|t| t.residents > 0 && window.sees(t.x,t.y)) {
         let capital = state.capital_of(town.id);
-        let united = frontier && state.realm_size(town.id) > 1;
+        let united = seats.get(&capital).is_some_and(|&n|n>1);
         if !united && civ.leader(town.id).is_none() {
             continue;
         }
@@ -718,7 +729,9 @@ fn append_banners(
         let swing = 1.0 - (period * 0.125 - 1.0).abs();
         let x = origin[0] + (f32::from(town.x) + 0.86) * pitch;
         let y = origin[1] + (f32::from(town.y) - 0.31) * pitch;
-        let p = (pitch * 0.060).max(1.0);
+        // Hold the crown to a legible marker as the camera approaches
+        // the streets, leaving the marching column visible behind it.
+        let p = (pitch * 0.060).clamp(1.0, if frontier { 4.5 } else { f32::MAX });
         if united && town.id == capital {
             let cx=x-6.*p;
             let cy=y-4.*p;
@@ -904,8 +917,10 @@ fn phased_overlays_with_facing(
         });
         let pose = track.frame(progress, progress >= 1.0);
         // Occupants sharing a tile can stand abreast without crossing its boundary.
+        let identity=unit.id.wrapping_mul(0x9e37_79b9);
+        let warmth=((identity>>18)&15) as f32/15.;
         let (lane, depth) = if frontier {
-            [(-0.26,0.42), (0.,0.46), (0.26,0.42), (-0.14,0.19), (0.14,0.19)][unit.id as usize % 5]
+            [(-0.29,0.42), (0.,0.46), (0.29,0.42), (-0.16,0.11), (0.16,0.11)][unit.id as usize % 5]
         } else { (0.,0.45) };
         overlays.push(StudioOverlay {
             frame,
@@ -917,10 +932,13 @@ fn phased_overlays_with_facing(
                 let desired = if command { 18. } else { 13. };
                 window.map_or(0.88, |w| (desired / w.pitch).clamp(0.88, if command { 3.3 } else { 1.8 }))
             } else if frontier {
-                window.map_or(0.64, |w| (9.0 / w.pitch).clamp(0.64, 0.99))
+                let size=0.56+0.095*((identity>>24)&7) as f32/7.;
+                window.map_or(size, |w| (9.0 / w.pitch).clamp(size, 0.99))
             } else { 0.90 },
             facing_left: pose.facing_left,
-            tint: [1.0; 4],
+            tint: if frontier && orders.is_none() {
+                [0.86+0.14*warmth,0.91+0.09*warmth,1.-0.19*warmth,1.]
+            } else { [1.0;4] },
             stable_id: id,
         });
     }
