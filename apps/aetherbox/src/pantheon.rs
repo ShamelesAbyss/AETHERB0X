@@ -299,6 +299,9 @@ impl Pantheon {
         if let Some(response) = crate::common_defense::respond(w, j) {
             self.note(tick, response.describe(w));
         }
+        if let Some(recovery) = crate::reclamation::respond(w, j) {
+            self.note(tick, recovery.describe(w));
+        }
         let civ = w.civilizations();
         let towns = civ.towns();
         if towns.is_empty() {
