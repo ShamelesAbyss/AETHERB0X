@@ -16,6 +16,9 @@ use std::collections::VecDeque;
 #[path = "civilizations_frontier.rs"]
 mod frontier;
 pub use frontier::{CivicBuilding, CivicBuildingKind, CivicField, CivicLane};
+#[path = "civilizations_campaign.rs"]
+mod campaign;
+pub use campaign::{Campaign, CampaignPhase};
 
 #[cfg(any(test, feature = "private-durable-preview"))]
 #[path = "staged_siege_custody.rs"]
@@ -736,6 +739,7 @@ pub struct Civilizations {
     next_id: u32,
     towns: Vec<Town>,
     frontier: Option<frontier::Frontier>,
+    councils: campaign::Councils,
     fortified: Vec<bool>,
     fort_hp: Vec<u16>,
     construction: Vec<Option<ConstructionSite>>,
@@ -1000,6 +1004,7 @@ impl Civilizations {
             next_id: 1,
             towns: Vec::new(),
             frontier: frontier.then(frontier::Frontier::default),
+            councils: Default::default(),
             households: None,
             fortified: vec![false; n],
             fort_hp: vec![0; n],
@@ -3242,6 +3247,7 @@ impl Civilizations {
         };
         mix(self.memory.state_hash());
         if let Some(f)=&self.frontier {
+            self.councils.hash(&mut mix);
             f.hash(&mut mix);
         }
         // Native hash covers episode timing, type and valence but not cell

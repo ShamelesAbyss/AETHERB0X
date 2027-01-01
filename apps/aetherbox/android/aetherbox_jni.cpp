@@ -372,13 +372,13 @@ extern "C" JNIEXPORT jintArray JNICALL APP(rehearse)(JNIEnv* env,jclass) {
 
 extern "C" JNIEXPORT jbyteArray JNICALL APP(prepareExport)(JNIEnv* env,jclass,jlong key,jint kind) {
     auto* h=host(key);
-    if(!h||kind<0||kind==3||kind>10)return nullptr;
+    if(!h||kind<0||kind==3||kind>11)return nullptr;
     if(kind>=4&&(!h->playing||!h->surface||h->gallery_pose>=0||h->fallback_renderer))return nullptr;
     try {
         const size_t n=ab_android_prepare_export(h->world,static_cast<uint32_t>(kind));
         // 9 and 10 are private household and exchange snapshots. Keep existing
         // text kinds limited to 32 KiB and the global transfer cap at 2 MiB.
-        const size_t limit = (kind>=4&&kind<=8)||kind==10 ? 32u*1024u : 2u*1024u*1024u;
+        const size_t limit = (kind>=4&&kind<=8)||kind>=10 ? 32u*1024u : 2u*1024u*1024u;
         if(n==0||n>limit||(kind==2&&n!=228))return nullptr;
         std::vector<uint8_t> data(n);
         if(ab_android_take_export(h->world,data.data(),n)!=n)return nullptr;

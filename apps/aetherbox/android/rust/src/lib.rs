@@ -28,6 +28,7 @@ mod trade_winds;
 mod omnigenesis_tests;
 #[cfg(test)]
 mod film;
+mod census;
 fn preset_by_index(index:u32) -> Option<Preset> {
     [Preset::Continents, Preset::Archipelago, Preset::Ring, Preset::BoxWorld,
         Preset::Wasteland, Preset::Custom, Preset::Watershed].get(index as usize).copied()
@@ -587,6 +588,7 @@ pub unsafe extern "C" fn ab_android_prepare_export(p: *mut Host, kind: u32) -> u
             8 => Some(host.directory().into_bytes()),
             9 => kinship::snapshot(host),
             10 => trade_winds::snapshot(&host.world),
+            11 => Some(census::summary(&host.world).into_bytes()),
             HISTORY_CSV => observatory::chronicle_csv(&host.world, CHRONICLE_BYTES)
                 .ok().map(String::into_bytes),
             LAST_OUTCOME_TEXT => host.ui.last_outcome().map(|o| {
