@@ -30,7 +30,7 @@ final class DominionView extends View {
         DIPLOMACY,MILITARY,PEOPLE,STORES,TRADE};
     private static final String[] MODES={"Natural world","Automatic","Kingdoms","Cities","Species",
         "Cultures","Diplomacy","Military","Population","Food stores","Trade routes","Biomes","Supernatural corruption","Religions"};
-    private static final String[] KEY={"","Zoom out for borders","Crown · capital    ◆ · dispute","Thin lines · provinces",
+    private static final String[] KEY={"","Zoom out for borders","♛ Capital    ◆ Dispute    ↑ Gain    ↓ Loss","Thin lines · provinces",
         "Founding peoples","Local traditions","Choose a flag to compare","Standards · troops    Lines · targets",
         "Darker gold · larger towns","Amber · hunger    Mint · food","Cargo in transit",
         "Live terrain · open Legend to isolate a biome", "Aethermire · follow active spills","Local prayer circles · this session"};
@@ -53,7 +53,6 @@ final class DominionView extends View {
     private final Path provinces=new Path(), disputed=new Path(), occupied=new Path();
     private final List<Tag> tags=new ArrayList<>();
     private final List<Town> order=new ArrayList<>();
-    private final HashMap<Integer,Integer> growth=new HashMap<>();
     private Bitmap fill;
     private DominionChart map;
     private SurfaceChart terrain;
@@ -118,7 +117,7 @@ final class DominionView extends View {
         return ink(t);
     }
     private void clearSurvey(){
-        map=null;terrain=null;fill=null;order.clear();growth.clear();tags.clear();pressed=null;
+        map=null;terrain=null;fill=null;order.clear();tags.clear();pressed=null;
     }
     void accept(long epoch,byte[] lens,byte[] packet){
         ByteBuffer b=ByteBuffer.wrap(lens).order(ByteOrder.LITTLE_ENDIAN);
@@ -139,13 +138,7 @@ final class DominionView extends View {
         }else if(packet!=null){
             try {
                 DominionChart next=new DominionChart(packet,mode==RELIGIONS);
-                if(map!=null&&map.tick!=next.tick){
-                    growth.clear();
-                    for(Town t:next.courts.values()){
-                        Town before=map.courts.get(t.id);
-                        if(before!=null&&before.towns!=t.towns)growth.put(t.id,t.towns-before.towns);
-                    }
-                }
+                next.compareBorders(map);
                 map=next;seat=next.seat;
                 order.clear();order.addAll(map.cities.values());
                 Collections.sort(order,(a,c)->{
@@ -436,10 +429,15 @@ final class DominionView extends View {
             else if(mode==DIPLOMACY&&has(TREATIES)&&seat>0)label+=" · "+DominionChart.TIES[t.tie];
             else if(has(POP))label+=" · "+(realm?t.subjects:t.people);
             if(has(KINGS)&&realm&&!t.ruler.isEmpty())label+=" · "+t.ruler;
-            Integer change=growth.get(t.id);
-            if(realm&&change!=null)label+=change>0?" ↑":" ↓";
-            if(t.hungry>0)label+=" !";
-            tag(c,t,null,label,sx(t.x+.5f),sy(t.y+.5f),t.court());
+            String signal=realm&&(mode==KINGDOMS||mode==AUTO)?t.frontier():"";
+            if(realm&&mode==KINGDOMS&&has(EDGES)&&t.challenged>0)signal+=" ◆";
+            if(t.hungry>0)signal+=" !";
+            float x=sx(t.x+.5f),y=sy(t.y+.5f);
+            if(!tag(c,t,null,label+signal,x,y,t.court())&&realm&&(mode==KINGDOMS||mode==AUTO)){
+                // Keep the crown visible on narrow phones when the long form collides.
+                String compact="♛ "+t.name+(has(POP)?" · "+t.subjects:"")+signal;
+                if(!compact.equals(label+signal))tag(c,t,null,compact,x,y,true);
+            }
         }
     }
 
@@ -526,6 +524,11 @@ final class DominionView extends View {
         if(king!=null){
             p.addView(paragraph(king.subjects+" people · "+king.towns+(king.towns==1?" settlement":" settlements")
                 +(king.ruler.isEmpty()?"":"\nRuled by "+king.ruler),PAPER,16));
+            String frontier="Realm · "+king.land+(king.land==1?" land tile":" land tiles");
+            if(king.challenged>0)frontier+=" · "+king.challenged+" disputed";
+            if(king.held>0)frontier+=" · "+king.held+" occupied";
+            if(!king.recent().isEmpty())frontier+="\n"+king.recent();
+            p.addView(paragraph(frontier,GOLD,14));
         }
         p.addView(paragraph(t.name+" · "+t.tradition,0xff99dcc8,15));
         p.addView(paragraph(t.people+" residents · "+t.homes+(t.homes==1?" home":" homes")+"\n"+t.food+" food in store"
@@ -556,6 +559,8 @@ final class DominionView extends View {
         p.addView(paragraph("MAP · "+MODES[mode].toUpperCase(Locale.ROOT),GOLD,14));
         p.addView(paragraph(mode==RELIGIONS?"Choose Circles to find a speaker. Untinted towns have no active gathering.":mode==MIRE?"Open Legend to find active spills. Larger rings mark stronger charge.":surfaceLayer()?"Open Legend to see coverage or highlight one biome."
             :"Choose a flag to open its court. Stripes mark disputed or occupied land.",PAPER,14));
+        if(mode==AUTO||mode==KINGDOMS)p.addView(paragraph(
+            "Arrows show the last gain or loss of land across the whole kingdom. When land stays level, they track towns. Open a court for the numbers.",0xffbed1d6,13));
         final AlertDialog dialog=new AlertDialog.Builder(getContext()).setView(sheet(p))
             .setNegativeButton("Close",null).setNeutralButton("Display",(a,b)->settings()).create();
         if(map!=null&&enabled()&&!map.courts.isEmpty()){

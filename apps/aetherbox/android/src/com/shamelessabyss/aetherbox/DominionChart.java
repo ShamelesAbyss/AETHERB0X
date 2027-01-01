@@ -41,6 +41,23 @@ final class DominionChart {
         Circle circle;
         int id,capital,x,y,people,homes,food,hungry,color,accent,emblem,pattern,tie,culture;
         int area,subjects,towns,forces,disputed,occupied;
+        int land,challenged,held,landChange,townChange;
+        long changedAt;
+
+        String frontier(){
+            if(landChange==0&&townChange==0)return "";
+            int direction=landChange!=0?landChange:townChange;
+            return direction>0?" ↑":" ↓";
+        }
+        String recent(){
+            if(landChange==0&&townChange==0)return "";
+            StringBuilder text=new StringBuilder("Last change");
+            if(landChange!=0)text.append(landChange>0?" · gained ":" · lost ")
+                .append(Math.abs(landChange)).append(Math.abs(landChange)==1?" tile":" tiles");
+            if(townChange!=0)text.append(townChange>0?" · gained ":" · lost ")
+                .append(Math.abs(townChange)).append(Math.abs(townChange)==1?" town":" towns");
+            return text.toString();
+        }
         final int[] census=new int[KIN.length];
         String name,tradition,ruler;
         boolean court(){return id==capital;}
@@ -94,6 +111,25 @@ final class DominionChart {
     }
     Town realm(Town t){return t==null?null:courts.get(t.capital);}
     Town owner(int flags){return cities.get(flags&ID);}
+    // Only the immediately preceding observation is retained. A quiet
+    // survey or a paused redraw must not erase a just-observed land change.
+    void compareBorders(DominionChart previous){
+        if(previous==null||previous.side!=side||tick<previous.tick||tick-previous.tick>24)return;
+        for(Town crown:courts.values()){
+            Town prior=previous.courts.get(crown.id);
+            if(prior==null)continue;
+            int land=crown.land-prior.land, towns=crown.towns-prior.towns;
+            if(land!=0||towns!=0){
+                crown.landChange=land;
+                crown.townChange=towns;
+                crown.changedAt=tick;
+            }else if(tick-prior.changedAt<=24){
+                crown.landChange=prior.landChange;
+                crown.townChange=prior.townChange;
+                crown.changedAt=prior.changedAt;
+            }
+        }
+    }
     DominionChart(byte[] packet){this(packet,false);}
     DominionChart(byte[] packet,boolean religions){
         require(packet!=null&&packet.length<=2097152);
@@ -120,6 +156,13 @@ final class DominionChart {
             if((f&MARITIME)==0)t.area++;
             if((f&DISPUTED)!=0)t.disputed++;
             if((f&OCCUPIED)!=0)t.occupied++;
+        }
+        for(Town t:cities.values()){
+            Town crown=realm(t);
+            if(crown==null)continue;
+            crown.land+=t.area;
+            crown.challenged+=t.disputed;
+            crown.held+=t.occupied;
         }
         int armies=b.getInt();require(armies>=0&&armies<=b.remaining()/44);
         for(int i=0;i<armies;i++){

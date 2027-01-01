@@ -9,7 +9,47 @@ import java.util.Set;
 
 /** Cross-check the Android decoder against real dominion_picker Rust exports. */
 public final class DominionChartTest {
+    private static DominionChart shifted(byte[] src,long tick,int cell,int value){
+        byte[] copy=src.clone();
+        java.nio.ByteBuffer b=java.nio.ByteBuffer.wrap(copy).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        b.putLong(16,tick);
+        b.putInt(24+4*cell,value);
+        return new DominionChart(copy);
+    }
+    private static void checkReach(byte[] src){
+        DominionChart first=new DominionChart(src);
+        int id=first.courts.values().iterator().next().id;
+        int cell=0;
+        while(first.tiles[cell]!=0)cell++;
+        int area=first.courts.get(id).land;
+        DominionChart sea=shifted(src,1,cell,id|DominionChart.MARITIME);
+        sea.compareBorders(first);
+        assert sea.courts.get(id).land==area;
+        assert sea.courts.get(id).frontier().isEmpty();
+        DominionChart next=shifted(src,2,cell,id|DominionChart.DISPUTED);
+        next.compareBorders(sea);
+        DominionChart.Town ruler=next.courts.get(id);
+        assert ruler.land==area+1&&ruler.challenged==first.courts.get(id).challenged+1;
+        assert ruler.frontier().equals(" ↑")&&ruler.recent().equals("Last change · gained 1 tile");
+        DominionChart paused=shifted(src,2,cell,id);
+        paused.compareBorders(next);
+        assert paused.courts.get(id).frontier().equals(" ↑");
+        DominionChart later=shifted(src,26,cell,id);
+        later.compareBorders(paused);
+        assert later.courts.get(id).frontier().equals(" ↑");
+        DominionChart faded=shifted(src,27,cell,id);
+        faded.compareBorders(later);
+        assert faded.courts.get(id).frontier().isEmpty();
+        DominionChart lost=shifted(src,28,cell,0);
+        lost.compareBorders(faded);
+        assert lost.courts.get(id).frontier().equals(" ↓");
+        DominionChart reset=shifted(src,0,cell,id);
+        reset.compareBorders(lost);
+        assert reset.courts.get(id).frontier().isEmpty();
+    }
     public static void main(String[] args) throws Exception {
+        checkReach(Files.readAllBytes(Paths.get(args[0],"map-2709.bin")));
+        System.out.println("PASS kingdom land, maritime exclusion, recent claims, loss and rewind");
         byte[] prayers=Files.readAllBytes(Paths.get(args[0],"circles.bin"));
         DominionChart shrines=new DominionChart(prayers,true);
         assert shrines.listening==2&&!shrines.gatherings.isEmpty();
