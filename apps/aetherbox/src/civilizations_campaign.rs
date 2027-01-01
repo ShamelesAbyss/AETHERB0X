@@ -232,7 +232,7 @@ impl Civilizations {
             ) else {
                 continue;
             };
-            let food = roster.len() as u16 * (4 + (route.len() as u16).div_ceil(4));
+            let food = roster.len() as u16 * (4 + (route.len() as u16 + 3) / 4);
             if t.food < food + u16::from(t.residents) * 2 {
                 continue;
             }
@@ -292,7 +292,7 @@ impl Civilizations {
             if age % 8 == 0 {
                 army.food = army.food.saturating_sub(strength as u16);
             }
-            let reserve = strength * (1 + army.cursor.div_ceil(4));
+            let reserve = strength * (1 + (army.cursor + 3) / 4);
             let fighting = self.relation(army.origin, army.target) == Some(Relation::War);
             if army.phase != CampaignPhase::Return
                 && (!fighting

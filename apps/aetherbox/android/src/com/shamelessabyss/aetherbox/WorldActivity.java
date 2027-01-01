@@ -1915,16 +1915,17 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 ++sequence;
                 ui.removeCallbacks(refresh);
                 preview.setImageDrawable(null);
-                boolean river=presets.getSelectedItemPosition()==6;
+                boolean barren=presets.getSelectedItemPosition()==4;
                 arrivals.setVisibility(android.view.View.VISIBLE);
-                arrivals.setEnabled(!ecology.isChecked()&&!legacyRules.isChecked());
+                arrivals.setEnabled(!barren&&!ecology.isChecked()&&!legacyRules.isChecked());
                 peace.setEnabled(!legacyRules.isChecked());
                 ecologyNote.setVisibility(ecology.isChecked()?android.view.View.VISIBLE:android.view.View.GONE);
                 int n=side();
                 boolean frontier=!legacyRules.isChecked();
                 int years=Math.min(2048,(frontier?536870912:67108864)/(n*n*32));
                 sizeNote.setText(n+" × "+n+" tiles  ·  "+years+" civic years of replay"+
-                    (arrivals.isEnabled()&&arrivals.isChecked()?"\nCouncils can build, trade and settle.":"\nEmpty sandbox · place your own founders.")+
+                    (barren?"\nWasteland has no growing sites. Begin empty and restore the soil.":
+                     arrivals.isEnabled()&&arrivals.isChecked()?"\nCouncils can build, trade and settle.":"\nEmpty sandbox · place your own founders.")+
                     (n==256?"\nLarge worlds take longer to run and reopen.":""));
                 if(open)ui.postDelayed(refresh,180);
             }
