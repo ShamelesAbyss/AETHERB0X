@@ -152,12 +152,4 @@ resident. Broken pacts and blocked landings do not credit the destination.
 The Android living ambience preview is original procedural sound triggered
 by the user; it is not yet a continuous device soundtrack.
 
-### In Loving Memory of Ashlan Haley Rapponotti
-
-*June 21, 2003 – November 13, 2026*
-
-For the beautiful woman who listened to my passions, believed in me, and made my world a happier place simply by being part of it.
-
-Every creation, every discovery, and every milestone reached carries a piece of my heart dedicated to you.
-
-**Forever loved. Forever missed. Forever remembered.** 💜
+**AETHERB0X · EIDOLITH · Shameless Abyss**

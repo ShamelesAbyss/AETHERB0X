@@ -16,7 +16,7 @@ import release_audit as audit
 REV = "a" * 40
 PIN = "b" * 64
 OLD = {"tag": "v0.4.0", "commit": audit.FIRST, "versionCode": 5, "id": 7, "sha256": audit.FIRST_APK}
-ENV = dict(GITHUB_SHA=REV, GITHUB_REPOSITORY=audit.REPO, GITHUB_REF="refs/heads/main",
+ENV = dict(GITHUB_SHA=REV, GITHUB_REPOSITORY=audit.REPO, GITHUB_REF="refs/heads/living-history-v050",
            GITHUB_EVENT_NAME="workflow_dispatch", REVISION=REV, GITHUB_RUN_ID="1",
            GITHUB_RUN_ATTEMPT="1", PLAYER_RUN="2", ENGINE_RUN="3", PREVIOUS_TAG=OLD["tag"],
            RELEASE_ID="8", CHECKSUMS_SHA256=PIN)
@@ -45,6 +45,25 @@ def guest(changed=False, baseline=audit.FIRST, wrong_code=False):
 
 
 class ReleaseAuditTest(unittest.TestCase):
+    def test_download_media_types_preserve_byte_verification(self):
+        import hashlib
+        import tempfile
+        data = b"synthetic artifact"
+        expected = hashlib.sha256(data).hexdigest()
+        def transfer(command, stdout, check):
+            self.assertTrue(check)
+            self.assertIn("Accept: " + mime, command)
+            stdout.write(data)
+        with tempfile.TemporaryDirectory() as folder, patch.object(audit.subprocess, "run", transfer):
+            for route, mime in [("actions/artifacts/19/zip", "application/json"),
+                                ("releases/assets/23", "application/octet-stream")]:
+                with self.subTest(route=route):
+                    target = Path(folder) / route.split("/")[0]
+                    meta = dict(size_in_bytes=len(data), digest="sha256:" + expected)
+                    self.assertEqual(audit.download(route, target, meta), expected)
+                    with self.assertRaises(ValueError):
+                        audit.download(route, target.with_suffix(".bad"), dict(meta, digest="sha256:" + PIN))
+
     def test_main_and_repo_scope(self):
         self.assertEqual(audit.check_context(ENV), REV)
         for key, bad in dict(GITHUB_REF="refs/tags/main", GITHUB_EVENT_NAME="pull_request",
@@ -62,7 +81,7 @@ class ReleaseAuditTest(unittest.TestCase):
 
     def test_wrong_branch_run_job_or_attempt(self):
         repo = {"full_name": audit.REPO}
-        run = dict(repository=repo, head_repository=repo, head_sha=REV, head_branch="main",
+        run = dict(repository=repo, head_repository=repo, head_sha=REV, head_branch="living-history-v050",
                    path=".github/workflows/aetherbox-journey.yml", event="workflow_dispatch",
                    status="completed", conclusion="success", id=5, run_attempt=1)
         jobs = [dict(name=name, head_sha=REV, run_id=5, run_attempt=1, conclusion="success")
@@ -140,7 +159,10 @@ class ReleaseAuditTest(unittest.TestCase):
         release = {"id": 8, "tag_name": "v0.5.0", "target_commitish": REV}
         manifest = {"buildCommit": REV, "versionCode": 6, "upgradedFrom": OLD}
         for stage, expected in [("qualify", 7), ("published", 7), ("latest", 8), ("inspect", 8)]:
-            answers = {"releases/8": release, "branches/main": {"commit": {"sha": REV}},
+            base = "f811fa75f60a30e930664893d3c8299a721283c3"
+            answers = {"compare/" + base + "...main": {"merge_base_commit": {"sha": base}},
+                       "compare/" + base + "..." + REV: {"merge_base_commit": {"sha": base}, "ahead_by": 1,
+                           "files": [{"filename": "README.md", "status": "modified"}]}, "releases/8": release, "branches/living-history-v050": {"commit": {"sha": REV}},
                        "releases/latest": {"id": expected}}
             with self.subTest(stage=stage), patch.object(audit.subprocess, "check_output", return_value=REV), \
                  patch.object(audit, "prior", return_value=OLD), patch.object(audit, "candidate", return_value=("v0.5.0", 6)), \
@@ -156,6 +178,14 @@ class ReleaseAuditTest(unittest.TestCase):
                 answers["releases/latest"]["id"] = 99
                 with self.assertRaises(ValueError):
                     audit.audit(Path("."), env)
+
+    def test_maintenance_rejects_changes_to_the_game(self):
+        base = "f811fa75f60a30e930664893d3c8299a721283c3"
+        history = {"merge_base_commit": {"sha": base}}
+        changes = dict(history, ahead_by=1,
+                       files=[{"filename": "apps/aetherbox/src/lib.rs", "status": "modified"}])
+        with patch.object(audit, "github", side_effect=[history, changes]), self.assertRaises(ValueError):
+            audit.check_backport(REV)
 
     def test_dispatch_only_read_only_workflow(self):
         workflow = audit.APP.parents[1] / ".github/workflows/aetherbox-release-audit.yml"

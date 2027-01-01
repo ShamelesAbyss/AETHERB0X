@@ -10,7 +10,9 @@
   <a href="apps/aetherbox/RELEASE_NOTES_v0.4.0.md">First Light notes</a>
 </p>
 
-## Living History · v0.5.0 in development
+## Living History · v0.5.0
+
+[Game release notes](apps/aetherbox/RELEASE_NOTES_v0.5.0.md) · [Android qualification](https://github.com/ShamelesAbyss/AETHERB0X/actions/runs/53106237854)
 
 At tick 679, Erik Slate founded Cairnreach. One tick later his sibling Krag welcomed Thorn into the family. Their stories started in the same valley. You can now trace the journey between them.
 
@@ -84,14 +86,4 @@ Longer recoverable histories, family relationships and succession are the next q
 
 Created by **Shameless Abyss**. The Android qualification approach draws on the team's [Vesperwake](https://github.com/ShamelesAbyss/Vesperwake) journeys. AETHERB0X has its own worlds, artwork, gameplay, instrumentation and release process.
 
-<p align="center"><i>In loving memory of <a href="https://github.com/ShamelesAbyss/Ashlan-Eternal-Memory">Ashlan Haley Rapponotti</a></i><br>June 21, 2003 · November 13, 2026</p>
-
-### In Loving Memory of Ashlan Haley Rapponotti
-
-*June 21, 2003 – November 13, 2026*
-
-For the beautiful woman who listened to my passions, believed in me, and made my world a happier place simply by being part of it.
-
-Every creation, every discovery, and every milestone reached carries a piece of my heart dedicated to you.
-
-**Forever loved. Forever missed. Forever remembered.** 💜
+**AETHERB0X · EIDOLITH · Shameless Abyss**

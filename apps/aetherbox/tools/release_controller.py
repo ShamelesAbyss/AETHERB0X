@@ -77,7 +77,8 @@ def guard(revision, allowed):
     info = json.loads(gh("api", "repos/" + REPO))
     check(info["private"] and info["full_name"] == REPO and info["default_branch"] == "main",
           "Expected the private AETHERB0X repository")
-    check(github("branches/main")["commit"]["sha"] == revision, "Main has moved")
+    audit.check_backport(revision)
+    check(github("branches/living-history-v050")["commit"]["sha"] == revision, "Release branch has moved")
     check(github("releases/latest")["id"] in allowed, "Unexpected latest release")
 
 
@@ -91,7 +92,7 @@ def run_id(state, phase, inputs, supplied):
     if not supplied:
         check(not pending.exists(), f"Dispatch outcome unknown. Check GitHub and provide --{phase}-run")
         stamp(pending, inputs)
-        output = gh("workflow", "run", FLOW, "--repo", REPO, "--ref", "main", "--json", body=inputs)
+        output = gh("workflow", "run", FLOW, "--repo", REPO, "--ref", "living-history-v050", "--json", body=inputs)
         matches = re.findall(rf"https://github\.com/{re.escape(REPO)}/actions/runs/([0-9]+)\b", output)
         check(len(set(matches)) == 1, f"Check GitHub and supply --{phase}-run with the exact audit ID")
         supplied = matches[0]
@@ -101,7 +102,7 @@ def run_id(state, phase, inputs, supplied):
 
 def verify_run(run, revision, number):
     check(str(run["id"]) == number and run["event"] == "workflow_dispatch"
-          and run["head_sha"] == revision and run["head_branch"] == "main"
+          and run["head_sha"] == revision and run["head_branch"] == "living-history-v050"
           and run["path"] == ".github/workflows/" + FLOW
           and run["repository"]["full_name"] == run["head_repository"]["full_name"] == REPO,
           "Audit is from another source, workflow or branch")

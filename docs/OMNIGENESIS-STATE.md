@@ -4,7 +4,7 @@
 
 Work on AETHERB0X in the private repository. Keep release work on reviewed, exact revisions and continue independent gameplay work in isolated branches. The owner removed the four-hour continuation. Resume here on interruption, without competing scheduled jobs. Check the live PRs and the latest release before relying on this snapshot.
 
-The aim is a world worth visiting again. Let inhabitants carry individual stories into other settlements, let civilizations react to terrain and each other, and give the player meaningful ways to intervene. Use EIDOLITH, ETHELIA and PROMETHEUS for original procedural worlds, creatures, cultures, journeys and art. Preserve older journals, the production signing identity, the private repository and the final dedication in the root README.
+The aim is a world worth visiting again. Let inhabitants carry individual stories into other settlements, let civilizations react to terrain and each other, and give the player meaningful ways to intervene. Use EIDOLITH, ETHELIA and PROMETHEUS for original procedural worlds, creatures, cultures, journeys and art. Preserve older journals, the production signing identity, the private repository and the AETHERB0X, EIDOLITH and Shameless Abyss branding.
 
 ## Current record
 

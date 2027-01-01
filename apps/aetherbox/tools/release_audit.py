@@ -52,8 +52,11 @@ def github(path):
 def download(endpoint, target, meta):
     size = meta.get("size", meta.get("size_in_bytes"))
     check(type(size) is int and 0 < size <= 512 * MIB, "Unexpected asset size")
+    # Actions returns a download redirect and rejects the release asset media type.
+    # The redirected bytes must still match both the API size and its SHA-256.
+    mime = "application/json" if endpoint.startswith("actions/artifacts/") else "application/octet-stream"
     with target.open("xb") as out:
-        subprocess.run(["gh", "api", "-H", "Accept: application/octet-stream",
+        subprocess.run(["gh", "api", "-H", "Accept: " + mime,
                         "repos/" + REPO + "/" + endpoint], stdout=out, check=True)
     h = digest(target)
     check(target.stat().st_size == size and meta["digest"] == "sha256:" + h,
@@ -75,10 +78,10 @@ def check_run(run, jobs, revision, player):
     path = "aetherbox-journey.yml" if player else "verify.yml"
     events = {"workflow_dispatch"} if player else {"push", "workflow_dispatch"}
     check(run["repository"]["full_name"] == run["head_repository"]["full_name"] == REPO
-          and run["head_sha"] == revision and run["head_branch"] == "main"
+          and run["head_sha"] == revision and run["head_branch"] == "living-history-v050"
           and run["path"] == ".github/workflows/" + path and run["event"] in events
           and run["status"] == "completed" and run["conclusion"] == "success",
-          "Need a successful main workflow at the exact release revision")
+          "Need a successful Living History workflow at the exact release revision")
     expected = {"arm64", "journey"} if player else {"host", "android"}
     check(expected <= {j["name"] for j in jobs} and all(
         j["head_sha"] == revision and j["run_id"] == run["id"]
@@ -303,24 +306,44 @@ def release_files(release, root, checksums_pin):
     return manifest, table[apk]
 
 
+def check_backport(revision):
+    """Only release the original reviewed build 6 game, without rolling back main."""
+    base = "f811fa75f60a30e930664893d3c8299a721283c3"
+    check(github("compare/" + base + "...main")["merge_base_commit"]["sha"] == base,
+          "Living History must remain in main history")
+    comparison = github("compare/" + base + "..." + strict(revision, SHA))
+    check(comparison["merge_base_commit"]["sha"] == base and comparison["ahead_by"] == 1
+          and 0 < len(comparison["files"]) < 300, "Expected the reviewed maintenance commit")
+    allowed = {"README.md", "docs/OMNIGENESIS-STATE.md", ".github/workflows/aetherbox-release-audit.yml",
+               "apps/aetherbox/README.md", "apps/aetherbox/android/README.md",
+               "apps/aetherbox/RELEASE_NOTES_v0.5.0.md", "apps/aetherbox/docs/release-bundle.md"}
+    allowed.update("apps/aetherbox/tools/" + stem + ".py" for stem in (
+        "release_audit", "test_release_audit", "release_bundle", "test_release_bundle",
+        "release_controller", "test_release_controller"))
+    check(all(f["filename"] in allowed and f["status"] in ("added", "modified")
+              for f in comparison["files"]), "Build 6 runtime or unrelated files changed")
+
+
 def check_context(env):
     revision = strict(env["REVISION"], SHA)
-    check(env["GITHUB_REPOSITORY"] == REPO and env["GITHUB_REF"] == "refs/heads/main"
+    check(env["GITHUB_REPOSITORY"] == REPO and env["GITHUB_REF"] == "refs/heads/living-history-v050"
           and env["GITHUB_EVENT_NAME"] == "workflow_dispatch" and env["GITHUB_SHA"] == revision,
-          "Only a manual audit of this exact main commit is eligible")
+          "Only a manual audit of this exact Living History branch commit is eligible")
     return revision
 
 
 def audit(root, env):
     rev = check_context(env)
+    check_backport(rev)
     stage = strict(env["STAGE"], "qualify|published|latest|inspect")
     check(subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == rev
-          and github("branches/main")["commit"]["sha"] == rev, "Main or checkout changed")
+          and github("branches/living-history-v050")["commit"]["sha"] == rev, "Release branch or checkout changed")
     receipt = {"phase": stage, "revision": rev, "repository": REPO,
                "auditRun": int(env["GITHUB_RUN_ID"]), "auditAttempt": int(env["GITHUB_RUN_ATTEMPT"])}
     if stage != "inspect":
         previous = prior(env["PREVIOUS_TAG"], root)
         tag, code = candidate(previous)
+        check((tag, code, previous["tag"]) == ("v0.5.0", 6, "v0.4.0"), "Expected Living History over First Light")
         player = qualified_run(env["PLAYER_RUN"], rev, True)
         engine = qualified_run(env["ENGINE_RUN"], rev, False)
         guest = journey(player, root / "run.zip", rev, previous["commit"], previous["versionCode"], code)
@@ -345,7 +368,7 @@ def audit(root, env):
                        versionCode=manifest["versionCode"])
     expected = receipt["releaseId"] if stage in ("latest", "inspect") else previous["id"]
     check(github("releases/latest")["id"] == expected, "Unexpected latest release")
-    check(github("branches/main")["commit"]["sha"] == rev, "Main changed during audit")
+    check(github("branches/living-history-v050")["commit"]["sha"] == rev, "Release branch changed during audit")
     return receipt
 
 

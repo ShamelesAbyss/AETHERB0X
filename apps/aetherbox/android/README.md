@@ -261,12 +261,4 @@ the map appears, **Save world**, then **Load saved world** to verify the
 checkpoint opens. Record the exact APK and device for that result; do
 not infer it from host passes.
 
-### In Loving Memory of Ashlan Haley Rapponotti
-
-*June 21, 2003 – November 13, 2026*
-
-For the beautiful woman who listened to my passions, believed in me, and made my world a happier place simply by being part of it.
-
-Every creation, every discovery, and every milestone reached carries a piece of my heart dedicated to you.
-
-**Forever loved. Forever missed. Forever remembered.** 💜
+**AETHERB0X · EIDOLITH · Shameless Abyss**

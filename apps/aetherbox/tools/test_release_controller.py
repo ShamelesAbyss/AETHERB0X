@@ -123,7 +123,7 @@ class FakeService:
             return dict(artifacts=[dict(name=f"aetherbox-audit-{number}-1", id=number, size_in_bytes=600,
                         expired=self.invalid == "expired", workflow_run=dict(id=number, head_sha=REV))])
         repo = {"full_name": c.REPO}
-        return dict(id=number, event="workflow_dispatch", head_sha=REV, head_branch="main",
+        return dict(id=number, event="workflow_dispatch", head_sha=REV, head_branch="living-history-v050",
                     path=".github/workflows/" + c.FLOW, repository=repo, head_repository=repo,
                     run_attempt=1, status="completed", conclusion="success")
 
