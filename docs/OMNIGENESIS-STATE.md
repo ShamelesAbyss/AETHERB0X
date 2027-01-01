@@ -1,6 +1,12 @@
 # AETHERB0X · Rise of Empires
 
-## Rise of Empires · 2027-01-01 UTC
+## Android 0.6.0 · build 7
+
+The owner accepted the documented cold replay time, finite budgets and lack of physical Fold measurements for this release. Use the [release notes](../apps/aetherbox/RELEASE_NOTES_v0.6.0.md) and the [release page](https://github.com/ShamelesAbyss/AETHERB0X/releases/tag/v0.6.0) for current distribution. Keep earlier releases and signatures intact.
+
+The gameplay tree entered main at `86f75ab` through PR #10. Next, prioritize rolling checkpoints, faster restoration, larger living populations, campaign decisions and map detail. Verify repeated rollover, crash recovery and next-tick equality with the original replay before changing save defaults.
+
+## Pre-release engineering record · 2027-01-01 UTC
 
 Start with [PR #10](https://github.com/ShamelesAbyss/AETHERB0X/pull/10) and the [player notes](../apps/aetherbox/RELEASE_NOTES_v0.6.0.md). The mainline baseline was `f811fa75f60a30e930664893d3c8299a721283c3`. Living History 0.5.0 build 6 was in development there. The published Android build remains First Light 0.4.0 code 5, tag target `cefec50717fcb167025de9c95b9efec8e8c12a44`. Keep that release and signing identity immutable.
 
