@@ -2452,6 +2452,108 @@ mod citizen_projection_tests {
     }
 
     #[test]
+    fn quench_drawer_extinguishes_real_fire_and_is_a_noop_on_the_unlit_fork() {
+        use crate::{
+            hud::{Action, Category},
+            journal::{Brush, Command, Journal, Receipt},
+            powers::{BrushShape, Direction, Intensity, Power},
+            Preset, Ruleset, Tool,
+        };
+        use eidolith::entropy::EntropyMaterial;
+
+        let pane = [540, 720];
+        let camera = Camera::fit(64, pane);
+        let origin = camera.origin(pane);
+        let pitch = camera.pitch();
+        for ruleset in [Ruleset::V010, Ruleset::V020] {
+            let mut world = World::new_with_ruleset(4507, Preset::BoxWorld, 64, ruleset).unwrap();
+            let mut journal = Journal::new_with_ruleset(4507, Preset::BoxWorld, 64, ruleset).unwrap();
+            let (x, y) = (14..28)
+                .flat_map(|y| (12..25).map(move |x| (x, y)))
+                .find(|&(x, y)| {
+                    world.cell(x, y).is_some_and(|c| {
+                        c.material != EntropyMaterial::Bedrock && c.water_mu == 0
+                            && c.lava_mu == 0 && c.ice_mu == 0 && c.soil_moisture_mu < 650
+                    }) && (-2_i32..=2).all(|dy| (-2_i32..=2).all(|dx| {
+                        dx * dx + dy * dy > 4 || world.cell(
+                            (i32::from(x) + dx) as u16, (i32::from(y) + dy) as u16,
+                        ).is_some_and(|c| !c.burning)
+                    }))
+                })
+                .expect("generated dry fire-free stand");
+            journal.commit(&mut world, Command::Terrain {
+                x, y, tool: Tool::Paint(EntropyMaterial::Timber),
+            }).unwrap();
+            let base = journal.encode();
+            let target = [
+                origin[0] + (f32::from(x) + 0.5) * pitch,
+                origin[1] + (f32::from(y) + 0.5) * pitch,
+            ];
+            for lit in [false, true] {
+                let (mut j, mut w) = Journal::reopen(&base).unwrap();
+                if lit {
+                    // Same typed record as Weather > Shape: Point > Storm Arc.
+                    // Native journal admission creates the fire; no fixture writes cells.
+                    assert!(matches!(
+                        j.commit(&mut w, Command::Power {
+                            x, y,
+                            power: Power::StormArc,
+                            direction: Direction::East,
+                            brush: Some(Brush {
+                                shape: BrushShape::Point,
+                                radius: 0,
+                                intensity: Intensity::Steady,
+                            }),
+                        }).unwrap(),
+                        Receipt::Power(r) if r.changed == 1
+                    ));
+                }
+                let before = w.cell(x, y).unwrap();
+                assert_eq!(before.burning, lit);
+                let far = w.cell(3, 3).unwrap();
+                let canonical = w.canonical_bytes().unwrap();
+                let original = j.encode();
+                let mut ui = WorldUi::compact();
+                let drawer = ui.hud.category_center(pane, Category::Weather).unwrap();
+                assert_eq!(ui.tap(&mut w, &mut j, camera, pane, drawer).unwrap(), Tap::Consumed);
+                let mut button = ui.hud.action_center(pane, Action::Power(Power::QuenchHalo));
+                for _ in 0..8 {
+                    if button.is_some() {
+                        break;
+                    }
+                    let next = ui.hud.next_page_center(pane).unwrap();
+                    assert_eq!(ui.tap(&mut w, &mut j, camera, pane, next).unwrap(), Tap::Consumed);
+                    button = ui.hud.action_center(pane, Action::Power(Power::QuenchHalo));
+                }
+                let button = button.expect("Quench reachable via Weather pages");
+                assert_eq!(ui.tap(&mut w, &mut j, camera, pane, button).unwrap(), Tap::Consumed);
+                assert_eq!(j.encode(), original);
+                assert!(matches!(
+                    ui.tap(&mut w, &mut j, camera, pane, target).unwrap(),
+                    Tap::Action(Receipt::Power(r)) if r.changed == u16::from(lit) && !r.blocked
+                ));
+                let after = w.cell(x, y).unwrap();
+                assert!(!after.burning);
+                if lit {
+                    assert_eq!(after.water_mu, before.water_mu + 700);
+                    assert_eq!(after.temp_d10, before.temp_d10.min(250));
+                    assert_eq!(after.fuel_mu, before.fuel_mu);
+                    assert_eq!(after.material, before.material);
+                } else {
+                    // A deliberate zero-effect cast is still accepted and journaled.
+                    assert_eq!(after, before);
+                    assert_eq!(w.canonical_bytes().unwrap(), canonical);
+                }
+                assert_ne!(j.encode(), original);
+                assert_eq!(w.cell(3, 3), Some(far));
+                let (cold_j, cold_w) = Journal::reopen(&j.encode()).unwrap();
+                assert_eq!(cold_j.encode(), j.encode());
+                assert_eq!(cold_w.canonical_bytes().unwrap(), w.canonical_bytes().unwrap());
+            }
+        }
+    }
+
+    #[test]
     fn rime_drawer_cools_actual_rainwater_and_cold_reopens_exactly() {
         use crate::{
             hud::{Action, Category},
@@ -2508,6 +2610,102 @@ mod citizen_projection_tests {
             let (cold_j, cold_w) = Journal::reopen(&journal.encode()).unwrap();
             assert_eq!(cold_j.encode(), journal.encode());
             assert_eq!(cold_w.canonical_bytes().unwrap(), world.canonical_bytes().unwrap());
+        }
+    }
+
+    #[test]
+    fn storm_arc_drawer_ignites_dry_timber_tempers_sand_and_spares_wet_fuel() {
+        use crate::{
+            hud::{Action, Category},
+            journal::{Command, Journal, Receipt},
+            powers::Power,
+            Preset, Ruleset, Tool,
+        };
+        use eidolith::entropy::EntropyMaterial;
+
+        let pane = [540, 720];
+        let camera = Camera::fit(64, pane);
+        let origin = camera.origin(pane);
+        let pitch = camera.pitch();
+        for ruleset in [Ruleset::V010, Ruleset::V020] {
+            let world = World::new_with_ruleset(4507, Preset::BoxWorld, 64, ruleset).unwrap();
+            let journal = Journal::new_with_ruleset(4507, Preset::BoxWorld, 64, ruleset).unwrap();
+            let (x, y) = (14..28)
+                .flat_map(|y| (12..25).map(move |x| (x, y)))
+                .find(|&(x, y)| {
+                    world.cell(x, y).is_some_and(|c| {
+                        c.material != EntropyMaterial::Bedrock
+                            && c.water_mu == 0 && c.lava_mu == 0 && c.ice_mu == 0
+                            && c.soil_moisture_mu < 650 && c.temp_d10 < 2700
+                    })
+                })
+                .expect("generated dry unprotected tile");
+            let point = [
+                origin[0] + (f32::from(x) + 0.5) * pitch,
+                origin[1] + (f32::from(y) + 0.5) * pitch,
+            ];
+            let seed_save = journal.encode();
+            for (material, wet) in [
+                (EntropyMaterial::Timber, false),
+                (EntropyMaterial::Sand, false),
+                (EntropyMaterial::Timber, true),
+            ] {
+                let (mut j, mut w) = Journal::reopen(&seed_save).unwrap();
+                assert!(matches!(
+                    j.commit(&mut w, Command::Terrain { x, y, tool: Tool::Paint(material) }).unwrap(),
+                    Receipt::Terrain
+                ));
+                let mut ui = WorldUi::compact();
+                let select = |ui: &mut WorldUi, w: &mut World, j: &mut Journal, power| {
+                    ui.hud.set_dock_expanded(false);
+                    let drawer = ui.hud.category_center(pane, Category::Weather).unwrap();
+                    let before = j.encode();
+                    assert_eq!(ui.tap(w, j, camera, pane, drawer).unwrap(), Tap::Consumed);
+                    for _ in 0..8 {
+                        if let Some(button) = ui.hud.action_center(pane, Action::Power(power)) {
+                            assert_eq!(ui.tap(w, j, camera, pane, button).unwrap(), Tap::Consumed);
+                            assert_eq!(j.encode(), before);
+                            return;
+                        }
+                        let next = ui.hud.next_page_center(pane).unwrap();
+                        assert_eq!(ui.tap(w, j, camera, pane, next).unwrap(), Tap::Consumed);
+                    }
+                    panic!("weather power {power:?} not reachable");
+                };
+                if wet {
+                    select(&mut ui, &mut w, &mut j, Power::RainHalo);
+                    assert!(matches!(
+                        ui.tap(&mut w, &mut j, camera, pane, point).unwrap(),
+                        Tap::Action(Receipt::Power(r)) if r.changed > 0
+                    ));
+                }
+                let before = w.cell(x, y).unwrap();
+                assert_eq!(before.water_mu > 0, wet);
+                assert!(!before.burning);
+                let distant = w.cell(3, 3).unwrap();
+                select(&mut ui, &mut w, &mut j, Power::StormArc);
+                assert!(matches!(
+                    ui.tap(&mut w, &mut j, camera, pane, point).unwrap(),
+                    Tap::Action(Receipt::Power(r)) if wet || r.changed > 0
+                ));
+                let after = w.cell(x, y).unwrap();
+                if wet {
+                    // Adjacent dry cells may react; the rained-on target must not.
+                    assert_eq!(after, before);
+                } else if material == EntropyMaterial::Timber {
+                    assert!(after.burning);
+                    assert!(after.temp_d10 > before.temp_d10);
+                    assert_eq!(after.material, EntropyMaterial::Timber);
+                } else {
+                    assert_eq!(after.material, EntropyMaterial::Stone);
+                    assert_eq!(after.erodible_mass_mu, 0);
+                    assert_eq!(w.painted_material(x, y), Some(EntropyMaterial::Stone as u16));
+                }
+                assert_eq!(w.cell(3, 3), Some(distant));
+                let (cold_j, cold_w) = Journal::reopen(&j.encode()).unwrap();
+                assert_eq!(cold_j.encode(), j.encode());
+                assert_eq!(cold_w.canonical_bytes().unwrap(), w.canonical_bytes().unwrap());
+            }
         }
     }
 
