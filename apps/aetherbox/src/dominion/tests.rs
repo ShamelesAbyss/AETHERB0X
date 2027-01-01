@@ -141,3 +141,78 @@ fn flags_stay_distinct_when_species_repeat() {
     }
     assert_ne!(heraldry(9181, 1), heraldry(9182, 1));
 }
+
+#[test]
+fn councils_preserve_open_approaches_and_respect_each_others_frontiers() {
+    let mut w = World::new_dominion(9181, Preset::Watershed, 64, true, true).unwrap();
+    let mut journal = Journal::new_dominion(9181, Preset::Watershed, 64, true, true).unwrap();
+    for (culture, x, y) in [
+        (Culture::Verdant, 31, 33),
+        (Culture::Stonekin, 34, 29),
+        // Six tiles from the previous hall is still allowed for players.
+        (Culture::Emberborn, 28, 29),
+        (Culture::Dawnfolk, 33, 23),
+    ] {
+        journal
+            .commit(&mut w, Command::Found { culture, x, y })
+            .unwrap();
+    }
+    assert!(!Plan::vacant(&w, 31, 33));
+    let mut placed = BTreeSet::new();
+    for tick in 1..=128 {
+        let before = survey(&w);
+        journal.advance(&mut w).unwrap();
+        let civ = w.civilizations();
+        let lots = civ.fields().iter().map(|f| (f.town, f.x, f.y)).chain(
+            civ.buildings()
+                .iter()
+                .filter(|b| b.kind != CivicBuildingKind::Hall)
+                .map(|b| (b.town, b.x, b.y)),
+        );
+        for (owner, x, y) in lots {
+            if placed.insert((x, y)) {
+                let c = before[usize::from(y) * 64 + usize::from(x)];
+                assert!(
+                    c.town == 0 || c.town == owner,
+                    "{x},{y} foreign plot at tick {tick}"
+                );
+                assert!(!c.maritime && !c.contested);
+                let hall = civ.towns()[owner as usize - 1];
+                assert!(hall.x.abs_diff(x) + hall.y.abs_diff(y) >= 2);
+            }
+        }
+        if tick < COUNCIL_TICKS {
+            assert_eq!(civ.towns().len(), 4);
+            assert_eq!(civ.expeditions().count(), 0);
+        }
+    }
+    let civ = w.civilizations();
+    assert!(civ.towns().len() > 4 && civ.workers().len() > 20);
+    for (i, hall) in civ.towns().iter().enumerate().skip(4) {
+        for other in &civ.towns()[..i] {
+            assert!(hall.x.abs_diff(other.x) + hall.y.abs_diff(other.y) >= CHARTER_SPACING);
+        }
+    }
+    assert!(civ.fields().len() >= 4 && civ.buildings().len() > civ.towns().len());
+    assert!(
+        civ.fields()
+            .iter()
+            .filter(|f| {
+                let hall = civ.towns()[f.town as usize - 1];
+                hall.x.abs_diff(f.x) + hall.y.abs_diff(f.y) >= 3
+            })
+            .count()
+            * 2
+            > civ.fields().len()
+    );
+    let (_, reopened) = Journal::reopen(&journal.encode()).unwrap();
+    assert!(w.canonical_bytes().unwrap() == reopened.canonical_bytes().unwrap());
+}
+
+#[test]
+fn previous_frontier_rules_do_not_require_a_dominion_survey() {
+    let w = coast();
+    assert!(Plan::new(&w).is_none());
+    assert!(Plan::for_tick(&w, 8).is_none());
+    assert!(Plan::vacant(&w, 10, 10));
+}

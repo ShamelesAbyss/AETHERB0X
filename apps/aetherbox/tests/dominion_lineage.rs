@@ -69,7 +69,8 @@ fn household_register_survives_cold_cache_and_rolling_continuation() {
     for kind in Lineage::ALL {
         assert_eq!(Lineage::from_culture(kind.culture()), kind);
     }
-    step(&mut j, &mut w, 96);
+    // The council now waits for a surplus, housing and a viable farm site.
+    step(&mut j, &mut w, 128);
     assert!(w.civilizations().workers().len() > 20);
     assert!(w.civilizations().towns().len() > 4);
     for a in w.civilizations().workers() {
@@ -251,7 +252,8 @@ fn allied_ports_accept_a_permanent_foreign_family_only_with_integration() {
             .maritime_events()
             .any(|e| e.passenger == parent && e.kind == MaritimeKind::Arrived));
         assert_eq!(w.town_lineage(2), Some(Lineage::Human));
-        step(&mut j, &mut w, 13);
+        // Include the second staggered household birth after the crossing.
+        step(&mut j, &mut w, 21);
         let child = w
             .civilizations()
             .workers()

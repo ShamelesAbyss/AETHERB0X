@@ -873,10 +873,18 @@ impl World {
         let mut candidates = civ.towns()
             .iter()
             .filter_map(|town| {
-                let reserve = 2 * u16::from(town.residents);
+                let reserve = if civ.dominion_law().is_some() {
+                    let people = civ.population(town.id);
+                    if people < 8 || civ.house_count(town.id) < 2 {
+                        return None;
+                    }
+                    (3 * people).min(usize::from(u16::MAX)) as u16
+                } else {
+                    2 * u16::from(town.residents)
+                };
                 if town.residents < 4
                     || town.hungry_ticks != 0
-                    || town.food < reserve + MIGRATION_FOOD
+                    || town.food < reserve.saturating_add(MIGRATION_FOOD)
                     || town.wood < MIGRATION_WOOD
                     || civ.towns().iter().any(|other| {
                         other.residents > 0
@@ -916,7 +924,8 @@ impl World {
         if self.is_frontier() && !candidates.is_empty() {
             // Rotate the first survey, so blocked inland halls cannot
             // monopolise the route budget of distant frontier villages.
-            let first=(self.tick() as usize / 16) % candidates.len();
+            let interval = if civ.dominion_law().is_some() { dominion::COUNCIL_TICKS } else { 16 };
+            let first = (self.tick() / interval) as usize % candidates.len();
             candidates.rotate_left(first);
             candidates.truncate(4);
         } else {
@@ -963,7 +972,9 @@ impl World {
             }
             return None;
         }
-        let interval=if self.is_frontier(){16}else{COUNCIL_INTERVAL};
+        let interval = if self.civilizations.dominion_law().is_some() {
+            dominion::COUNCIL_TICKS
+        } else if self.is_frontier() { 16 } else { COUNCIL_INTERVAL };
         if tick == 0 || tick % interval != 0 {
             return None;
         }
@@ -995,12 +1006,14 @@ impl World {
 
     fn survey_civic_expansion(&mut self, sponsor: civilizations::Town, worker: u32) -> Option<u32> {
         let (radius, previews) = if self.is_frontier(){(14i16,16)}else{(9,6)};
+        let plan = dominion::Plan::new(self);
+        let spacing = if plan.is_some() { dominion::CHARTER_SPACING } else { 6 };
         // Keep surveys within the verified sixteen-edge marching limit.
         let mut sites = Vec::with_capacity(64);
         for dy in -radius..=radius {
             for dx in -radius..=radius {
                 let span = dx.unsigned_abs() + dy.unsigned_abs();
-                if !(6..=radius as u16).contains(&span) {
+                if !(spacing..=radius as u16).contains(&span) {
                     continue;
                 }
                 let (Some(x), Some(y)) = (
@@ -1011,7 +1024,7 @@ impl World {
                 };
                 if self.civilizations.owner_at(x, y).is_some()
                     || self.civilizations.towns().iter().any(|town| {
-                        u32::from(town.x.abs_diff(x)) + u32::from(town.y.abs_diff(y)) < 6
+                        u32::from(town.x.abs_diff(x)) + u32::from(town.y.abs_diff(y)) < u32::from(spacing)
                     })
                 {
                     continue;
@@ -1026,6 +1039,7 @@ impl World {
                     || cell.ice_mu != 0
                     || cell.lava_mu != 0
                     || cell.temp_d10 > sponsor.culture.traits().heat_limit
+                    || plan.as_ref().is_some_and(|p| !p.supports_colony(self, x, y))
                 {
                     continue;
                 }
@@ -1057,7 +1071,7 @@ impl World {
     fn migration_site_precheck(&self, worker: u32, x: u16, y: u16) -> Result<(), WorldError> {
         use civilizations::MigrationError;
         let error = WorldError::MigrationRejected;
-        if x >= self.side || y >= self.side {
+        if x >= self.side || y >= self.side || !dominion::Plan::vacant(self, x, y) {
             return Err(error(MigrationError::Site));
         }
         if self.farmhands.values().any(|order| order.worker == worker) {
@@ -2121,6 +2135,9 @@ impl World {
         if !civilizations::Culture::ALL.contains(&culture) {
             return None;
         }
+        if !dominion::Plan::vacant(self, x, y) {
+            return None;
+        }
         let surface = &self.surface;
         let id = self.civilizations.found(culture, x, y, |x, y| {
             surface.get_cell(i32::from(x), i32::from(y))
@@ -2421,6 +2438,7 @@ impl World {
                 .map(|v| (v.passenger, v.position))
                 .collect();
             self.prune_farmhands();
+            let districts = dominion::Plan::for_tick(self, tick);
             let terrain = std::cell::RefCell::new(&mut self.surface);
             let industry = &self.industry;
             let bridge_paths = self
@@ -2436,8 +2454,9 @@ impl World {
             let council = self
                 .civic_rendezvous
                 .filter(|a| self.civic_expansion && a.last_tick >= tick);
-            let brains = self.civilizations.step_with_farmhands(
+            let brains = self.civilizations.step_with_districts(
                 tick,
+                districts.as_ref(),
                 |x, y| terrain.borrow().get_cell(i32::from(x), i32::from(y)),
                 |id| industry.equipment(id),
                 |x, y, job, units| harvest_real(&mut terrain.borrow_mut(), x, y, job, units),

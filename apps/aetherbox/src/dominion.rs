@@ -7,6 +7,9 @@ use crate::{
 };
 use eidolith::entropy::EntropyCell;
 
+mod planning;
+pub(crate) use planning::{Plan, CHARTER_SPACING, COUNCIL_TICKS};
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Claim {
     /// Local hall, even in a protectorate. Zero denotes wilderness or open sea.

@@ -2585,6 +2585,21 @@ impl Civilizations {
         tick: u64,
         terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
         equipment: impl Fn(u32) -> crate::industry::Equipment,
+        harvest: impl FnMut(u16, u16, Job, u16) -> u16,
+        crossed: impl FnMut((u16, u16), (u16, u16)),
+        bridge_paths: Option<BridgePermissions<'_>>,
+        civic_order: impl Fn(u32, u32) -> Option<CivicWorkOrder>,
+    ) -> Option<NeuralDigest> {
+        self.step_with_districts(tick, None, terrain, equipment, harvest, crossed, bridge_paths, civic_order)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn step_with_districts(
+        &mut self,
+        tick: u64,
+        districts: Option<&crate::dominion::Plan>,
+        terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
+        equipment: impl Fn(u32) -> crate::industry::Equipment,
         mut harvest: impl FnMut(u16, u16, Job, u16) -> u16,
         crossed: impl FnMut((u16, u16), (u16, u16)),
         bridge_paths: Option<BridgePermissions<'_>>,
@@ -2600,6 +2615,7 @@ impl Civilizations {
         }
         let labor=self.plan_labor(&terrain);
         let mut walking = frontier::Walking::default();
+        walking.contours = self.dominion_law().is_some();
         let mut reserved=Vec::new();
         if self.is_frontier(){
             // Keep space for the inbound parcel and for a full refund if a
@@ -2764,7 +2780,14 @@ impl Civilizations {
             let yield_ = match action {
                 Job::Forage if duty.and_then(|d|d.field).is_some() => {
                     let index=duty.unwrap().field.unwrap();
-                    self.frontier.as_mut().unwrap().harvest_field(index,tick,frontier::PANTRY.saturating_sub(town.food).saturating_sub(incoming))
+                    let units = if self.heritage.is_none() {
+                        8
+                    } else if terrain(tile.0,tile.1).is_some_and(|c| c.soil_moisture_mu >= 160) {
+                        14
+                    } else {
+                        10
+                    };
+                    self.frontier.as_mut().unwrap().harvest_field(index,tick,frontier::PANTRY.saturating_sub(town.food).saturating_sub(incoming),units)
                 }
                 Job::Forage => {
                     let amount = q(traits.food_yield, e.food_permille, town.food);
@@ -2880,7 +2903,9 @@ impl Civilizations {
             }
             if let Some(f)=&mut self.frontier {
                 let moved=self.workers[i];
-                f.walk(t.id,tile,(moved.x,moved.y));
+                if self.heritage.is_none() || duty.is_some_and(|d| d.connects_sites()) {
+                    f.walk(t.id,tile,(moved.x,moved.y));
+                }
                 f.unload(moved, &mut self.towns[t.id as usize - 1], &terrain);
             }
             if caution.is_some() {
@@ -2898,7 +2923,7 @@ impl Civilizations {
         self.step_construction(&terrain);
         if tick % 8 == 0 {
             self.diplomacy(&terrain);
-            self.feed_and_expand(&terrain);
+            self.feed_and_expand(&terrain, districts);
         }
         if self.land_caravans.has_history() {
             let mut caravans = std::mem::take(&mut self.land_caravans);
@@ -2931,7 +2956,7 @@ impl Civilizations {
         // Temporarily detach only for its one checked native movement or handoff.
         if self.migration.active().is_some() {
             let mut owner = std::mem::take(&mut self.migration);
-            owner.step_total(self, &terrain);
+            owner.step_total(self, &terrain, districts);
             self.migration = owner;
         }
         for index in 0..self.towns.len() {
@@ -3182,7 +3207,11 @@ impl Civilizations {
         }
     }
 
-    fn feed_and_expand(&mut self, terrain: &impl Fn(u16, u16) -> Option<EntropyCell>) {
+    fn feed_and_expand(
+        &mut self,
+        terrain: &impl Fn(u16, u16) -> Option<EntropyCell>,
+        districts: Option<&crate::dominion::Plan>,
+    ) {
         for i in 0..self.towns.len() {
             let t = self.towns[i];
             if t.residents == 0 {
@@ -3222,7 +3251,7 @@ impl Civilizations {
                 continue;
             }
             if self.is_frontier() {
-                self.develop(i,reserved,terrain);
+                self.develop(i,reserved,terrain,districts);
                 continue;
             }
             let (need_wood, need_stone) = if self.ruleset == crate::Ruleset::V020 {

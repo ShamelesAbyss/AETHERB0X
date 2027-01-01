@@ -402,8 +402,9 @@ impl MigrationCustody {
         &mut self,
         civ: &mut Civilizations,
         terrain: impl Fn(u16, u16) -> TerrainCell,
+        districts: Option<&crate::dominion::Plan>,
     ) {
-        self.step_one(civ,&terrain);
+        self.step_one(civ,&terrain,districts);
         if self.additional.is_empty(){return;}
         // Serialize competing handoffs. Reserve the destination again in
         // step() after each earlier settlement changes ownership.
@@ -411,7 +412,7 @@ impl MigrationCustody {
         let mut later=Vec::with_capacity(self.additional.len());
         for lease in std::mem::take(&mut self.additional) {
             self.active=Some(lease);
-            self.step_one(civ,&terrain);
+            self.step_one(civ,&terrain,districts);
             if let Some(survivor)=self.active.take() {
                 if oldest.is_none(){oldest=Some(survivor);}else{later.push(survivor);}
             }
@@ -420,7 +421,12 @@ impl MigrationCustody {
         self.additional=later;
     }
 
-    fn step_one(&mut self,civ:&mut Civilizations,terrain:impl Fn(u16,u16)->TerrainCell){
+    fn step_one(
+        &mut self,
+        civ: &mut Civilizations,
+        terrain: impl Fn(u16,u16) -> TerrainCell,
+        districts: Option<&crate::dominion::Plan>,
+    ) {
         let Some(active) = self.active.as_mut() else {
             return;
         };
@@ -434,7 +440,11 @@ impl MigrationCustody {
             return;
         }
         let id = active.id;
-        let recalled = active.recalled;
+        // A new border during the journey must trigger an actual return
+        // trip and the usual escrow checks, never a free teleport or refund.
+        let site = active.route.charter().destination;
+        let recalled = active.recalled || (active.route.position() == site
+            && districts.is_some_and(|plan| !plan.allows(0, site)));
         match self.step(civ, recalled, terrain) {
             Ok(finalized @ (Outcome::Founded { .. } | Outcome::Refunded { .. })) => {
                 self.last_terminal = Some((id, now, finalized));

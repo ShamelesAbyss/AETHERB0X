@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "civilizations/frozen_districts.rs"]
 mod frozen_districts;
+#[path = "civilizations/district_plan.rs"]
+mod district_plan;
 
 #[cfg(test)]
 #[path = "civilizations_frontier_tests.rs"]
@@ -88,6 +90,10 @@ impl Duty {
         }
     }
 
+    pub(super) fn connects_sites(self) -> bool {
+        matches!(self.role, CivicRole::Build | CivicRole::Deliver | CivicRole::Tend)
+    }
+
     pub(super) fn returning(self) -> bool {
         self.role == CivicRole::Deliver
     }
@@ -105,6 +111,7 @@ impl Duty {
 /// permissions even between two adjacent workers on the same tick.
 #[derive(Default)]
 pub(super) struct Walking {
+    pub(super) contours: bool,
     distance: Vec<u16>,
     seen: Vec<usize>,
     queue: std::collections::BinaryHeap<std::cmp::Reverse<(u32, u32, Tile, Tile)>>,
@@ -152,7 +159,18 @@ impl Walking {
         if let Some(q) = neighbors(here, side)
             .filter(|&q| distance(q, goal) < distance(here, goal) && pass(q))
             .filter(|&q| straight(q, true) || straight(q, false))
-            .min_by_key(|&(x, y)| (x.abs_diff(t.x) % 4 != 0 && y.abs_diff(t.y) % 4 != 0, x, y))
+            .min_by_key(|&(x, y)| {
+                let penalty = if self.contours {
+                    let at = terrain(here.0, here.1).unwrap_or_default();
+                    let next = terrain(x, y).unwrap_or_default();
+                    at.elevation_cm.abs_diff(next.elevation_cm)
+                        .saturating_add(u32::from(next.vegetation_mu) / 20)
+                        .saturating_add(u32::from(next.water_mu))
+                } else {
+                    u32::from(x.abs_diff(t.x) % 4 != 0 && y.abs_diff(t.y) % 4 != 0)
+                };
+                (penalty, x, y)
+            })
         {
             return Some(q);
         }
@@ -163,6 +181,7 @@ impl Walking {
         // fits in a u16. Leave unvisited cells at the sentinel.
         let index = |(x, y): Tile| usize::from(y) * usize::from(side) + usize::from(x);
         let Self {
+            contours: _,
             distance: cost,
             seen,
             queue,
@@ -313,6 +332,10 @@ impl Civilizations {
                         else {
                             continue;
                         };
+                        // Spare mature groves except during a food crisis.
+                        if self.heritage.is_some() && c.vegetation_mu >= 720 && !famine {
+                            continue;
+                        }
                         if food_low && c.material.is_flammable() && c.vegetation_mu >= 5 {
                             crops.push(p);
                         }
@@ -856,18 +879,18 @@ impl Frontier {
         lane.passes = lane.passes.saturating_add(1);
     }
 
-    pub(super) fn harvest_field(&mut self, i: usize, tick: u64, room: u16) -> u16 {
+    pub(super) fn harvest_field(&mut self, i: usize, tick: u64, room: u16, units: u16) -> u16 {
         let field = &mut self.fields[i];
         if field.growth < 100 {
             field.growth += 20;
             return 0;
         }
-        if room < 8 {
+        if room < units {
             return 0;
         }
         field.growth = 0;
         field.last_harvest = tick;
-        8
+        units
     }
 
     pub(super) fn hash(&self, mut mix: impl FnMut(u64)) {
@@ -951,14 +974,16 @@ impl Civilizations {
         i: usize,
         reserved: u8,
         terrain: &impl Fn(u16, u16) -> Option<EntropyCell>,
+        plan: Option<&crate::dominion::Plan>,
     ) {
         let t = self.towns[i];
         let capacity = self.housing_capacity(t.id);
         let f = self.frontier.as_mut().unwrap();
         let n = f.districts[i].population;
         let houses = f.districts[i].homes.len();
-        if f.districts[i].farms.len() * 6 < n && t.wood >= 2 {
-            if let Some((x, y)) = f.lot(t, self.side, true, terrain) {
+        let yield_per_farm = if plan.is_some() { 10 } else { 6 };
+        if f.districts[i].farms.len() * yield_per_farm < n && t.wood >= 2 {
+            if let Some((x, y)) = f.next_lot(t, self.side, true, terrain, plan) {
                 self.towns[i].wood -= 2;
                 f.claimed.insert((x, y));
                 f.districts[i].farms.push(f.fields.len());
@@ -979,14 +1004,19 @@ impl Civilizations {
         // Keep the reserved lot after a carrier dies. The recovered project
         // needs a fresh payment, which may use a different local material.
         let replace = f.districts[i].supply == Some(CivicSupply::Lost);
-        if replace || (self.construction[i].is_none() && n + 1 >= capacity) {
+        let demand = if plan.is_some() {
+            n >= capacity && usize::from(stock.food) >= 2 * n
+        } else {
+            n + 1 >= capacity
+        };
+        if replace || (self.construction[i].is_none() && demand) {
             if let Some((w, s)) = price {
                 let existing = f.districts[i].project;
                 let lot = if let Some(index) = existing {
                     let b = f.buildings[index];
                     Some((b.x, b.y))
                 } else {
-                    f.lot(t, self.side, false, terrain)
+                    f.next_lot(t, self.side, false, terrain, plan)
                 };
                 if let Some((x, y)) = lot {
                     self.towns[i].wood -= w;
@@ -1030,6 +1060,9 @@ impl Civilizations {
             return;
         }
         let f = self.frontier.as_ref().unwrap();
+        if plan.is_some() && !f.can_grow(i, t, self.tick, terrain) {
+            return;
+        }
         let Some(home) = f.open_home(i) else {
             return;
         };
