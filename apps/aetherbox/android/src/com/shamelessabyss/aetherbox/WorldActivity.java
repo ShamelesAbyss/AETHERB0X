@@ -103,6 +103,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private int speed=1, retries, surfaceGeneration;
     private WorldSlots slots;
     private WorldSlots.Saved activeSlot;
+    private volatile RollingShelf.Cursor privateSlot;
     private volatile long worldRevision=1;
     private final java.util.concurrent.atomic.AtomicLong storageEpoch=new java.util.concurrent.atomic.AtomicLong();
     private LocalCheckpointStore localCache;
@@ -180,6 +181,8 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private static native boolean restore(long host,byte[] bytes);
     private static native byte[] localCheckpoint(long host);
     private static native boolean prepareLocalCheckpoint(long host,byte[] abj,byte[] payload);
+    private static native byte[][] capturePrivate(long host,boolean enroll,long generation);
+    private static native boolean preparePrivate(long host,byte[] base,byte[] tail);
     private static native boolean prepareJournalRestore(long host,byte[] abj);
     private static native boolean finishLocalCheckpoint(long host,boolean commit);
     private static native int newWorld(long host,long seed,int preset,boolean ecology,int side);
@@ -629,7 +632,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private void showWorldControls() {
         if(storagePending||studioOpen||destroyed||!foreground)return;
         new AlertDialog.Builder(this).setTitle("World")
-                .setItems(new String[]{"New world","Starter worlds…","Save current world","Load saved world","Fit whole map","Export world backup…","Import world backup as new slot…","Chronicle","Find a town or follow a resident","Observe fullscreen"},
+                .setItems(new String[]{"New world","Starter worlds…",privateSlot==null?"Save current world":"Save private world","Load saved world","Fit whole map","Export world backup…","Import world backup as new slot…","Chronicle","Find a town or follow a resident","Observe fullscreen","Private worlds…"},
                         (d,index)->{
                             if(index==0)showNewWorld();
                             else if(index==1)showStarterWorlds();
@@ -641,6 +644,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                             else if(index==7)showAnnals();
                             else if(index==8)showDirectory();
                             else if(index==9)toggleObservation();
+                            else if(index==10)showPrivateWorlds();
                         }).setNegativeButton("Close",null).show();
     }
 
@@ -1534,6 +1538,12 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private void exportWorldBackup() {
         if(pendingDocument!=null||returnedDocument!=null||storagePending||studioOpen
                 ||destroyed||!foreground)return;
+        if(privateSlot!=null){
+            new AlertDialog.Builder(this).setTitle("Private world")
+                    .setMessage("Private worlds stay on this installation. Save private progress here, or load the original portable world to export that earlier save.")
+                    .setPositiveButton("OK",null).show();
+            return;
+        }
         final long revision=worldRevision;
         // Capture the canonical journal on the native owner thread, not
         // the last saved slot. Taking a snapshot never writes the shelf.
@@ -2006,7 +2016,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 announce("Creating "+WorldSlots.PRESETS[preset]+"…");
                 final int admitted=newWorld(nativeHost,value,encodedPreset,mass,side);
                 if(keepPreviousWorldOnFailure(admitted))return;
-                activeSlot=null;favorite=0;
+                activeSlot=null;privateSlot=null;favorite=0;
                 ++worldRevision;
                 if(hasSurface&&resumed)action(nativeHost,TOOL_SCALE,0,0,toolScale);
                 announce(WorldSlots.PRESETS[preset]+" · "+side+" × "+side+" · Seed "+Long.toUnsignedString(value)+
@@ -2047,7 +2057,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 .setPositiveButton("Start paused",(d,which)->queueStorage(()->{
                     final int admitted=newWorld(nativeHost,7433L,8,false,64);
                     if(keepPreviousWorldOnFailure(admitted))return;
-                    activeSlot=null;favorite=0;
+                    activeSlot=null;privateSlot=null;favorite=0;
                     ++worldRevision;
                     if(hasSurface&&resumed)action(nativeHost,TOOL_SCALE,0,0,toolScale);
                     announce("Three Hearths · paused · Seed 7433 · inspect towns or press Play");
@@ -2062,7 +2072,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 .setPositiveButton("Start paused",(d,which)->queueStorage(()->{
                     final int admitted=newWorld(nativeHost,4507L,7,false,64);
                     if(keepPreviousWorldOnFailure(admitted))return;
-                    activeSlot=null;favorite=0;
+                    activeSlot=null;privateSlot=null;favorite=0;
                     ++worldRevision;
                     if(hasSurface&&resumed)action(nativeHost,TOOL_SCALE,0,0,toolScale);
                     announce("Wildsong · paused · not saved · Play to watch the ecosystem");
@@ -2077,12 +2087,58 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 .setPositiveButton("Start paused",(d,which)->queueStorage(()->{
                     final int admitted=newWorld(nativeHost,3L,6,false,32);
                     if(keepPreviousWorldOnFailure(admitted))return;
-                    activeSlot=null;favorite=0;
+                    activeSlot=null;privateSlot=null;favorite=0;
                     ++worldRevision;
                     if(hasSurface&&resumed)action(nativeHost,TOOL_SCALE,0,0,toolScale);
                     announce("Harbor Pact · paused · not saved · Towns → Supply voyage → Verdant → Emberborn, then Play");
                 },"Harbor Pact failed · previous world kept"))
                 .setNegativeButton("Cancel",null).show();
+    }
+
+    private void showPrivateWorlds(){
+        if(storagePending||destroyed||!foreground)return;
+        AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle("Private worlds")
+                .setNegativeButton("Cancel",null)
+                .setNeutralButton("Load private",(d,w)->listPrivateWorlds());
+        if(privateSlot==null){
+            dialog.setMessage("Save your Frontier world first. A separate private copy can keep growing beyond portable replay limits. The original saved world stays on the Realm Shelf.\n\nPrivate progress cannot be exported or transferred. Clearing storage or uninstalling removes it. Use Save private world to keep progress.")
+                    .setPositiveButton("Create copy",(d,w)->requestStorage(null,true));
+        }else{
+            dialog.setMessage("This world uses rolling checkpoints. Save private world keeps your progress on this installation. Clearing storage or uninstalling removes it. Your original portable world stays on the Realm Shelf.")
+                    .setPositiveButton("Save private",(d,w)->requestStorage(null,false));
+        }
+        dialog.show();
+    }
+
+    private RollingShelf privateShelf() throws IOException {
+        return new RollingShelf(getNoBackupFilesDir(),LocalCheckpointStore::rollingKey);
+    }
+
+    private void listPrivateWorlds(){
+        final long revision=worldRevision;
+        if(!submit(checkpointIo,()->{
+            try{
+                List<WorldSlots.Entry> entries=privateShelf().list();
+                ui.post(()->{
+                    if(destroyed||!foreground||storagePending||revision!=worldRevision)return;
+                    AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle("Load private world")
+                            .setNegativeButton("Cancel",null);
+                    if(entries.isEmpty())dialog.setMessage("No private copies yet. Save a Frontier world, then choose Create copy.");
+                    else{
+                        String[] labels=new String[entries.size()];
+                        for(int i=0;i<labels.length;i++)labels[i]=entries.get(i).display();
+                        dialog.setItems(labels,(d,i)->new AlertDialog.Builder(this)
+                                .setTitle("Open private world?")
+                                .setMessage("Unsaved play will be lost. If a save is damaged, the last intact version will open. Private progress stays on this installation.")
+                                .setPositiveButton("Open",(confirm,w)->requestStorage(entries.get(i).id,true))
+                                .setNegativeButton("Cancel",null).show());
+                    }
+                    dialog.show();
+                });
+            }catch(IOException|RuntimeException failure){
+                work.post(()->{if(!destroyed)announce("Private worlds unavailable · saved files unchanged");});
+            }
+        }))work.post(()->{if(!destroyed)announce("Private shelf busy · try again");});
     }
 
     private void showWorldShelf() {
@@ -2191,6 +2247,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     }
     private void showOpenedSlot(WorldSlots.Saved slot,boolean cached) {
         activeSlot=slot;
+        privateSlot=null;
         favorite=getPreferences(MODE_PRIVATE).getInt("star."+slot.id,0);
         ++worldRevision;
         // A submission for the previous world cannot witness this load.
@@ -2201,6 +2258,9 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         announce(what+(cached?" · checkpoint":"")+" · paused");
     }
     private void requestStorage(String slot) {
+        requestStorage(slot,false);
+    }
+    private void requestStorage(String slot,boolean privateWorld) {
         if(storagePending||recoveringStudioRenderer||destroyed||!foreground)return;
         cancelBrushGesture();
         stopDrift();
@@ -2220,8 +2280,13 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             cancelDeferredCue();
             cue(nativeHost,false);
             busy=true;
+            if(privateWorld&&slot!=null){
+                readPrivateVersion(slot,null,epoch,revision,generation);
+                return;
+            }
             if(slot==null){
-                savePrivateWorld();
+                if(privateWorld||privateSlot!=null)savePrivateVersion(privateWorld,epoch,revision,generation);
+                else savePortableWorld();
                 return;
             }
             announce("Validating saved world…");
@@ -2296,7 +2361,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         }
     }
 
-    private void savePrivateWorld() {
+    private void savePortableWorld() {
         // Capture both views at a single paused tick on the native owner.
         // Only detached byte arrays cross into the storage worker.
         announce("Saving world…");
@@ -2334,6 +2399,91 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         }finally{
             finishStorageJob();
         }
+    }
+
+    private void privateFailure(String notice){
+        if(!destroyed)announce(notice);
+        finishStorageJob();
+    }
+
+    private void savePrivateVersion(boolean enroll,long epoch,long revision,int generation){
+        final WorldSlots.Saved original=activeSlot;
+        final RollingShelf.Cursor prior=privateSlot;
+        final WorldSlots portable=slots;
+        final int starred=favorite;
+        if(enroll&&(original==null||prior!=null||original.bytes[3]!='F'
+                ||!Arrays.equals(original.bytes,snapshot(nativeHost)))){
+            privateFailure("Save your current Frontier world first · portable slot unchanged");
+            return;
+        }
+        announce(enroll?"Creating private copy…":"Saving private world…");
+        final byte[][] parts;
+        try{parts=capturePrivate(nativeHost,enroll,enroll?-1:prior.generation);}
+        catch(OutOfMemoryError unavailable){
+            privateFailure("Private save needs more memory · previous save kept");
+            return;
+        }
+        if(parts!=null&&parts.length==2&&submit(checkpointIo,()->{
+            try{
+                if(enroll&&(!storageCurrent(epoch,revision,generation)
+                        ||!Arrays.equals(original.bytes,portable.read(original.id).bytes)))
+                    throw new IOException("Portable world changed");
+                final RollingShelf.Cursor saved=privateShelf().publish(prior,parts[0],parts[1]);
+                work.post(()->{
+                    if(enroll){
+                        // Publication verified this exact base and signed tail.
+                        installPrivateVersion(new RollingShelf.Loaded(saved,parts[0],parts[1]),
+                                true,false,epoch,revision,generation);
+                    }else{
+                        privateSlot=saved;
+                        getPreferences(MODE_PRIVATE).edit().putInt("private.star."+saved.id,starred).apply();
+                        if(!destroyed)announce("Private world saved · Tick "+saved.tick+" · paused");
+                        finishStorageJob();
+                    }
+                });
+            }catch(IOException|RuntimeException failure){
+                work.post(()->privateFailure("Private save unavailable · previous save kept"));
+            }
+        }))return;
+        privateFailure("Private checkpoint unavailable · previous save kept");
+    }
+
+    private void readPrivateVersion(String id,RollingShelf.Cursor rejected,long epoch,long revision,int generation){
+        announce(rejected==null?"Checking private world…":"Checking earlier private save…");
+        if(!submit(checkpointIo,()->{
+            try{
+                final RollingShelf.Loaded data=privateShelf().open(id,rejected);
+                work.post(()->installPrivateVersion(data,false,rejected==null,epoch,revision,generation));
+            }catch(IOException|RuntimeException|OutOfMemoryError unavailable){
+                work.post(()->privateFailure("Private world unavailable · current world kept"));
+            }
+        }))privateFailure("Private shelf busy · try again");
+    }
+
+    private void installPrivateVersion(RollingShelf.Loaded data,boolean created,boolean retry,
+            long epoch,long revision,int generation){
+        if(!storageCurrent(epoch,revision,generation)){finishStorageJob();return;}
+        final RollingShelf.Cursor slot=data.cursor;
+        if(!preparePrivate(nativeHost,data.base,data.tail)){
+            if(retry)readPrivateVersion(slot.id,slot,epoch,revision,generation);
+            else privateFailure("Private restore unavailable · current world kept");
+            return;
+        }
+        boolean claimed=storageCurrent(epoch,revision,generation)&&storageEpoch.compareAndSet(epoch,epoch+1);
+        boolean installed=finishLocalCheckpoint(nativeHost,claimed);
+        try{
+            if(!claimed)return;
+            if(!installed){announce("Private world rendering unavailable · current world kept");return;}
+            activeSlot=null;
+            privateSlot=slot;
+            if(created)getPreferences(MODE_PRIVATE).edit().putInt("private.star."+slot.id,favorite).apply();
+            else favorite=getPreferences(MODE_PRIVATE).getInt("private.star."+slot.id,0);
+            ++worldRevision;
+            proof=false;retries=FRAME_RETRIES;nextDrawMs=0;
+            if(hasSurface&&resumed)action(nativeHost,TOOL_SCALE,0,0,toolScale);
+            String note=created?"Private copy created":slot.recovered?"Earlier private save recovered":"Private world reopened";
+            announce(note+" · Tick "+slot.tick+" · paused");
+        }finally{finishStorageJob();}
     }
 
     @Override public void surfaceCreated(SurfaceHolder holder) {}

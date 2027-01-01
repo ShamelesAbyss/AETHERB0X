@@ -70,6 +70,9 @@ public final class PlayerJourney extends Instrumentation {
                 case "checkpoint-fallback":
                 case "checkpoint-repaired":
                     checkpoint(); break;
+                case "checkpoint-private":
+                case "checkpoint-resume":
+                    privateWorld(); break;
                 default: throw new AssertionError("Unknown phase " + phase);
             }
             results.putString("result", "OMNI_PASS " + phase);
@@ -417,6 +420,46 @@ public final class PlayerJourney extends Instrumentation {
         press("World");press("Observe fullscreen");
         node("=Play");
         check(observeTick("checkpoint_census")==8,"Wrong restored tick");
+        inspectPixels(bounds(node("+Observation mode.")));
+        shot(phase);
+    }
+
+    private void privateWorld() throws Exception {
+        results.putInt("checkpoint_pid",android.os.Process.myPid());
+        byte[] original=saveBytes(9181);
+        checkpointFile(original);
+        if("checkpoint-private".equals(phase)){
+            load("Watershed · 9181");
+            press("World");press("Private worlds…");press("Create copy");
+            expect("Private copy created · Tick 8");ready();
+            // Establish the second side, then pass the 32-tick compaction
+            // point on the same owner. Neither action changes the ABJF.
+            for(int step=1;step<=34;step++){
+                press("Menu");press("Step one tick");
+                if(step==2||step==34){
+                    press("World");press("Save private world");
+                    expect("Private world saved · Tick "+(step+8));ready();
+                }
+            }
+            press("World");press("Export world backup…");
+            expect("Private worlds stay on this installation");press("OK");
+        }else{
+            press("World");press("Private worlds…");press("Load private");
+            click(node("+Seed 9181 · Tick 42"));
+            expect("Open private world?");
+            AccessibilityNodeInfo confirm=node("=Open");
+            long started=now();
+            click(confirm);
+            expect("Private world reopened · Tick 42");
+            results.putLong("load_to_status_ms",now()-started);
+            expect("Vulkan queue accepted");
+            results.putLong("load_to_vulkan_ms",now()-started);
+            results.putString("restore_path","private");
+        }
+        check(Arrays.equals(original,saveBytes(9181)),"Portable source changed in private world");
+        press("World");press("Observe fullscreen");
+        node("=Play");
+        check(observeTick("private_census")==42,"Incorrect private tick");
         inspectPixels(bounds(node("+Observation mode.")));
         shot(phase);
     }

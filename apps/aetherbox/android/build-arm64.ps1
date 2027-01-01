@@ -24,7 +24,7 @@ $archive="$Out/cargo/aarch64-linux-android/release/libaetherbox_android_host.a"
 & "$ndk/aarch64-linux-android26-clang++.cmd" -std=c++17 -O2 -Wall -Wextra -Werror -Wno-missing-field-initializers -fvisibility=hidden -static-libstdc++ -shared '-Wl,--no-undefined,-z,max-page-size=16384' "-ffile-prefix-map=$repo=/src/aetherbox" -I $engine "$app/aetherbox_jni.cpp" "$engine/eidolith_lumen_vk.cpp" $archive -landroid -lvulkan -llog -o $native
 $loads=@(& "$ndk/llvm-readelf.exe" -lW $native | Where-Object {$_ -match '^\s+LOAD\s'})
 $exports=@(& "$ndk/llvm-nm.exe" --defined-only --dynamic $native | Where-Object {$_ -match ' Java_com_shamelessabyss_aetherbox_'})
-if($loads.Count -ne 4 -or ($loads -notmatch '0x4000\s*$') -or $exports.Count -ne 29){throw 'ELF or JNI contract changed'}
+if($loads.Count -ne 4 -or ($loads -notmatch '0x4000\s*$') -or $exports.Count -ne 31){throw 'ELF or JNI contract changed'}
 if(!(& "$ndk/llvm-readelf.exe" -h $native | Select-String 'Machine:\s+AArch64')){throw 'Expected AArch64'}
 $loads
 "JNI exports verified $($exports.Count)"

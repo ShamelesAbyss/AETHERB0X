@@ -223,7 +223,9 @@ still exercise the upgrade. On a fresh API 35 x86_64 emulator the driver
 advances Watershed seed 9181 through eight single steps, saves, then performs
 three cold loads. The first must use the checkpoint. The second changes one
 byte of the private test tag and requires replay. The third must use the
-repaired checkpoint. The portable journal stays untouched. Compare the four
+repaired checkpoint. Two more launches create a private copy at tick 8,
+save at ticks 10 and 42, check the export guard and reopen the private world
+at tick 42. The portable journal stays untouched. Compare the six
 screenshots and `checkpoint/checkpoint.json` for process IDs, journal digest,
 full census and restore paths. Timings begin at Load confirmation and include
 input and polling delay through status and Vulkan submission. They exclude
@@ -242,6 +244,31 @@ This measures replay, capture and two cached restores on the build host.
 `cold_atlas` rebuilds it after every previous owner has closed. Both paths
 must match four further ticks of uninterrupted play. These measurements
 exclude Android storage, Keystore, JNI copies and rendering.
+
+### Private worlds
+
+Save a Frontier world, then choose **World → Private worlds → Create copy**.
+This requires the live world to match its saved ABJF exactly. Copying leaves
+the portable original on the Realm Shelf. Continue playing the private copy
+and use **World → Save private world** to keep progress. To return after
+closing the app, choose **World → Private worlds → Load private**.
+
+**A private copy is tied to this installation.** It cannot be exported.
+Clearing app storage, uninstalling, or losing the installation key can make
+it unrecoverable. Keep a backup of the original portable world. Reopening
+that original restores its earlier progress.
+
+The private journal compacts the world into an immutable base and
+retains at most 32 ticks or 256 actions in its suffix. A regular save sends
+only the suffix across JNI while the generation is unchanged. The private
+shelf maintains two independent copies of the base per slot as saves
+alternate. The inactive side receives any required base first. A signed
+record binds the slot, side, publication sequence, base length, SHA-256
+digest and exact suffix. Renaming this record is the commit point. An
+interrupted write leaves the other side available. Android checks both
+versions and can recover the previous intact save. The app reports the
+recovered tick. This is process interruption protection on private storage,
+without a guarantee against hardware failure.
 
 ### World size
 New world offers Standard 64 × 64, Expanded 96 × 96, and Wide 128 × 128.

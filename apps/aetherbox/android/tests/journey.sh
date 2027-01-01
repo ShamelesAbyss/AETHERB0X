@@ -86,7 +86,7 @@ device shell wm density | tr -d '\r' | grep -Fx 'Physical density: 320'
 sleep 12
 if [[ "${AETHERBOX_CHECKPOINT_JOURNEY:-0}" == 1 ]]; then
   timeout 540s bash "$instr/run-checkpoints.sh" "$tests" "$out/checkpoint"
-  echo "AETHERB0X_CHECKPOINT_PASS api=35 abi=x86_64 fresh=1 cold=3" | tee "$out/result.txt"
+  echo "AETHERB0X_CHECKPOINT_PASS api=35 abi=x86_64 fresh=1 cold=5 private_tick=42" | tee "$out/result.txt"
   exit 0
 fi
 timeout 360s bash "$instr/run-upgrade.sh" "$tests" "$out/upgrade" | tee "$out/upgrade.log"

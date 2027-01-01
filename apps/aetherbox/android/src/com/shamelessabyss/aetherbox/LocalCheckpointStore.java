@@ -107,7 +107,7 @@ final class LocalCheckpointStore {
         return child(dir, slot + (abj[3] == 'F' ? ".abc2" : ".abc1"));
     }
 
-    private static File child(File parent, String name) throws IOException {
+    static File child(File parent, String name) throws IOException {
         File file = new File(parent, name);
         if (Files.isSymbolicLink(file.toPath())
                 || !parent.equals(file.getCanonicalFile().getParentFile()))
@@ -122,16 +122,24 @@ final class LocalCheckpointStore {
     }
 
     private static SecretKey loadKey(boolean create) throws IOException, GeneralSecurityException {
+        return loadKey(ALIAS, create);
+    }
+
+    static SecretKey rollingKey(boolean create) throws IOException, GeneralSecurityException {
+        return loadKey("aetherbox.private-world.hmac.v1", create);
+    }
+
+    private static SecretKey loadKey(String alias, boolean create) throws IOException, GeneralSecurityException {
         KeyStore store = KeyStore.getInstance(KEYSTORE);
         store.load(null);
-        if (store.containsAlias(ALIAS)) {
-            Key key = store.getKey(ALIAS, null);
+        if (store.containsAlias(alias)) {
+            Key key = store.getKey(alias, null);
             return key instanceof SecretKey && HMAC.equalsIgnoreCase(key.getAlgorithm())
                     ? (SecretKey) key : null;
         }
         if (!create) return null;
         KeyGenerator generator = KeyGenerator.getInstance(HMAC, KEYSTORE);
-        generator.init(new KeyGenParameterSpec.Builder(ALIAS,
+        generator.init(new KeyGenParameterSpec.Builder(alias,
                 KeyProperties.PURPOSE_SIGN | KeyProperties.PURPOSE_VERIFY)
                 .setDigests(KeyProperties.DIGEST_SHA256).setKeySize(256).build());
         return generator.generateKey();

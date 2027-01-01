@@ -34,6 +34,9 @@ bool ab_android_rehearse(uint32_t*,size_t);
 void ab_android_destroy(AppWorld*);
 AppWorld* ab_android_reopen(const uint8_t*,size_t);
 AppWorld* ab_android_reopen_local(const uint8_t*,size_t,const uint8_t*,size_t);
+AppWorld* ab_android_reopen_rolling(const uint8_t*,size_t,const uint8_t*,size_t);
+bool ab_android_rolling_capture(AppWorld*,bool,int64_t,void*,
+    bool(*)(void*,const uint8_t*,size_t,const uint8_t*,size_t));
 size_t ab_android_prepare_checkpoint(AppWorld*);
 size_t ab_android_take_checkpoint(AppWorld*,uint8_t*,size_t);
 size_t ab_android_save(AppWorld*,uint8_t*,size_t);
@@ -49,6 +52,7 @@ constexpr size_t kCueFloats=360u*48u*2u;
 constexpr size_t kMaxJournal=28u+8192u*32u+4u;
 constexpr size_t kMaxAcp1=8u*1024u*1024u+12u+36u*24u;
 constexpr size_t kMaxAfp1=32u*1024u*1024u;
+constexpr size_t kMaxTail=65536u-8u;
 bool validCheckpoint(const uint8_t* body,size_t n,bool frontier) {
     return n>=12 && n<=(frontier?kMaxAfp1:kMaxAcp1)
         && std::memcmp(body,frontier?"AFP1":"ACP1",4)==0;
@@ -93,6 +97,24 @@ bool initialWorldAssets(Renderer& renderer,AppWorld* world) {
 }
 std::vector<uint8_t> exactJournal(AppWorld* world) {
     size_t n=ab_android_save(world,nullptr,0);
+    if(!n){
+        // Studio recovery checks identity on either kind of world. This
+        // private in-memory comparison is never surfaced through snapshot().
+        std::vector<uint8_t> identity;
+        if(!ab_android_rolling_capture(world,false,-1,&identity,[](
+                void* ctx,const uint8_t* base,size_t len,const uint8_t* tail,size_t m){
+            if(!base||!tail||len>kMaxAfp1||m>kMaxTail)return false;
+            try{
+                auto& v=*static_cast<std::vector<uint8_t>*>(ctx);
+                v.reserve(4+len+m);
+                for(unsigned i=0;i<4;i++)v.push_back(static_cast<uint8_t>(len>>(8*i)));
+                v.insert(v.end(),base,base+len);
+                v.insert(v.end(),tail,tail+m);
+                return true;
+            }catch(...){return false;}
+        }))return {};
+        return identity;
+    }
     if(n<32||n>kMaxJournal)return {};
     std::vector<uint8_t> bytes(n);
     if(ab_android_save(world,bytes.data(),n)!=n)return {};
@@ -275,6 +297,57 @@ extern "C" JNIEXPORT jbyteArray JNICALL APP(localCheckpoint)(JNIEnv* env,jclass,
         env->SetByteArrayRegion(out,0,static_cast<jsize>(n),reinterpret_cast<const jbyte*>(body.data()));
         return env->ExceptionCheck()?nullptr:out;
     } catch(...) {return nullptr;}
+}
+
+// Copy on the owner while the Rust Arc is alive. The immutable base is
+// omitted if this slot already has that exact generation.
+extern "C" JNIEXPORT jobjectArray JNICALL APP(capturePrivate)(
+    JNIEnv* env,jclass,jlong key,jboolean enroll,jlong previous) {
+    auto* h=host(key);
+    if(!h||h->gallery_pose>=0||h->fallback_renderer)return nullptr;
+    auto bytes=env->FindClass("[B");
+    if(!bytes)return nullptr;
+    auto pair=env->NewObjectArray(2,bytes,nullptr);
+    if(!pair)return nullptr;
+    struct Copy { JNIEnv* env; jobjectArray result; } copy{env,pair};
+    const bool ok=ab_android_rolling_capture(h->world,enroll==JNI_TRUE,previous,&copy,[](
+            void* ctx,const uint8_t* base,size_t n,const uint8_t* tail,size_t m){
+        if((n&&(!base||n<44||n>kMaxAfp1))||!tail||m<52||m>kMaxTail)return false;
+        auto& to=*static_cast<Copy*>(ctx);
+        for(int i=0;i<2;i++){
+            if(!i&&!n)continue;
+            auto length=static_cast<jsize>(i?m:n);
+            auto dst=to.env->NewByteArray(length);
+            if(!dst)return false;
+            to.env->SetByteArrayRegion(dst,0,length,reinterpret_cast<const jbyte*>(i?tail:base));
+            if(to.env->ExceptionCheck())return false;
+            to.env->SetObjectArrayElement(to.result,i,dst);
+            if(to.env->ExceptionCheck())return false;
+        }
+        return true;
+    });
+    return ok?pair:nullptr;
+}
+
+// Only authenticated, slot-bound private shelf records reach this path.
+extern "C" JNIEXPORT jboolean JNICALL APP(preparePrivate)(
+    JNIEnv* env,jclass,jlong key,jbyteArray base,jbyteArray tail) {
+    auto* h=host(key);
+    if(!h)return JNI_FALSE;
+    h->pending_local.reset();
+    if(h->gallery_pose>=0||h->fallback_renderer||!base||!tail)return JNI_FALSE;
+    try{
+        const auto n=env->GetArrayLength(base),m=env->GetArrayLength(tail);
+        if(n<44||static_cast<size_t>(n)>kMaxAfp1||m<52||static_cast<size_t>(m)>kMaxTail)
+            return JNI_FALSE;
+        std::vector<uint8_t> body(static_cast<size_t>(n)),suffix(static_cast<size_t>(m));
+        env->GetByteArrayRegion(base,0,n,reinterpret_cast<jbyte*>(body.data()));
+        if(env->ExceptionCheck())return JNI_FALSE;
+        env->GetByteArrayRegion(tail,0,m,reinterpret_cast<jbyte*>(suffix.data()));
+        if(env->ExceptionCheck())return JNI_FALSE;
+        h->pending_local.reset(ab_android_reopen_rolling(body.data(),body.size(),suffix.data(),suffix.size()));
+        return h->pending_local?JNI_TRUE:JNI_FALSE;
+    }catch(...){return JNI_FALSE;}
 }
 
 // Private WorldActivity caller only supplies bytes after LocalCheckpointStore
