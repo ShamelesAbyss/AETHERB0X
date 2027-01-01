@@ -650,6 +650,7 @@ pub unsafe extern "C" fn ab_android_prepare_export(p: *mut Host, kind: u32) -> u
             10 => trade_winds::snapshot(&host.world),
             11 => Some(census::summary(&host.world).into_bytes()),
             12 => Some(host.pantheon.account(&host.world).into_bytes()),
+            13 => Some(host.pantheon.speakers(&host.world).into_bytes()),
             HISTORY_CSV => observatory::chronicle_csv(&host.world, CHRONICLE_BYTES)
                 .ok().map(String::into_bytes),
             LAST_OUTCOME_TEXT => host.ui.last_outcome().map(|o| {
@@ -2610,6 +2611,38 @@ mod tests {
                 ab_android_destroy(recovered);
                 println!("REPLAY OK seed {seed} residents {count} towns {towns} events {previous}");
             }
+        }
+    }
+
+    #[test]
+    fn follow_circle_speaker_uses_the_real_camera_and_keeps_the_journal(){
+        let owner=ab_android_create_sized(9181,FRONTIER_FLAG|RULESET_V020_FLAG|0x200|9,false,64);
+        assert!(!owner.is_null());
+        unsafe {
+            assert_eq!(ab_android_prepare_export(owner,13),0);
+            let step=|op,val|ab_android_action(owner,720,1440,op,0.,0.,val);
+            assert_eq!(step(17,1.),1);
+            for _ in 0..40{assert_eq!(step(0,1.),1);}
+            let before=own(owner).unwrap().journal.encode();
+            let n=ab_android_prepare_export(owner,13);
+            assert!((1..=32768).contains(&n));
+            let mut data=vec![0;n];
+            assert_eq!(ab_android_take_export(owner,data.as_mut_ptr(),n),n);
+            let list=String::from_utf8(data).unwrap();
+            let names=list.lines().collect::<Vec<_>>();
+            assert!(!names.is_empty()&&names.len()<=48);
+            for line in names{
+                let parts=line.split('|').collect::<Vec<_>>();
+                assert_eq!(parts.len(),3);
+                let id=parts[0].parse::<u32>().unwrap();
+                assert!(!parts[1].is_empty()&&parts[2].contains("witness"));
+                assert_eq!(step(12,-(id as f32)),1);
+                let h=own(owner).unwrap();
+                assert!(matches!(h.following,Some(InspectionSubject::Worker(x)) if x==id));
+                assert!(h.follow_position(h.following.unwrap()).is_some());
+            }
+            assert_eq!(own(owner).unwrap().journal.encode(),before);
+            ab_android_destroy(owner);
         }
     }
 

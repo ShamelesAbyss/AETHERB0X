@@ -1105,6 +1105,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             byte[] bytes=prepareExport(nativeHost,12);
             if(bytes==null||bytes.length==0||bytes.length>32768)return;
             String report=new String(bytes,StandardCharsets.UTF_8);
+            byte[] people=prepareExport(nativeHost,13);
             ui.post(()->{
                 if(!foreground||destroyed||storagePending||revision!=worldRevision)return;
                 int line=report.indexOf('\n');
@@ -1118,16 +1119,43 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 String help=awake
                     ?"Let the world play and return to read the latest petitions. Quiet the gods to prevent further interventions."
                     :"Awaken the gods for this session. Residents may call down blessings or summon destructive creatures. A stocked fort can turn a dangerous rite aside.";
-                new AlertDialog.Builder(this).setTitle("The Pantheon · "+(awake?"Awake":"Quiet"))
+                AlertDialog.Builder dialogBox=new AlertDialog.Builder(this).setTitle("The Pantheon · "+(awake?"Awake":"Quiet"))
                     .setMessage(help+"\n\nWorld changes are saved. The circles and their petitions reset on load.\n\n"+body)
                     .setNegativeButton("Close",null)
                     .setPositiveButton(awake?"Quiet the gods":"Awaken",(dialog,which)->work.post(()->{
                         if(!active()||storagePending||studioOpen||revision!=worldRevision)return;
                         if(action(nativeHost,17,0,0,awake?0:1)==1)
                             announce(awake?"The gods fall quiet":"The gods are listening · press Play");
-                    })).show();
+                    }));
+                if(people!=null&&people.length>0&&people.length<=32768)
+                    dialogBox.setNeutralButton("Speakers",(d,button)->chooseSpeaker(people,revision));
+                dialogBox.show();
             });
         });
+    }
+
+    private void chooseSpeaker(byte[] people,long revision) {
+        if(!foreground||destroyed||storagePending||revision!=worldRevision)return;
+        java.util.ArrayList<String> labels=new java.util.ArrayList<>();
+        java.util.ArrayList<String> names=new java.util.ArrayList<>();
+        java.util.ArrayList<Integer> workers=new java.util.ArrayList<>();
+        for(String row:new String(people,StandardCharsets.UTF_8).split("\n")){
+            if(labels.size()>=48)break;
+            int a=row.indexOf('|'),b=row.indexOf('|',a+1);
+            if(a<1||b<=a+1||b>=row.length()-1)continue;
+            try{
+                int id=Integer.parseInt(row.substring(0,a));
+                if(id<=0||id>16777215)continue;
+                String name=row.substring(a+1,b);
+                labels.add(name+"\n"+row.substring(b+1));
+                names.add(name);
+                workers.add(id);
+            }catch(NumberFormatException ignored){ /* skip invalid snapshot rows */ }
+        }
+        if(labels.isEmpty())return;
+        new AlertDialog.Builder(this).setTitle("Follow a speaker")
+            .setItems(labels.toArray(new String[0]),(d,i)->navigate(-workers.get(i),names.get(i),revision))
+            .setNegativeButton("Close",null).show();
     }
 
     private void chooseSoundLevel() {
