@@ -268,6 +268,13 @@ mod tests {
                 assert!(cells.iter().any(|c| c.water_mu >= 200));
                 assert!(cells
                     .iter()
+                    .any(|c| c.water_mu > 0 && c.vegetation_mu > 100));
+                assert!(cells.iter().all(|c| c.water_mu == 0 || c.fuel_mu == 0));
+                assert!(cells
+                    .iter()
+                    .all(|c| c.water_mu < 760 || c.vegetation_mu == 0));
+                assert!(cells
+                    .iter()
                     .any(|c| c.vegetation_mu >= 100 && c.water_mu == 0));
                 assert_eq!(cells.iter().any(|c| c.lava_mu > 0), preset == Emberlands);
             }

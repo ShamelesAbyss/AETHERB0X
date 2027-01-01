@@ -228,10 +228,16 @@ pub(super) fn build(fp: u64, family: Preset, n: usize) -> Vec<EntropyCell> {
                     - (temp - 225).max(0))
                 .clamp(45, 940)
             };
-            let reef = family == Preset::ShatteredSeas
-                && (1..12).contains(&p.depth)
+            let reef = wet
+                && p.depth <= 34
                 && !p.fresh
-                && p.grain > 300;
+                && temp >= 185
+                && p.grain
+                    > if family == Preset::ShatteredSeas {
+                        300
+                    } else {
+                        995
+                    };
             let material = if ember && !wet && !p.vent && !hot && h > 300 && p.grain > 175 {
                 EntropyMaterial::Rubble
             } else if reef || p.vent || hot || h > 213 + p.grain / 45 {
@@ -241,7 +247,20 @@ pub(super) fn build(fp: u64, family: Preset, n: usize) -> Vec<EntropyCell> {
             } else {
                 EntropyMaterial::Soil
             };
-            let growth = if material == EntropyMaterial::Soil {
+            // Underwater growth is forage, never tinder. Warmer shoals and
+            // sheltered river margins are richer than exposed deep water.
+            let growth = if wet {
+                let light = (76 - p.depth).clamp(0, 64);
+                let roots = if reef {
+                    360
+                } else if p.fresh {
+                    160
+                } else {
+                    0
+                };
+                let bed = (temp + roots + p.grain / 4 - 80).clamp(0, 780);
+                (light * bed / 64) as u16
+            } else if material == EntropyMaterial::Soil {
                 (moisture + 46 + p.grain / 11 - (70 - temp).max(0) * 2).clamp(0, 930) as u16
             } else {
                 0
@@ -264,7 +283,7 @@ pub(super) fn build(fp: u64, family: Preset, n: usize) -> Vec<EntropyCell> {
                 },
                 soil_moisture_mu: moisture as u16,
                 vegetation_mu: growth,
-                fuel_mu: growth / 2,
+                fuel_mu: if wet { 0 } else { growth / 2 },
                 material,
                 ..EntropyCell::default()
             }
