@@ -229,6 +229,7 @@ pub enum Action {
     Breed,
     SpawnExotic(Recipe),
     DeployField(FieldChoice),
+    AwakenGrove,
     Rune(Rule, Stamp),
     ClearRune,
     ShepherdPull,
@@ -663,6 +664,7 @@ pub struct Hud {
     diplomacy_origin: Option<u32>,
     paused: bool,
     scene_page_ready: bool,
+    awakening_enabled: bool,
     age_cycle_enabled: bool,
     civic_expansion_enabled: bool,
     trait_value_permille: u16,
@@ -694,6 +696,7 @@ impl Default for Hud {
             diplomacy_origin: None,
             paused: true,
             scene_page_ready: false,
+            awakening_enabled: false,
             age_cycle_enabled: false,
             civic_expansion_enabled: false,
             trait_value_permille: 500,
@@ -1178,6 +1181,12 @@ pub fn tool_info(action: Action) -> ToolInfo {
             effect: "Places an exotic procedural creature on suitable habitat.",
             brushable: false,
         },
+        Action::AwakenGrove => ToolInfo {
+            name: "Awaken grove",
+            category: Category::Life,
+            effect: "While paused, tap one healthy rooted sprout. Costs 40 vegetation.",
+            brushable: false,
+        },
         Action::DeployField(choice) => ToolInfo {
             name: choice.label(),
             category: Category::Life,
@@ -1392,6 +1401,13 @@ impl Hud {
         self.age_cycle_enabled
     }
 
+    pub(crate) fn set_awakening_enabled(&mut self, enabled: bool) {
+        self.awakening_enabled = enabled;
+        if !enabled && self.selected == Action::AwakenGrove {
+            self.selected = Action::Inspect;
+        }
+    }
+
     pub fn set_scene_page_ready(&mut self, ready: bool) {
         if self.scene_page_ready == ready {
             return;
@@ -1401,7 +1417,7 @@ impl Hud {
             if self.category == Category::Life {
                 self.page = 0;
             }
-            if matches!(self.selected, Action::DeployField(_)) {
+            if matches!(self.selected, Action::DeployField(_) | Action::AwakenGrove) {
                 self.selected = Action::Inspect;
             }
         }
@@ -2090,6 +2106,9 @@ impl Hud {
 
     fn visible_entries(self) -> Vec<Entry> {
         let mut items = entries(self.category, self.paused, self.scene_page_ready);
+        if self.category == Category::Life && self.scene_page_ready && self.awakening_enabled {
+            items.push((Target::Select(Action::AwakenGrove), "Awaken grove"));
+        }
         if self.category == Category::Towns && self.migrant_mode() && self.paused {
             use HudCommand::*;
             match self.migrant {
@@ -2350,6 +2369,7 @@ impl Hud {
             Breed => "Pair wildlife",
             SpawnExotic(r) => r.label(),
             DeployField(choice) => choice.label(),
+            AwakenGrove => "Awaken grove",
             Rune(Rule::Life, _) => "Rune life",
             Rune(Rule::Parity, _) => "Rune parity",
             ClearRune => "Clear rune",
@@ -2512,6 +2532,7 @@ impl Hud {
             Afflict(_) => "Tap a live creature",
             GuideWildlife => "Pick wildlife, tap neighbors, tap it again to stop",
             DeployField(choice) => choice.hint(),
+            AwakenGrove => "Pause and tap a rooted sprout · 40 vegetation",
             Ward | ReleaseControl => "Tap boss part",
             Drive => "Tap calamity to steer",
             TideCall => "Aim then tap existing water",
@@ -2998,6 +3019,7 @@ impl Hud {
             Action::SpawnExotic(recipe) => {
                 ActionResult::ExoticCreature(world.spawn_exotic(recipe, x, y)?)
             }
+            Action::AwakenGrove => ActionResult::Rejected, // only the portable journal owns this action
             Action::DeployField(choice) => {
                 if !self.scene_page_ready {
                     return Ok(ActionResult::Rejected);
@@ -5158,6 +5180,100 @@ mod tests {
         assert_eq!(hud.selected(), Action::Inspect);
         assert_eq!(hud.page, 0);
     }
+    #[test]
+    fn paused_life_awaken_pays_exact_grove_and_journals_native_stage_on_abj9() {
+        use crate::bestiary::BiomeProfile::TemperateCanopy;
+        use crate::field_specimens::{FieldMotion, AWAKEN_VEGETATION_COST};
+        use crate::journal::{Command, Journal, Receipt};
+        use crate::presentation::{Tap, WorldUi};
+        use crate::view::Camera;
+        use crate::Ruleset;
+        let side = 32;
+        let pane = [420, 390];
+        let seed = 4507;
+        let mut world = World::new_with_ruleset(seed, Preset::BoxWorld, side, Ruleset::V020).unwrap();
+        let mut probe = World::new_with_ruleset(seed, Preset::BoxWorld, side, Ruleset::V020).unwrap();
+        for _ in 0..8 { probe.advance().unwrap(); }
+        let (x, y) = (2..14).flat_map(|y| (2..30).map(move |x| (x, y)))
+            .find(|&(x,y)| {
+                world.cell(x,y).is_some_and(|c| TemperateCanopy.admits(c))
+                    && probe.cell(x,y).is_some_and(|c| {
+                        c.ice_mu == 0 && c.vegetation_mu >= 180 + AWAKEN_VEGETATION_COST
+                            && TemperateCanopy.admits(c)
+                    })
+            }).expect("real funded canopy above the Life dock");
+        let mut journal = Journal::new_with_ruleset(seed, Preset::BoxWorld, side, Ruleset::V020).unwrap();
+        let dormant = FieldChoice::RootedBotanical;
+        let Receipt::SpecimenDeployed(id) = journal.commit(&mut world, Command::DeploySpecimen {
+            x, y, entry: dormant.entry(), stage: dormant.stage(), design: dormant.design(seed, 0, x, y)
+        }).unwrap() else { panic!("expected actual rooted sprout"); };
+        let cam = Camera::fit(side, pane);
+        let page = crate::specimen_gallery::page().unwrap();
+        let mut ui = WorldUi::default();
+        ui.set_scene_page_ready(true);
+        let mut shadow = Hud::default();
+        shadow.set_scene_page_ready(true);
+        shadow.set_awakening_enabled(true);
+        let tap_where = |shadow: &mut Hud, predicate: fn(Target) -> bool| {
+            let layout = shadow.layout(pane).unwrap();
+            let b = layout.buttons.iter().find(|b| predicate(b.target)).unwrap();
+            let at = [f32::from(b.rect.x), f32::from(b.rect.y)];
+            assert_eq!(shadow.tap(pane, at[0], at[1]), HudHit::Consumed);
+            at
+        };
+        let at = tap_where(&mut shadow, |t| matches!(t, Target::Category(Category::Life)));
+        assert_eq!(ui.tap(&mut world, &mut journal, cam, pane, at).unwrap(), Tap::Consumed);
+        // Navigate through actual controls, even if later builds append
+        // other Life tools before this one.
+        for _ in 0..10 {
+            if shadow.layout(pane).unwrap().buttons.iter().any(|b| {
+                matches!(b.target, Target::Select(Action::AwakenGrove))
+            }) { break; }
+            let next = tap_where(&mut shadow, |t| matches!(t, Target::Next));
+            assert_eq!(ui.tap(&mut world, &mut journal, cam, pane, next).unwrap(), Tap::Consumed);
+        }
+        let at = tap_where(&mut shadow, |t| matches!(t, Target::Select(Action::AwakenGrove)));
+        assert_eq!(ui.tap(&mut world, &mut journal, cam, pane, at).unwrap(), Tap::Consumed);
+        let [ox,oy] = cam.origin(pane);
+        let target = [ox+(f32::from(x)+0.5)*cam.pitch(),oy+(f32::from(y)+0.5)*cam.pitch()];
+        let empty = journal.encode();
+        assert_eq!(&empty[..4], b"ABJ8");
+        assert_eq!(ui.tap(&mut world,&mut journal,cam,pane,target).unwrap(), Tap::Consumed);
+        assert!(ui.last_outcome().is_some_and(|o| !o.accepted && o.summary.contains("8 ticks")));
+        assert_eq!(journal.encode(), empty);
+        for _ in 0..8 { journal.advance(&mut world).unwrap(); }
+        let before = world.cell(x,y).unwrap();
+        let unchanged = world.canonical_bytes().unwrap();
+        let abj8 = journal.encode();
+        ui.set_paused(false);
+        assert_eq!(ui.tap(&mut world,&mut journal,cam,pane,target).unwrap(), Tap::Consumed);
+        assert_eq!(journal.encode(), abj8);
+        assert_eq!(world.canonical_bytes().unwrap(), unchanged);
+        ui.set_paused(true);
+        assert_eq!(ui.tap(&mut world,&mut journal,cam,pane,target).unwrap(), Tap::Action(
+            Receipt::GroveAwakened{id, vegetation_spent: AWAKEN_VEGETATION_COST}
+        ));
+        let grown = world.field().unwrap().get(id).unwrap();
+        assert_eq!((grown.tile(), grown.age_ticks(), grown.motion()), ((x,y), 8, FieldMotion::Ground));
+        assert_eq!(world.cell(x,y).unwrap().vegetation_mu, before.vegetation_mu - AWAKEN_VEGETATION_COST);
+        let bytes = journal.encode();
+        assert_eq!(&bytes[..4],b"ABJ9");
+        assert_eq!(ui.tap(&mut world,&mut journal,cam,pane,target).unwrap(), Tap::Consumed);
+        assert_eq!(journal.encode(), bytes);
+        let (cold_journal, mut cold) = Journal::reopen(&bytes).unwrap();
+        assert_eq!(cold_journal.encode(),bytes);
+        assert_eq!(cold.canonical_bytes().unwrap(),world.canonical_bytes().unwrap());
+        let render = |w: &World| {
+            let mut q = Vec::new();
+            assert_eq!(crate::specimen_gallery::append_field(w, page, cam, pane, 1.0, &mut q),1);
+            q
+        };
+        assert_eq!(render(&world),render(&cold));
+        world.advance().unwrap();
+        cold.advance().unwrap();
+        assert_eq!(cold.canonical_bytes().unwrap(),world.canonical_bytes().unwrap());
+    }
+
     #[test]
     fn life_menu_reaches_two_genuine_botanical_stages_and_walks_only_the_mature_actor() {
         use crate::field_specimens::FieldMotion;

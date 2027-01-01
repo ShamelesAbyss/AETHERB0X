@@ -1,14 +1,13 @@
-//! Test-only co-owner proof; no unjournaled production entry point.
-//! An app command can lift this into World only after versioned replay wiring.
+//! Journal-owned preparation and commit for one selected native dormant grove.
 use super::*;
 use eidolith::entropy::{EdgePolicy, EntropyGeometry, EntropyWorld};
 
 const MIN_AGE: u16 = 8;
 const MIN_HEALTH: u8 = 80;
-const VEGETATION_COST: u16 = 40;
+pub(crate) const VEGETATION_COST: u16 = 40;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Reject {
+pub enum AwakenReject {
     Missing,
     Mismatch,
     Stale,
@@ -19,7 +18,7 @@ enum Reject {
 }
 
 #[derive(Debug)]
-struct Plan {
+pub(crate) struct Plan {
     tick: u64,
     side: u16,
     actor: FieldSpecimen,
@@ -37,41 +36,41 @@ fn aligned(owner: &FieldSpecimens, terrain: &EntropyWorld) -> bool {
 }
 
 impl FieldSpecimens {
-    fn stage_awakening(&self, terrain: &EntropyWorld, id: u64, at: Tile) -> Result<Plan, Reject> {
+    pub(crate) fn stage_awakening(&self, terrain: &EntropyWorld, id: u64, at: Tile) -> Result<Plan, AwakenReject> {
         if !aligned(self, terrain) {
-            return Err(Reject::Mismatch);
+            return Err(AwakenReject::Mismatch);
         }
-        let actor = self.entries.get(&id).ok_or(Reject::Missing)?;
+        let actor = self.entries.get(&id).ok_or(AwakenReject::Missing)?;
         if actor.tile() != at
             || actor.entry.kingdom != KingdomId::VerdantWoodlands
             || actor.entry.plan != BodyPlan::BotanicalAmbulatory
             || actor.organism.blueprint.stage != DevelopmentalStage::Dormant
         {
-            return Err(Reject::Mismatch);
+            return Err(AwakenReject::Mismatch);
         }
         let [x, y] = [i32::from(at.0), i32::from(at.1)];
-        let before = terrain.get_cell(x, y).ok_or(Reject::Site)?;
-        let model = admit(actor.entry, &actor.organism).map_err(|_| Reject::Card)?;
+        let before = terrain.get_cell(x, y).ok_or(AwakenReject::Site)?;
+        let model = admit(actor.entry, &actor.organism).map_err(|_| AwakenReject::Card)?;
         if !model.habitat.admits(before) || before.ice_mu != 0 {
-            return Err(Reject::Site);
+            return Err(AwakenReject::Site);
         }
         if actor.age_ticks < MIN_AGE || actor.health < MIN_HEALTH || actor.moved_last {
-            return Err(Reject::NotReady);
+            return Err(AwakenReject::NotReady);
         }
         let mut after = before;
         after.vegetation_mu = before
             .vegetation_mu
             .checked_sub(VEGETATION_COST)
-            .ok_or(Reject::Stock)?;
+            .ok_or(AwakenReject::Stock)?;
         if !model.habitat.admits(after) {
-            return Err(Reject::Stock);
+            return Err(AwakenReject::Stock);
         }
         let mut bp = actor.organism.blueprint.clone();
         bp.stage = DevelopmentalStage::MatureAdult;
-        let card = TraitCard::from_blueprint(&bp).map_err(|_| Reject::Card)?;
+        let card = TraitCard::from_blueprint(&bp).map_err(|_| AwakenReject::Card)?;
         let organism = card.express();
         if admit(actor.entry, &organism).map(|p| p.motion) != Ok(FieldMotion::Ground) {
-            return Err(Reject::Card);
+            return Err(AwakenReject::Card);
         }
         Ok(Plan {
             tick: self.tick,
@@ -84,23 +83,23 @@ impl FieldSpecimens {
         })
     }
 
-    fn commit_awakening(&mut self, terrain: &mut EntropyWorld, plan: Plan) -> Result<(), Reject> {
+    pub(crate) fn commit_awakening(&mut self, terrain: &mut EntropyWorld, plan: Plan) -> Result<(), AwakenReject> {
         if !aligned(self, terrain) || self.tick != plan.tick || self.side != plan.side {
-            return Err(Reject::Stale);
+            return Err(AwakenReject::Stale);
         }
         let Some(actor) = self.entries.get_mut(&plan.actor.id) else {
-            return Err(Reject::Stale);
+            return Err(AwakenReject::Stale);
         };
         let [x, y] = [i32::from(plan.actor.x), i32::from(plan.actor.y)];
         if *actor != plan.actor || terrain.get_cell(x, y) != Some(plan.before) {
-            return Err(Reject::Stale);
+            return Err(AwakenReject::Stale);
         }
         // These are disjoint authority owners. Once checked, native set_cell
         // can only fail before writing (bounds), and actor installation is
         // infallible. Never try rollback by setting terrain twice.
         terrain
             .set_cell(x, y, plan.after)
-            .map_err(|_| Reject::Site)?;
+            .map_err(|_| AwakenReject::Site)?;
         actor.card = plan.next_card;
         actor.organism = plan.next_organism;
         Ok(())
@@ -150,7 +149,7 @@ fn native_awakening_preserves_exact_actor_and_cold_afs1_with_paid_owner_state() 
         .unwrap();
     assert_eq!(
         fields.stage_awakening(&terrain, id, at).unwrap_err(),
-        Reject::NotReady
+        AwakenReject::NotReady
     );
     for tick in 1..=u64::from(MIN_AGE) {
         terrain.step_tick(None).unwrap();
@@ -163,7 +162,7 @@ fn native_awakening_preserves_exact_actor_and_cold_afs1_with_paid_owner_state() 
     assert_eq!(original.motion(), FieldMotion::Rooted);
     assert_eq!(
         fields.stage_awakening(&terrain, id, (9, 8)).unwrap_err(),
-        Reject::Mismatch
+        AwakenReject::Mismatch
     );
     let stage = fields.stage_awakening(&terrain, id, at).unwrap();
     // True native same-tick competing edit; staging must not overwrite it.
@@ -176,13 +175,13 @@ fn native_awakening_preserves_exact_actor_and_cold_afs1_with_paid_owner_state() 
     let field_before_reject = fields.encode();
     assert_eq!(
         fields.commit_awakening(&mut terrain, stage),
-        Err(Reject::Stale)
+        Err(AwakenReject::Stale)
     );
     assert_eq!(terrain.encode_ent1().unwrap(), terrain_before_reject);
     assert_eq!(fields.encode(), field_before_reject);
     assert_eq!(
         fields.stage_awakening(&terrain, id, at).unwrap_err(),
-        Reject::Site
+        AwakenReject::Site
     );
 
     terrain
@@ -197,7 +196,7 @@ fn native_awakening_preserves_exact_actor_and_cold_afs1_with_paid_owner_state() 
         .unwrap();
     assert_eq!(
         fields.stage_awakening(&terrain, id, at).unwrap_err(),
-        Reject::Stock
+        AwakenReject::Stock
     );
     terrain.set_cell(8, 8, legal).unwrap();
     let stage = fields.stage_awakening(&terrain, id, at).unwrap();
@@ -207,7 +206,7 @@ fn native_awakening_preserves_exact_actor_and_cold_afs1_with_paid_owner_state() 
     let after_actor = fields.encode();
     assert_eq!(
         fields.commit_awakening(&mut terrain, other_stage),
-        Err(Reject::Stale)
+        Err(AwakenReject::Stale)
     );
     assert_eq!(terrain.encode_ent1().unwrap(), after_payment);
     assert_eq!(fields.encode(), after_actor);

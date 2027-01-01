@@ -1088,5 +1088,10 @@ mod tests {
     }
 }
 
-#[cfg(test)]
 mod awakening;
+pub use awakening::AwakenReject;
+pub(crate) use awakening::VEGETATION_COST as AWAKEN_VEGETATION_COST;
+
+pub(crate) fn valid_field_id(id: u64) -> bool {
+    (FIRST_ID..u64::MAX).contains(&id)
+}

@@ -116,7 +116,19 @@ public final class WorldSlotsTest {
         byte[] badV1Rule1=header(11L,3);badV1Rule1[15]=1;
         assert WorldSlots.checkpointStatus(badV1Rule1,badV1Rule1.length)==WorldSlots.CheckpointStatus.RECOVERY;
         assert !WorldSlots.canUseLocalCache(badV1Rule1);
-        byte[] unsupported=v8.clone();unsupported[3]='9';
+        byte[] v9=v8.clone();v9[3]='9';v9[28+8]=54;
+        assert WorldSlots.checkpointStatus(v9,v9.length)==WorldSlots.CheckpointStatus.READY;
+        assert !WorldSlots.canUseLocalCache(v9);
+        assert Arrays.equals(WorldSlots.freezePortableBackup(v9),v9);
+        Files.write(reopened.path(beta).toPath(),v9);
+        assert reopened.list().stream().anyMatch(e->e.id.equals(beta)&&!e.recover);
+        assert Arrays.equals(Files.readAllBytes(reopened.path(beta).toPath()),v9);
+        byte[] emptyV9=emptyV8.clone();emptyV9[3]='9';
+        assert WorldSlots.checkpointStatus(emptyV9,emptyV9.length)==WorldSlots.CheckpointStatus.RECOVERY;
+        byte[] wrongRuleV9=v9.clone();wrongRuleV9[15]=0;
+        assert WorldSlots.checkpointStatus(wrongRuleV9,wrongRuleV9.length)==WorldSlots.CheckpointStatus.RECOVERY;
+        assert WorldSlots.checkpointStatus(v9,v9.length-1)==WorldSlots.CheckpointStatus.RECOVERY;
+        byte[] unsupported=v8.clone();unsupported[3]='A';
         Files.write(reopened.path(beta).toPath(),unsupported);
         assert reopened.list().stream().anyMatch(e->e.id.equals(beta)
                 &&e.status==WorldSlots.CheckpointStatus.NEWER_FORMAT&&e.recover);
@@ -160,7 +172,7 @@ public final class WorldSlotsTest {
             try{WorldSlots.readPortableBackup(bad);throw new AssertionError("provider failure accepted");}
             catch(java.io.IOException expected){}
         }
-        byte[] newer=readSource.clone();newer[3]='9';
+        byte[] newer=readSource.clone();newer[3]='A';
         byte[] newerRead=WorldSlots.readPortableBackup(()->new java.io.ByteArrayInputStream(newer));
         assert WorldSlots.checkpointStatus(newerRead,newerRead.length)==WorldSlots.CheckpointStatus.NEWER_FORMAT;
         byte[] partialHeader=WorldSlots.readPortableBackup(()->new java.io.ByteArrayInputStream(new byte[10]));
@@ -174,7 +186,7 @@ public final class WorldSlotsTest {
         byte[] liveSnapshot=header(71L,3);
         byte[] detached=WorldSlots.freezePortableBackup(liveSnapshot);
         assert detached!=null&&detached!=liveSnapshot&&Arrays.equals(detached,liveSnapshot);
-        liveSnapshot[3]='9';
+        liveSnapshot[3]='A';
         assert detached[3]=='1';
         assert WorldSlots.freezePortableBackup(liveSnapshot)==null;
         liveSnapshot[3]='8'; // Wrong marker.
@@ -222,7 +234,7 @@ public final class WorldSlotsTest {
         for(String arg:args){
             Path nativeOutput=Path.of(arg);
             byte[] fromNative=Files.readAllBytes(nativeOutput);
-            assert fromNative[3]>='1'&&fromNative[3]<='8';
+            assert fromNative[3]>='1'&&fromNative[3]<='9';
             assert Arrays.equals(WorldSlots.freezePortableBackup(fromNative),fromNative);
             assert Arrays.equals(WorldSlots.readPortableBackup(()->new java.io.ByteArrayInputStream(fromNative)),fromNative);
             Files.write(reopened.path(beta).toPath(),fromNative);

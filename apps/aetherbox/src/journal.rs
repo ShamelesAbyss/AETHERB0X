@@ -1,4 +1,4 @@
-//! ABJ1/ABJ2/ABJ3/ABJ4/ABJ5/ABJ6/ABJ7/ABJ8 bounded replay saves. Serialization contains world-space accepted
+//! ABJ1/ABJ2/ABJ3/ABJ4/ABJ5/ABJ6/ABJ7/ABJ8/ABJ9 bounded replay saves. Serialization contains world-space accepted
 //! commands, not view state, engine pointers, queued audio or widget actions.
 use crate::{
     bestiary::{BestiaryError, Kind},
@@ -167,6 +167,8 @@ pub enum Command {
         y: u16,
         brush: Brush,
     },
+    /// ABJ9 opcode 54. Operates on the exact existing world-space field actor.
+    AwakenGrove { id: u64, x: u16, y: u16 },
     Summon {
         kind: crate::calamities::CalamityKind,
         x: u16,
@@ -277,6 +279,7 @@ pub enum Receipt {
     Released,
     CalamityBurst(u16),
     MagmaVent(PowerReceipt),
+    GroveAwakened { id: u64, vegetation_spent: u16 },
     Summoned(u32),
     Warded(u16),
     Affliction,
@@ -484,7 +487,7 @@ impl Journal {
         out
     }
 
-    /// Reads a complete bounded ABJ1–ABJ8 history through the existing
+    /// Reads a complete bounded ABJ1–ABJ9 history through the existing
     /// canonical decoder. Does not start a World, execute a tick, authorize
     /// snapshot activation, or substitute for behavioral replay validation.
     pub(crate) fn describe(bytes: &[u8]) -> Result<JournalDescriptor, JournalError> {
@@ -531,13 +534,13 @@ impl Journal {
         if !(HEADER + CHECKSUM..=MAX_BYTES).contains(&bytes.len())
             || !matches!(
                 &bytes[..4],
-                b"ABJ1" | b"ABJ2" | b"ABJ3" | b"ABJ4" | b"ABJ5" | b"ABJ6" | b"ABJ7" | b"ABJ8"
+                b"ABJ1" | b"ABJ2" | b"ABJ3" | b"ABJ4" | b"ABJ5" | b"ABJ6" | b"ABJ7" | b"ABJ8" | b"ABJ9"
             )
         {
             return Err(JournalError::Envelope);
         }
         let ruleset = crate::Ruleset::from_byte(bytes[15]).ok_or(JournalError::Envelope)?;
-        let is_v020 = &bytes[..4] == b"ABJ8";
+        let is_v020 = matches!(&bytes[..4], b"ABJ8" | b"ABJ9");
         if is_v020 != (ruleset == crate::Ruleset::V020) {
             return Err(JournalError::Envelope);
         }
@@ -609,7 +612,7 @@ impl Journal {
             if ruleset == crate::Ruleset::V010
                 && matches!(
                     e.command,
-                    Command::CalamityBurst { .. } | Command::MagmaVent { .. }
+                    Command::CalamityBurst { .. } | Command::MagmaVent { .. } | Command::AwakenGrove { .. }
                 )
             {
                 return Err(JournalError::Envelope);
@@ -634,12 +637,16 @@ impl Journal {
     }
 }
 
-// V020 always writes ABJ8, even for an empty realm. Legacy journals
+// Unchanged V020 histories keep ABJ8; only an accepted awakening promotes
+// the envelope to ABJ9 without changing the simulation ruleset. Legacy journals
 // keep the highest native feature marker justified by their accepted records.
 fn journal_magic(ruleset: crate::Ruleset, entries: &[Entry], imports: usize) -> &'static [u8; 4] {
-    if ruleset == crate::Ruleset::V020
-    {
-        b"ABJ8"
+    if ruleset == crate::Ruleset::V020 {
+        if entries.iter().any(|e| matches!(e.command, Command::AwakenGrove { .. })) {
+            b"ABJ9"
+        } else {
+            b"ABJ8"
+        }
     } else if entries.iter().any(|e| matches!(e.command, Command::Siltweave(_))) {
         b"ABJ7"
     } else if entries.iter().any(|e| matches!(e.command, Command::SetCivicExpansion(_))) {
@@ -900,6 +907,12 @@ fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
                 Err(JournalError::InvalidRecord)
             }
         }
+        Command::AwakenGrove { id, x, y } => {
+            if !crate::field_specimens::valid_field_id(id) {
+                return Err(JournalError::InvalidRecord);
+            }
+            (x, y)
+        }
         Command::MagmaVent { x, y, brush } => {
             if brush.radius > 4 {
                 return Err(JournalError::InvalidRecord);
@@ -1104,6 +1117,13 @@ fn apply(w: &mut World, e: Entry) -> Result<Receipt, JournalError> {
         }
         Command::CalamityBurst { id, dx, dy } => {
             Receipt::CalamityBurst(w.calamity_burst(id, dx, dy)?)
+        }
+        Command::AwakenGrove { id, x, y } => {
+            w.awaken_field_grove(id, x, y)?;
+            Receipt::GroveAwakened {
+                id,
+                vegetation_spent: crate::field_specimens::AWAKEN_VEGETATION_COST,
+            }
         }
         Command::MagmaVent { x, y, brush } => {
             Receipt::MagmaVent(w.apply_magma_vent(x, y, brush.shape, brush.radius, brush.intensity)?)
@@ -1502,6 +1522,10 @@ fn encode_entry(e: Entry) -> [u8; RECORD] {
             out[16..20].copy_from_slice(&id.to_le_bytes());
             (52, 0, 0)
         }
+        Command::AwakenGrove { id, x, y } => {
+            out[16..24].copy_from_slice(&id.to_le_bytes());
+            (54, x, y)
+        }
         Command::MagmaVent { x, y, brush } => {
             out[13] = encode_enum(&SHAPES, brush.shape);
             out[14] = brush.radius;
@@ -1715,6 +1739,7 @@ fn decode_entry(bytes: &[u8]) -> Result<Entry, JournalError> {
             dx: bytes[13] as i8,
             dy: bytes[14] as i8,
         },
+        54 => Command::AwakenGrove { id: u64_at(bytes, 16), x, y },
         53 => Command::MagmaVent {
             x,
             y,
@@ -1951,6 +1976,41 @@ mod tests {
         let end = b.len() - 4;
         let crc = crc32_ieee(&b[..end]);
         b[end..].copy_from_slice(&crc.to_le_bytes());
+    }
+
+    #[test]
+    fn awakening_record_has_conditional_abj9_and_fails_closed_on_old_or_unknown_headers() {
+        let mut journal =
+            Journal::new_with_ruleset(4507, Preset::BoxWorld, 32, crate::Ruleset::V020).unwrap();
+        let prior = journal.encode();
+        assert_eq!(&prior[..4], b"ABJ8");
+        let cmd = Command::AwakenGrove {
+            id: 0x4653_0000_0000_0001,
+            x: 12,
+            y: 4,
+        };
+        journal.entries.push(Entry { tick: 0, command: cmd });
+        let bytes = journal.encode();
+        assert_eq!(&bytes[..4], b"ABJ9");
+        assert_eq!(bytes.len(), prior.len() + RECORD);
+        assert_eq!(bytes[15], 1);
+        assert_eq!(bytes[HEADER + 8], 54);
+        assert_eq!(&bytes[HEADER + 9..HEADER + 13], &[12, 0, 4, 0]);
+        assert_eq!(u64_at(&bytes, HEADER + 16), 0x4653_0000_0000_0001);
+        assert_eq!(Journal::decode(&bytes).unwrap().encode(), bytes);
+        // Structural record is valid, but its exact actor was never founded.
+        assert!(Journal::reopen(&bytes).is_err());
+        for (at, value) in [(3, b'8'), (3, b'A'), (15, 0), (HEADER + 13, 1), (HEADER + 24, 1)] {
+            let mut altered = bytes.clone();
+            altered[at] = value;
+            repair_crc(&mut altered);
+            assert!(Journal::decode(&altered).is_err());
+        }
+        let mut empty_v9 = prior.clone();
+        empty_v9[3] = b'9';
+        repair_crc(&mut empty_v9);
+        assert!(Journal::decode(&empty_v9).is_err());
+        assert_eq!(Journal::decode(&prior).unwrap().encode(), prior);
     }
 
     #[test]

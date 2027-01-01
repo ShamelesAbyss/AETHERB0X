@@ -177,6 +177,7 @@ pub enum WorldError {
     RoadTrafficRejected(road_traffic::RoadError),
     FootbridgeRejected(footbridges::BridgeError),
     FieldRejected(field_specimens::FieldError),
+    GroveAwakening(field_specimens::AwakenReject),
     SettlerRejected(settlers::SettlerError),
     CropRejected(crop_plots::CropError),
     FarmhandRejected(FarmhandError),
@@ -573,6 +574,23 @@ impl World {
             self.field = Some(active);
             Ok(id)
         }
+    }
+
+    /// Native owner for the explicit ABJ9 command; legacy replay never calls it.
+    pub(crate) fn awaken_field_grove(&mut self, id: u64, x: u16, y: u16) -> Result<(), WorldError> {
+        if self.ruleset != Ruleset::V020 || self.population.is_some() {
+            return Err(WorldError::RulesetMismatch);
+        }
+        self.nexus.check_thread_affinity()?;
+        let field = self.field.as_mut().ok_or(WorldError::GroveAwakening(
+            field_specimens::AwakenReject::Missing,
+        ))?;
+        let plan = field
+            .stage_awakening(&self.surface, id, (x, y))
+            .map_err(WorldError::GroveAwakening)?;
+        field
+            .commit_awakening(&mut self.surface, plan)
+            .map_err(WorldError::GroveAwakening)
     }
 
     pub fn crops(&self) -> Option<&crop_plots::CropPlots> {

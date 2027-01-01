@@ -1583,6 +1583,7 @@ impl WorldUi {
         }
         let mut hud = self.hud;
         hud.set_age_cycle_enabled(state.age_cycle().is_some());
+        hud.set_awakening_enabled(state.ruleset() == crate::Ruleset::V020);
         hud.set_civic_expansion_enabled(state.civic_expansion());
         hud.refresh_farmhand_status(state);
         hud.refresh_migrant_status(state);
@@ -1677,6 +1678,7 @@ impl WorldUi {
         {
             self.last_outcome = None;
         }
+        self.hud.set_awakening_enabled(state.ruleset() == crate::Ruleset::V020);
         let hit = self.hud.tap(pane, point[0], point[1]);
         if self.hud.selected() != Action::GuideWildlife {
             self.guided_wildlife = None;
@@ -1848,6 +1850,47 @@ impl WorldUi {
                 return receipt.map(Tap::Action);
             }
             Action::Spawn(kind) => Command::Spawn { x, y, kind },
+            Action::AwakenGrove => {
+                use crate::field_specimens::{AwakenReject, FieldMotion};
+                use crate::journal::{JournalError, Receipt};
+                if !self.paused || !self.scene_page_ready {
+                    self.record_outcome(false, "Pause the realm before awakening a rooted sprout");
+                    return Ok(Tap::Consumed);
+                }
+                let target = state.field().and_then(|field| {
+                    let mut here = field.individuals().filter(|actor| actor.tile() == (x, y));
+                    let actor = here.next()?;
+                    (here.next().is_none() && actor.motion() == FieldMotion::Rooted)
+                        .then(|| actor.id())
+                });
+                let Some(id) = target else {
+                    self.record_outcome(false, "Awaken grove: tap one dormant rooted sprout");
+                    return Ok(Tap::Consumed);
+                };
+                match journal.commit(state, Command::AwakenGrove { id, x, y }) {
+                    Ok(receipt @ Receipt::GroveAwakened { vegetation_spent, .. }) => {
+                        self.record_outcome(true, format!(
+                            "Grove awakened · {vegetation_spent} vegetation used"
+                        ));
+                        return Ok(Tap::Action(receipt));
+                    }
+                    Err(JournalError::World(crate::WorldError::GroveAwakening(reason))) => {
+                        let message = match reason {
+                            AwakenReject::NotReady => "Rooted sprout needs 8 ticks and at least 80 health",
+                            AwakenReject::Stock => "Not enough vegetation to awaken and keep the canopy",
+                            AwakenReject::Site => "Rooted sprout needs a safe, unfrozen canopy",
+                            _ => "Rooted sprout changed; survey it and try again",
+                        };
+                        self.record_outcome(false, message);
+                        return Ok(Tap::Consumed);
+                    }
+                    Err(err) => {
+                        self.record_outcome(false, format!("Awaken grove: {err}"));
+                        return Ok(Tap::Consumed);
+                    }
+                    Ok(_) => unreachable!("awakening command has a single receipt kind"),
+                }
+            }
             Action::DeployField(choice) => {
                 if !self.scene_page_ready {
                     return Ok(Tap::Outside);

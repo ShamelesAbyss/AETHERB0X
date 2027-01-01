@@ -19,7 +19,9 @@ See [the v0.2.1 fix notes](RELEASE_NOTES_v0.2.1.md) and
 
 - Drag **Rain** or **Snow** to preview and steer a weather front before casting.
 - **Walking Grove** in **Life** places a mobile mature woodland organism.
-  **Rooted Sprout** places its stationary dormant form.
+  **Rooted Sprout** places its stationary dormant form. While paused, **Awaken
+  Grove** can mature an eligible rooted sprout in place, using 40 vegetation.
+  Only a successful awakening changes that world's save journal to ABJ9.
 - Paid houses show their foundation, frame, and roof in progress up close.
   Forts visibly crack as they lose health.
 - Drag with **Inspect** to pan even when Brush drag is enabled.

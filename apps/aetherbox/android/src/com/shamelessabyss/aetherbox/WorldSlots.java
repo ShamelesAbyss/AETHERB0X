@@ -45,13 +45,14 @@ final class WorldSlots {
         if(head==null||head.length<28||length<32||length>MAX_JOURNAL||
                 head[0]!='A'||head[1]!='B'||head[2]!='J')return CheckpointStatus.RECOVERY;
         final int version=head[3]&255;
-        if(version=='9')return CheckpointStatus.NEWER_FORMAT;
-        if(version=='8'){
+        if(version=='A')return CheckpointStatus.NEWER_FORMAT;
+        if(version=='8'||version=='9'){
             if((head[14]&255)>=PRESETS.length||head[15]!=1)return CheckpointStatus.RECOVERY;
             long count=0;
             for(int i=0;i<4;i++)count|=((long)head[24+i]&255)<<(8*i);
             final long extra=length-32-count*32;
-            if(count>8192||extra<0||extra%228!=0||extra/228>count)return CheckpointStatus.RECOVERY;
+            if(count>8192||(version=='9'&&count==0)||extra<0||extra%228!=0||extra/228>count)
+                return CheckpointStatus.RECOVERY;
             return CheckpointStatus.READY;
         }
         if(version!='1'&&version!='2'&&version!='3'&&version!='4'&&version!='5'&&version!='6'&&version!='7')return CheckpointStatus.RECOVERY;
