@@ -1007,7 +1007,7 @@ impl StudioAtlas {
                         crate::presentation::woodcut::paint(key)
                     }
                     StudioFrame::CalamityGlint => calamity_glint(),
-                    _ if i >= StudioFrame::DawnHall as usize => crate::presentation::woodcut::paint(key),
+                    _ if i >= StudioFrame::DawnHall as usize => crate::presentation::woodcut::paint_seeded(key, seed),
                     _ => civic(key),
                 }
             };

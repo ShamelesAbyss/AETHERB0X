@@ -9,6 +9,7 @@ mod dormers;
 mod folk;
 mod hedgerow;
 mod heraldry;
+mod landscape;
 mod masonry;
 mod rivetkin;
 mod rotation;
@@ -141,210 +142,6 @@ impl Pen {
         self.line(3, 25, 28, 25, CREAM);
         self.line(3, 26, 28, 26, WOOD);
     }
-    fn tree(&mut self, k: F) {
-        let [base, dark, mid, lit, tip] = match k {
-            F::Cedar => [0x103543, 0x135450, 0x1e8463, 0x65b568, 0xd3e896],
-            F::Cherry => [0x6f3554, 0xb85272, 0xee7d8a, 0xffb9aa, 0xffe9c7],
-            F::CopperBeech => [0x643744, 0xa64932, 0xd97928, 0xfdb33e, 0xffdd65],
-            F::Osier => [0x174450, 0x266050, 0x5b9c61, 0x8fbd59, 0xf0db6f],
-            F::Cypress => [0x103848, 0x144547, 0x197266, 0x4aa86f, 0x91cf72],
-            _ => [0x1f493e, 0x29673c, 0x579547, 0x8fc447, 0xcce756],
-        };
-        self.rect(14, 14, 17, 26, DARK);
-        self.line(15, 18, 15, 25, WOOD);
-        self.line(10, 27, 15, 24, DARK);
-        self.line(16, 24, 20, 26, DARK);
-        self.line(14, 22, 8, 15, BEAM);
-        self.line(17, 22, 21, 18, BEAM);
-        if matches!(k, F::Cypress | F::Cedar) {
-            for tier in (0i32..4).rev() {
-                let w = if k == F::Cypress {
-                    4 + tier / 2
-                } else {
-                    4 + tier * 2
-                };
-                for y in 0..9 {
-                    let r = 1 + y * w / 9;
-                    for x in -r..=r {
-                        let j = 2 + tier * 4 + y + x.abs() % 2;
-                        let shade = if y == 8 {
-                            base
-                        } else if x == -r || y == 0 {
-                            tip
-                        } else if x > 1 {
-                            dark
-                        } else if (x + y * 3 + tier).rem_euclid(4) < 2 {
-                            lit
-                        } else {
-                            mid
-                        };
-                        self.dot(16 + x, j, shade);
-                    }
-                }
-            }
-            return;
-        }
-        for (i, (x, y, r)) in [
-            (11, 16, 7),
-            (20, 16, 7),
-            (16, 17, 6),
-            (8, 12, 5),
-            (23, 12, 5),
-            (17, 12, 7),
-            (12, 9, 6),
-            (20, 8, 5),
-            (15, 6, 5),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            self.oval(x, y, r, r - 1, base);
-            self.oval(x, y - 1, r - 1, r - 2, dark);
-            self.oval(x - 1, y - 2, r - 1, r - 3, mid);
-            self.oval(x - 2, y - 3, r - 2, 2, lit);
-            self.line(x - 3, y - 4, x - 2, y - 4, tip);
-            for j in -2..=2 {
-                let d = ((i as i32) * 3 + j * 5).rem_euclid(4);
-                self.dot(x + j * 2, y - d, if d < 2 { mid } else { tip });
-                if k == F::Osier {
-                    let edge = x + j * 2;
-                    self.line(
-                        edge,
-                        y,
-                        edge,
-                        y + 4 + d,
-                        if j % 2 == 0 { lit } else { dark },
-                    );
-                    self.dot(edge, y + 3 + d, mid);
-                }
-            }
-        }
-    }
-
-    fn mountain(&mut self, k: F) {
-        let snowy = k == F::Glacier;
-        let fields: [(i32, i32, i32, i32); 3] = if k == F::Scree {
-            [(11, 7, 24, 12), (20, 8, 25, 16), (8, 6, 27, 8)]
-        } else if snowy {
-            [(20, 10, 23, 20), (11, 10, 26, 24), (21, 9, 27, 12)]
-        } else {
-            [(9, 8, 24, 16), (17, 11, 26, 24), (22, 8, 27, 14)]
-        };
-        for (x, w, base, h) in fields {
-            for j in 0..h {
-                let left = x - (w * j + j % 3) / h;
-                let right = (x + (w * j + j % 4) / h).min(30);
-                let spine = x - j / 6;
-                let y = base - h + j;
-                for i in left..=right {
-                    let fissure = (i * 13 + y * 7 + i * y) % 11;
-                    let snow =
-                        j < h / if snowy { 2 } else { 4 } + (2 * i + fissure) % 4 && k != F::Scree;
-                    let c = match (snow, i <= spine) {
-                        (true, true) => {
-                            if fissure < 4 {
-                                0xe6ebed
-                            } else {
-                                0xfff8dc
-                            }
-                        }
-                        (true, false) => {
-                            if fissure < 6 {
-                                0x9bb4d6
-                            } else {
-                                0xbad6ec
-                            }
-                        }
-                        (false, true) => {
-                            if i == left {
-                                0xe8cc9e
-                            } else if (i + j / 2) % 4 == 0 {
-                                0x857b79
-                            } else {
-                                0xb0a194
-                            }
-                        }
-                        (false, false) => {
-                            if (i - j / 3).rem_euclid(5) == 0 {
-                                0x414364
-                            } else if fissure < 6 {
-                                0x576184
-                            } else {
-                                0x697592
-                            }
-                        }
-                    };
-                    self.dot(i, y, c);
-                }
-                if j > h / 3 && j % 5 == 0 {
-                    self.line(spine, y, spine + 1, y + 1, 0x393858);
-                }
-            }
-        }
-    }
-
-    fn grove(&mut self, k: F) {
-        if k == F::FirGroup || k == F::Timberline {
-            for (x, base, h) in [(7, 24, 13), (24, 25, 17), (15, 27, 25)] {
-                self.line(x, base, x, base - 6, DARK);
-                for n in (0..h - 3).rev() {
-                    let y = base - h + n;
-                    let span = (1 + n / 3 - n % 4 / 2).clamp(0, 6);
-                    for j in -span..=span {
-                        let c = if k == F::Timberline && n % 5 < 2 {
-                            if j < 1 {
-                                0xfaf2dc
-                            } else {
-                                0x9bc4dc
-                            }
-                        } else if n % 4 == 3 {
-                            0x17354a
-                        } else if j > 0 {
-                            0x1f544f
-                        } else if n % 3 == 0 {
-                            0x9ab659
-                        } else {
-                            0x45865a
-                        };
-                        self.dot(x + j, y + j.abs() / 3, c);
-                    }
-                }
-            }
-            return;
-        }
-        let [dark, mid, lit, tip] = match k {
-            F::RedMaple => [0x5b2d4d, 0xac3441, 0xdf5949, 0xffb36a],
-            F::Mangrove => [0x143d49, 0x21675b, 0x44a569, 0x92e067],
-            _ => [0x183a3d, 0x2d6539, 0x76a646, 0xcae658],
-        };
-        for j in -2..=2i32 {
-            self.line(16 + j, 23, 16 + j * 4, 27 + j.abs() % 2, DARK);
-            self.line(16 + j, 24, 16 + 6 * j, 14 + j.abs(), BEAM);
-        }
-        for (x, y, r) in [
-            (8, 17, 6),
-            (23, 15, 7),
-            (15, 16, 7),
-            (8, 10, 7),
-            (22, 9, 6),
-            (16, 8, 7),
-        ] {
-            self.oval(x, y, r, r - 1, dark);
-            self.oval(x, y - 1, r - 1, r - 2, mid);
-            self.oval(x - 1, y - 2, r - 2, r - 3, lit);
-            self.line(x - 2, y - 4, x + 1, y - 4, tip);
-            for j in -3..=3 {
-                self.dot(
-                    x + j,
-                    y - (j * 3 + x) % 4,
-                    if j % 2 == 0 { mid } else { tip },
-                );
-                if k == F::Mangrove && j % 2 == 0 {
-                    self.line(x + j * 2, y, x + j * 2, y + 5 + (j + x) % 4, lit);
-                }
-            }
-        }
-    }
     fn accent(&mut self, k: F) {
         match k {
             F::SunStar => {
@@ -360,33 +157,6 @@ impl Pen {
             }
             F::Pike => self.pike(),
             F::Standard => self.standard(),
-            F::Crag => {
-                for (x, w, base, h) in [(11, 9, 24, 14), (18, 10, 26, 24), (9, 7, 27, 9)] {
-                    for j in 0..h {
-                        let edge = w * (j + 1) / h;
-                        let seam = x + j / 5;
-                        let cap = j < h / 4;
-                        self.line(
-                            x - edge,
-                            base - h + j,
-                            x + edge,
-                            base - h + j,
-                            if cap { 0x8fb2ce } else { SHALE },
-                        );
-                        self.line(
-                            x - edge,
-                            base - h + j,
-                            seam,
-                            base - h + j,
-                            if cap { 0xfff3d9 } else { 0xaea799 },
-                        );
-                        if j % 4 == 3 && !cap {
-                            self.line(seam, base - h + j, seam + edge / 2, base - h + j, STONE);
-                        }
-                        self.dot(x - edge, base - h + j, 0xecdaab);
-                    }
-                }
-            }
             F::Ripple => {
                 for (x, y, w) in [
                     (4, 16, 6),
@@ -413,6 +183,12 @@ impl Pen {
 }
 
 pub(crate) fn paint(k: F) -> ImageRgba {
+    paint_seeded(k, 0)
+}
+
+pub(crate) fn paint_seeded(k: F, seed: u64) -> ImageRgba {
+    let salt = ((seed as u32) ^ (seed >> 32) as u32)
+        .wrapping_mul(0x85eb_ca77) ^ (k as u32).wrapping_mul(0x7feb_352d);
     let mut p = Pen(ImageRgba::new(INNER, INNER, [0; 4]));
     let i = k as usize;
     if (F::DawnHall as usize..=F::LanternLodge as usize).contains(&i) {
@@ -438,13 +214,14 @@ pub(crate) fn paint(k: F) -> ImageRgba {
             F::Flintskitter => p.skitter(),
             F::FoamCorner => p.bank(0),
             F::CurrentEast | F::CurrentSouth | F::SwellA | F::SwellB => p.swell(k),
-            F::Summit | F::Glacier | F::Scree => p.mountain(k),
-            F::Timberline | F::OldOak | F::FirGroup | F::Mangrove | F::RedMaple => p.grove(k),
+            F::Summit | F::Glacier | F::Scree | F::Crag => p.mountain(k, salt),
+            F::DuneGrass => p.grasses(salt),
+            F::Timberline | F::OldOak | F::FirGroup | F::Mangrove | F::RedMaple => p.tree(k, salt),
             F::StonePad | F::TimberFrame | F::RoofFrame | F::Ruin | F::Citadel => p.site(k),
             F::Clinker => p.sail(),
             F::TimberWagon | F::StoneWagon => p.wagon(k),
             F::Furrows | F::Sprouts | F::Barley | F::Wilt => p.field(k),
-            F::Crown | F::Cedar | F::Cherry | F::CopperBeech | F::Osier | F::Cypress => p.tree(k),
+            F::Crown | F::Cedar | F::Cherry | F::CopperBeech | F::Osier | F::Cypress => p.tree(k, salt),
             _ => p.accent(k),
         }
     }
