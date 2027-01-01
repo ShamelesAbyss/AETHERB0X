@@ -31,6 +31,7 @@ fn neighbors(i: usize, n: usize) -> impl Iterator<Item = usize> {
 #[derive(Default, Clone, Copy)]
 struct Site {
     bed: i32,
+    ridge: i32,
     depth: i32,
     rain: i32,
     grain: i32,
@@ -127,6 +128,27 @@ fn drain(land: &mut [Site], n: usize, family: Preset, key: u64) {
         p.bed = waterline - p.depth;
         p.fresh = p.depth > 0;
     }
+    // Branch substantial lowland mouths into adjacent tidal flats. Both
+    // outlets meet the same sea level and become ordinary flowing cells.
+    if family == Preset::RiverKingdoms {
+        for &i in &order {
+            if !land[i].fresh || head[i] != 0 || flux[i] < 2 * threshold {
+                continue;
+            }
+            let arm = neighbors(i, n)
+                .filter(|&j| {
+                    land[j].depth == 0
+                        && land[j].bed < 22
+                        && neighbors(j, n).any(|k| land[k].depth > 0 && !land[k].fresh)
+                })
+                .min_by_key(|&j| land[j].bed);
+            if let Some(j) = arm {
+                land[j].bed = -8;
+                land[j].depth = 8;
+                land[j].fresh = true;
+            }
+        }
+    }
 }
 
 /// A few real hot vents in high dry rock. Keep the remaining peaks cool
@@ -192,7 +214,12 @@ pub(super) fn build(fp: u64, family: Preset, n: usize) -> Vec<EntropyCell> {
             } else if wet {
                 (sun - 35).clamp(28, 285)
             } else {
-                (sun - h.max(0) * 3 / 5 + p.grain / 107).clamp(-460, 410)
+                let cooling = if ember {
+                    h.max(0) / 4
+                } else {
+                    h.max(0) * 3 / 5
+                };
+                (sun - cooling + p.grain / 107).clamp(-460, 410)
             };
             let moisture = if wet {
                 850
@@ -201,7 +228,13 @@ pub(super) fn build(fp: u64, family: Preset, n: usize) -> Vec<EntropyCell> {
                     - (temp - 225).max(0))
                 .clamp(45, 940)
             };
-            let material = if p.vent || hot || h > 213 + p.grain / 45 {
+            let reef = family == Preset::ShatteredSeas
+                && (1..12).contains(&p.depth)
+                && !p.fresh
+                && p.grain > 300;
+            let material = if ember && !wet && !p.vent && !hot && h > 300 && p.grain > 175 {
+                EntropyMaterial::Rubble
+            } else if reef || p.vent || hot || h > 213 + p.grain / 45 {
                 EntropyMaterial::Stone
             } else if wet || (!bank && ((coast && h < 20) || moisture < 115)) {
                 EntropyMaterial::Sand

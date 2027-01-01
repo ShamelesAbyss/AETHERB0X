@@ -66,9 +66,45 @@ struct Crust {
     blocks: Vec<Plate>,
     cuts: Vec<Plate>,
     islands: Vec<Plate>,
+    plates: Vec<(i32, i32)>,
+    strait: Option<Plate>,
 }
 
 impl Crust {
+    /// A divergent margin remains submerged even when the sampled tide is low.
+    /// Signed squared distances avoid a floating-point Voronoi construction.
+    fn fissure(&self, x: i32, y: i32, width: i32) -> i32 {
+        if let Some(fault) = &self.strait {
+            return (-fault.sample(x, y) * 2).max(
+                self.islands
+                    .iter()
+                    .map(|p| p.sample(x, y))
+                    .max()
+                    .unwrap_or(-4096),
+            );
+        }
+        if self.plates.len() < 2 {
+            return 4096;
+        }
+        let mut first = i32::MAX;
+        let mut second = i32::MAX;
+        let mut length = 0;
+        let mut next = 0;
+        for &(cx, cy) in &self.plates {
+            let (u, v) = ((x - cx).abs(), (y - cy).abs());
+            let d = u * u + v * v;
+            let len = u.max(v) + 3 * u.min(v) / 8;
+            if d < first {
+                (second, first) = (first, d);
+                (next, length) = (length, len);
+            } else if d < second {
+                second = d;
+                next = len;
+            }
+        }
+        (second - first) / (length + next).max(1) - width
+    }
+
     fn sample(&self, x: i32, y: i32) -> i32 {
         let envelope =
             |items: &[Plate]| items.iter().map(|m| m.sample(x, y)).max().unwrap_or(-4096);
@@ -129,7 +165,16 @@ fn structure(r: &mut Stream, family: Preset) -> (Crust, usize) {
                     ));
                 }
             }
-            r.pick(259, 398)
+            for p in &crust.blocks {
+                if crust
+                    .plates
+                    .iter()
+                    .all(|&(x, y)| (x - p.center.0).abs() + (y - p.center.1).abs() > 179)
+                {
+                    crust.plates.push(p.center);
+                }
+            }
+            r.pick(280, 438)
         }
         Preset::DrownedCrown => {
             let basin = shift(center, bearing + 5, r.pick(74, 210));
@@ -184,6 +229,7 @@ fn structure(r: &mut Stream, family: Preset) -> (Crust, usize) {
             let count = r.pick(2, 5);
             for j in 0..count {
                 let o = crust.origin(r, if j == 0 { 454 } else { 617 });
+                crust.plates.push(o);
                 let a = r.pick(0, 23);
                 let radius = if j == 0 {
                     r.pick(416, 645)
@@ -215,6 +261,7 @@ fn structure(r: &mut Stream, family: Preset) -> (Crust, usize) {
         }
         Preset::RiftCoast => {
             let gap = r.pick(56, 222);
+            crust.strait = Some(Plate::new(center, bearing, 3000, gap / 2 + 24));
             for sign in [-1, 1] {
                 let width = r.pick(220, 453);
                 let offset = shift(center, bearing + 6, sign * (width + gap / 2));
@@ -288,6 +335,18 @@ pub(super) fn uplift(key: u64, family: Preset, n: usize) -> Vec<Site> {
     let (crust, cover) = structure(&mut Stream(key, 0), family);
     let mut land = Vec::with_capacity(n * n);
     let mut heights = Vec::with_capacity(n * n);
+    let mut margins = Vec::with_capacity(n * n);
+    let opening = match family {
+        Preset::ShatteredSeas => 49 + (key % 63) as i32,
+        Preset::WanderingContinents => {
+            if key % 5 == 0 {
+                6
+            } else {
+                49 + (key % 124) as i32
+            }
+        }
+        _ => 0,
+    };
     let detail = (2048 / n as i32).max(16);
     for i in 0..n * n {
         let (x, y) = (coord(i % n, n), coord(i / n, n));
@@ -300,6 +359,7 @@ pub(super) fn uplift(key: u64, family: Preset, n: usize) -> Vec<Site> {
         let edge = |v: i32| (v.abs() - 762).max(0).pow(2) / 167;
         let h = crust.sample(u, v) + cut - edge(x) - edge(y);
         heights.push(h);
+        margins.push(crust.fissure(u, v, opening) + cut / 4);
         let grain = noise(DOMAIN_DECOR, 83, 0);
         let rain = if family == Preset::Emberlands {
             325
@@ -309,14 +369,19 @@ pub(super) fn uplift(key: u64, family: Preset, n: usize) -> Vec<Site> {
             + noise(DOMAIN_CLIMATE, 164, 1) / 19;
         // A folded fault line, broken by broad saddles, cuts across plate
         // margins. The grain adds detail at a finer scale than the divides.
-        let fault =
+        let mut fault =
             (980 - (lattice_noise(key, DOMAIN_UPLIFT, u, v, 434, 356, 3) - 2048).abs()).max(0);
+        if let Some(scarp) = &crust.strait {
+            // Uplift parallel to the strait. The same wind-cut saddles that
+            // break the inland spine also leave gaps in the escarpment.
+            fault = fault.max(1200 - (scarp.sample(u, v) + 147).abs() * 7);
+        }
         let pass = (noise(DOMAIN_UPLIFT, 240, 4) + 960).clamp(0, 1950);
         land.push(Site {
             bed: h,
             rain,
             grain,
-            depth: fault * pass / 4250,
+            ridge: fault * pass / 4250,
             ..Site::default()
         });
     }
@@ -324,7 +389,11 @@ pub(super) fn uplift(key: u64, family: Preset, n: usize) -> Vec<Site> {
     // This bounds habitable area even when several plates overlap.
     let rank = heights.len() * (1000 - cover) / 1000;
     let sea = *heights.select_nth_unstable(rank).1;
-    let raw: Vec<_> = land.iter().map(|p| p.bed - sea).collect();
+    let raw: Vec<_> = land
+        .iter()
+        .zip(margins)
+        .map(|(p, gap)| (p.bed - sea).min(gap))
+        .collect();
     for (i, p) in land.iter_mut().enumerate() {
         let h = raw[i];
         let dry = neighbors(i, n).filter(|&j| raw[j] > 0).count();
@@ -338,8 +407,6 @@ pub(super) fn uplift(key: u64, family: Preset, n: usize) -> Vec<Site> {
         } else {
             h
         };
-        let ridge = p.depth;
-        p.depth = 0;
         p.bed = if h <= 0 {
             (h / 3 - (-h - 86).max(0) / 2).clamp(-412, -1)
         } else {
@@ -354,7 +421,7 @@ pub(super) fn uplift(key: u64, family: Preset, n: usize) -> Vec<Site> {
             } else {
                 h * 2 / 5
             };
-            let crest = rise.min(182) + ridge * (h - 19).clamp(0, gain) / gain;
+            let crest = rise.min(182) + p.ridge * (h - 19).clamp(0, gain) / gain;
             (crest + (crest - 350).max(0) * 4).clamp(1, 1090)
         };
     }
