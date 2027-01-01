@@ -51,6 +51,38 @@ impl Visit {
     }
 }
 
+// Field notes refresh only when opened. Survey a different stretch of the
+// live roster each turn, even when a large world has thousands of animals.
+// Rotate within a page on later passes, so a herd never has a fixed leader.
+fn sightings(world: &World, turn: usize) -> Vec<&aetherbox::bestiary::Individual> {
+    const PAGE: usize = 128;
+    let animals = world.bestiary();
+    let n = animals.individuals().len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let pages = (n + PAGE - 1) / PAGE;
+    let start = turn % pages * PAGE;
+    let count = PAGE.min(n - start);
+    let offset = (turn / pages) % count;
+    let mut rows = Vec::with_capacity(3);
+    let page: Vec<_> = animals.individuals().skip(start).take(count).collect();
+    for a in page.iter().copied().cycle().skip(offset).take(count) {
+        if a.health == 0
+            || rows
+                .iter()
+                .any(|b: &&aetherbox::bestiary::Individual| b.kind == a.kind)
+        {
+            continue;
+        }
+        rows.push(a);
+        if rows.len() == 3 {
+            break;
+        }
+    }
+    rows
+}
+
 impl Host {
     pub(super) fn field_notes(&mut self) -> Vec<u8> {
         let w = &self.world;
@@ -91,30 +123,18 @@ impl Host {
                 format!("Follow {farmer} · Farmhand in {village}"),
             );
         }
-        let animals: Vec<_> = w
-            .bestiary()
-            .individuals()
-            .take(128)
-            .filter(|a| a.health > 0)
-            .collect();
-        let mut kinds = Vec::new();
-        for a in animals
-            .iter()
-            .cycle()
-            .skip(turn % animals.len().max(1))
-            .take(animals.len())
-        {
-            if kinds.contains(&a.kind) {
-                continue;
-            }
-            kinds.push(a.kind);
+        for a in sightings(w, turn) {
+            let sight = match w.habitat_signs(a.id) {
+                Some(s) if s.exposed && s.open_exits == 0 => "Trapped",
+                Some(s) if s.exposed => "Exposed",
+                Some(s) if s.nearby_hunters > 0 => "Hunters nearby",
+                Some(_) if a.energy < 200 => "Low energy",
+                _ => "Spotted",
+            };
             add(
                 Visit::Animal(a.id),
-                format!("Follow {} · Spotted at {}, {}", a.kind.label(), a.x, a.y),
+                format!("Follow {} · {sight} at {}, {}", a.kind.label(), a.x, a.y),
             );
-            if kinds.len() == 3 {
-                break;
-            }
         }
         labels.join("\n").into_bytes()
     }
@@ -142,6 +162,30 @@ mod tests {
     use crate::{
         ab_android_action, ab_android_create_sized, ab_android_destroy, own, EVERBLOOM_START,
     };
+
+    #[test]
+    fn field_notes_can_reach_beyond_the_first_128_animals() {
+        let raw = ab_android_create_sized(9181, 0x270a, false, 128);
+        assert!(!raw.is_null());
+        // SAFETY: this test is the sole owner of the newly created host.
+        let host = unsafe { Box::from_raw(raw) };
+        let w = &host.world;
+        let bytes = w.canonical_bytes().unwrap();
+        let ids: Vec<_> = w.bestiary().individuals().map(|a| a.id).collect();
+        assert!(ids.len() > 128);
+        let pages = (ids.len() + 127) / 128;
+        for i in 0..ids.len() {
+            let turn = (i / 128) + pages * (i % 128);
+            let visible = sightings(w, turn);
+            assert_eq!(visible[0].id, ids[i]);
+            assert!(visible.len() <= 3);
+            assert!(visible
+                .iter()
+                .enumerate()
+                .all(|(j, a)| visible[..j].iter().all(|b| b.kind != a.kind)));
+        }
+        assert!(w.canonical_bytes().unwrap() == bytes);
+    }
 
     #[test]
     fn real_time_notes_are_read_only_and_reject_stale_subjects() {
