@@ -198,6 +198,8 @@ impl PresentationCursors {
                 10 => EventKind::SiltSettled,
                 11 => EventKind::SiegeLaunched,
                 12 => EventKind::MagmaOpened,
+                13 => EventKind::FlintBurst,
+                14 => EventKind::CinderBurst,
                 _ => return Err(CursorError::Sound),
             };
             out.sounds.push(SoundEvent {
@@ -232,6 +234,8 @@ fn sound_wire(kind: EventKind) -> (u8, u32, u64) {
         EventKind::SiltSettled => 10,
         EventKind::SiegeLaunched => 11,
         EventKind::MagmaOpened => 12,
+        EventKind::FlintBurst => 13,
+        EventKind::CinderBurst => 14,
         EventKind::Creature {
             species,
             individual,

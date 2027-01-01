@@ -202,19 +202,25 @@ extern "C" JNIEXPORT jbyteArray JNICALL APP(snapshot)(JNIEnv* env,jclass,jlong k
 
 extern "C" JNIEXPORT jint JNICALL APP(newWorld)(JNIEnv*,jclass,jlong key,jlong seed,jint preset,jboolean ecology,jint side) {
     auto* h=host(key);
+    // Negative jint values are status codes; nonnegative values are admitted counts.
+    constexpr jint rejected=-1, atlas_failed=-2, unavailable=-3;
+    if (!h || !h->renderer || h->gallery_pose>=0 || h->fallback_renderer) return unavailable;
     // Rust validates encoded ruleset/preset combinations, including starter IDs.
-    if (!h || h->gallery_pose>=0 || h->fallback_renderer || preset<0) return -1;
+    if (preset<0) return rejected;
     try {
         std::unique_ptr<AppWorld,decltype(&ab_android_destroy)> candidate(
             ab_android_create_sized(static_cast<uint64_t>(seed),static_cast<uint32_t>(preset),
                 ecology==JNI_TRUE,static_cast<uint32_t>(side)),ab_android_destroy);
-        if (!candidate || !uploadAtlas(*h->renderer,candidate.get())) return -1;
+        if (!candidate) return rejected;
+        try {
+            if (!uploadAtlas(*h->renderer,candidate.get())) return atlas_failed;
+        } catch (...) { return atlas_failed; }
         const auto admitted=ab_android_population_count(candidate.get());
         ab_android_destroy(h->world);
         h->world=candidate.release();
         ab_android_scene_ready(h->world,h->scene_ready);
         return static_cast<jint>(admitted);
-    } catch (...) { return -1; }
+    } catch (...) { return rejected; }
 }
 
 extern "C" JNIEXPORT jboolean JNICALL APP(restore)(JNIEnv* env,jclass,jlong key,jbyteArray source) {

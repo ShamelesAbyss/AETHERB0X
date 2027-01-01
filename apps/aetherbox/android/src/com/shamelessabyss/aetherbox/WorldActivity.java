@@ -550,7 +550,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         brushDragEnabled=!brushDragEnabled;
         final boolean enabled=brushDragEnabled;
         work.post(()->{
-            if(!destroyed)announce(enabled?"Brush drag on · Paint, Biome, Rain or Dryspell; pinch to zoom"
+            if(!destroyed)announce(enabled?"Brush drag on · paint, water lines or aim a weather front; pinch to zoom"
                     :"Brush drag off · one finger pans");
         });
     }
@@ -1405,13 +1405,28 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             queueStorage(()->{
                 announce("Creating "+WorldSlots.PRESETS[preset]+"…");
                 final int admitted=newWorld(nativeHost,value,encodedPreset,mass,side);
-                if(admitted<0)throw new IOException("New world rejected");
+                if(keepPreviousWorldOnFailure(admitted))return;
                 activeSlot=null;
                 ++worldRevision;
                 announce(WorldSlots.PRESETS[preset]+" · "+side+" × "+side+" · Seed "+Long.toUnsignedString(value)+
                         (mass?" · Ecology "+admitted+" admitted":"")+" · not saved");
             },"New world failed · previous world kept");
         });
+    }
+
+    static String newWorldFailure(int result) {
+        switch(result) {
+            case -1: return "World generation rejected the request";
+            case -2: return "World generated, but renderer assets could not be loaded";
+            case -3: return "Renderer not ready for a new world";
+            default: return "New world failed";
+        }
+    }
+
+    private boolean keepPreviousWorldOnFailure(int result) {
+        if(result>=0)return false;
+        announce(newWorldFailure(result)+" · previous world kept");
+        return true;
     }
 
     private void showStarterWorlds() {
@@ -1430,7 +1445,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 .setMessage("Open a paused 64 × 64 three-settlement scenario (seed 7433): Verdant timber harbor, Stonekin highland quarry, and Emberborn coastal bastion across a navigable strait with an active Flintskitter calamity. Tap towns to inspect stages, leaders, decisions, and siege readiness. Saved checkpoints stay untouched.")
                 .setPositiveButton("Start paused",(d,which)->queueStorage(()->{
                     final int admitted=newWorld(nativeHost,7433L,8,false,64);
-                    if(admitted<0)throw new IOException("Three Hearths rejected");
+                    if(keepPreviousWorldOnFailure(admitted))return;
                     activeSlot=null;
                     ++worldRevision;
                     announce("Three Hearths · paused · Seed 7433 · inspect towns or press Play");
@@ -1444,7 +1459,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 .setMessage("Open a paused 64 × 64 living ring map. Use Play to watch the ecosystem move and change. Hunting depends on what happens in the world. Your current session is replaced; saved checkpoints stay untouched.")
                 .setPositiveButton("Start paused",(d,which)->queueStorage(()->{
                     final int admitted=newWorld(nativeHost,4507L,7,false,64);
-                    if(admitted<0)throw new IOException("Wildsong rejected");
+                    if(keepPreviousWorldOnFailure(admitted))return;
                     activeSlot=null;
                     ++worldRevision;
                     announce("Wildsong · paused · not saved · Play to watch the ecosystem");
@@ -1458,7 +1473,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 .setMessage("Start a paused 32 × 32 harbor scenario. This replaces only the current unsaved session. Existing saved checkpoints are untouched. It opens paused, with a stocked harbor. The first supply voyage waits for your order.")
                 .setPositiveButton("Start paused",(d,which)->queueStorage(()->{
                     final int admitted=newWorld(nativeHost,3L,6,false,32);
-                    if(admitted<0)throw new IOException("Harbor Pact rejected");
+                    if(keepPreviousWorldOnFailure(admitted))return;
                     activeSlot=null;
                     ++worldRevision;
                     announce("Harbor Pact · paused · not saved · Towns → Supply voyage → Verdant → Emberborn, then Play");

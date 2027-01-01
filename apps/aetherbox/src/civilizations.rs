@@ -4614,3 +4614,7 @@ mod migrant_custody;
 pub use migrant_custody::{
     MigrationError, MigrationPhase, MigrationStatus, MIGRATION_FOOD, MIGRATION_WOOD,
 };
+
+#[cfg(test)]
+#[path = "staged_civic_v020.rs"]
+mod staged_civic_v020;

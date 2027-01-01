@@ -29,6 +29,8 @@ pub enum EventKind {
     SiltSettled,
     SiegeLaunched,
     MagmaOpened,
+    FlintBurst,
+    CinderBurst,
     Creature { species: u32, individual: u64 },
 }
 
@@ -148,6 +150,31 @@ fn play(seed: u64, e: SoundEvent, pan: f32) -> (AudioBusId, Vec<f32>) {
             base ^ 0x5349_4547_4557_414b,
         );
         stamp_stereo(&mut clip, &splash, 62, 0.60);
+        return (AudioBusId::WorldSfx, clip);
+    }
+    if matches!(e.kind, EventKind::FlintBurst | EventKind::CinderBurst) {
+        let base = seed ^ e.id;
+        let mut body = path(pan);
+        let mut accent = body;
+        let (material, tail_material, force, tail_force, ms, tail_ms, offset, domain) =
+            if e.kind == EventKind::FlintBurst {
+                // A bright chipped-stone snap with a short dry rattle.
+                body.brightness = 0.78;
+                accent.brightness = 0.56;
+                (MaterialId::AncientStone, MaterialId::Bark, 1.04, 0.58,
+                 132, 77, 22, 0x464c_494e_545f_5331)
+            } else {
+                // A low volcanic shove followed by a softer fabric-like rush.
+                body.brightness = 0.34;
+                accent.brightness = 0.22;
+                (MaterialId::Volcanic, MaterialId::Fabric, 0.93, 0.76,
+                 256, 170, 41, 0x4349_4e44_4552_5331)
+            };
+        let mut clip = synthesize_modal_impact(material, force, body, ms, base ^ domain);
+        let tail = synthesize_modal_impact(
+            tail_material, tail_force, accent, tail_ms, base ^ domain.rotate_left(19),
+        );
+        stamp_stereo(&mut clip, &tail, offset, 0.52);
         return (AudioBusId::WorldSfx, clip);
     }
     if e.kind == EventKind::MagmaOpened {

@@ -1281,6 +1281,177 @@ mod tests {
     use super::*;
 
     #[test]
+    fn native_weather_drag_authors_one_directional_front_and_replays_the_effect() {
+        use aetherbox::{
+            hud::{Action, Category, Hud, HudHit},
+            powers::Direction,
+            skyfronts::FrontKind,
+            Tool,
+        };
+        const PANE: [u16; 2] = [320, 440];
+
+        fn action(p: *mut Host, op: u32, [x, y]: [f32; 2]) -> i32 {
+            unsafe { ab_android_action(p, PANE[0].into(), PANE[1].into(), op, x, y, 1.) }
+        }
+        fn pick(hud: Hud, finds: impl Fn(Hud) -> bool) -> Option<[f32; 2]> {
+            for y in (220..440).step_by(2) {
+                for x in (4..320).step_by(4) {
+                    let mut probe = hud;
+                    let point = [x as f32, y as f32];
+                    if probe.tap(PANE, point[0], point[1]) == HudHit::Consumed && finds(probe) {
+                        return Some(point);
+                    }
+                }
+            }
+            None
+        }
+        fn button(p: *mut Host, h: &mut Hud, point: [f32; 2]) {
+            assert_eq!(h.tap(PANE, point[0], point[1]), HudHit::Consumed);
+            assert_eq!(action(p, 3, point), 1);
+        }
+        fn front(p: *mut Host, h: &mut Hud, kind: FrontKind) {
+            for _ in 0..8 {
+                if let Some(point) = pick(*h, |h| h.selected() == Action::Skyfront(kind)) {
+                    button(p, h, point);
+                    return;
+                }
+                button(p, h, [268., 364.]); // Real Next on this compact pane.
+            }
+            panic!("weather front {kind:?} not found");
+        }
+        fn save(p: *mut Host) -> Vec<u8> {
+            unsafe {
+                let n = ab_android_save(p, ptr::null_mut(), 0);
+                let mut out = vec![0; n];
+                assert!(n >= 32);
+                assert_eq!(ab_android_save(p, out.as_mut_ptr(), n), n);
+                out
+            }
+        }
+        fn report(p: *mut Host) -> String {
+            unsafe {
+                let n = ab_android_prepare_export(p, LAST_OUTCOME_TEXT);
+                let mut out = vec![0; n];
+                assert!(n > 0);
+                assert_eq!(ab_android_take_export(p, out.as_mut_ptr(), n), n);
+                String::from_utf8(out).unwrap()
+            }
+        }
+
+        let p = ab_android_create_sized(4507, 3 | RULESET_V020_FLAG, false, 64);
+        assert!(!p.is_null());
+        let mut h = Hud::default();
+        h.set_dock_expanded(false);
+        let weather = pick(h, |h| h.category() == Category::Weather).unwrap();
+        button(p, &mut h, weather);
+        front(p, &mut h, FrontKind::Rain);
+
+        let screen = |x: u16, y: u16| [5. * (f32::from(x) + 0.5), 60. + 5. * (f32::from(y) + 0.5)];
+        let eligible = |w: &World, x, y| w.cell(x, y).is_some_and(|c| {
+            c.material.is_solid() && !c.burning && c.lava_mu == 0 && c.ice_mu == 0
+                && c.water_mu < 30_000 && c.temp_d10 > -600
+        });
+        let (x, y) = unsafe {
+            let w = &own(p).unwrap().world;
+            (16..28).flat_map(|y| (6..24).map(move |x| (x, y)))
+                .find(|&(x, y)| eligible(w, x, y) && eligible(w, x+18, y+2))
+                .expect("real solid weather anchors")
+        };
+        let anchor = screen(x, y);
+        let tip = screen(x + 4, y + 1);
+        let original = save(p);
+        assert_eq!(action(p, 6, anchor), 0);
+        assert_eq!(action(p, 7, tip), 0);
+        assert_eq!(save(p), original);
+        assert_eq!(action(p, 8, anchor), paint_gesture::DISCARDED);
+        assert_eq!(report(p), "REJECTED: Drag to another tile to set the front's path");
+        assert_eq!(save(p), original); // Ending where the drag began is not a cast.
+
+        assert_eq!(action(p, 6, anchor), 0);
+        assert_eq!(action(p, 9, anchor), 0);
+        assert_eq!(action(p, 8, tip), paint_gesture::DISCARDED);
+        assert_eq!(action(p, 6, anchor), 0);
+        assert_eq!(action(p, 8, [160., 427.]), paint_gesture::DISCARDED);
+        assert_eq!(action(p, 6, anchor), 0);
+        assert_eq!(unsafe { ab_android_action(p, 320, 442, 8, tip[0], tip[1], 1.) },
+            paint_gesture::DISCARDED);
+        assert_eq!(save(p), original);
+
+        // Invalidating a gesture never writes, but a valid release creates one
+        // native eastbound front, not one front per intermediate sample.
+        assert_eq!(action(p, 6, anchor), 0);
+        assert_eq!(action(p, 7, screen(x + 2, y + 1)), 0);
+        assert_eq!(action(p, 8, tip), paint_gesture::COMMITTED);
+        assert_eq!(report(p), "OK: Rain front: east · 5 strips");
+        assert_eq!(save(p).len(), original.len() + 32);
+        unsafe {
+            let fronts = own(p).unwrap().world.skyfronts().unwrap().fronts();
+            assert_eq!(fronts.len(), 1);
+            assert_eq!(fronts[0].center, (x, y));
+            assert_eq!(fronts[0].direction, Direction::East);
+            assert_eq!(fronts[0].half_width, 1);
+            assert_eq!(fronts[0].remaining, 5);
+        }
+        // Duplicate cast is refused by the authoritative weather owner.
+        let one = save(p);
+        assert_eq!(action(p, 6, anchor), 0);
+        assert_eq!(action(p, 8, tip), paint_gesture::DISCARDED);
+        assert!(report(p).starts_with("REJECTED: Rain front rejected: "));
+        assert_eq!(save(p), one);
+        assert_eq!(action(p, 0, anchor), 1);
+        unsafe {
+            let fronts = own(p).unwrap().world.skyfronts().unwrap();
+            assert_eq!(fronts.fronts()[0].center, (x + 1, y));
+            assert!(fronts.totals().rain_mu > 0);
+        }
+
+        // The new snow path clamps length to the existing HUD's default
+        // six-strip limit instead of promising the distant pointer endpoint.
+        let sx = x + 18;
+        let sy = y + 2;
+        unsafe {
+            let owner = own(p).unwrap();
+            owner.journal.commit(&mut owner.world, Command::Terrain {
+                x: sx, y: sy, tool: Tool::Rain,
+            }).unwrap();
+        }
+        front(p, &mut h, FrontKind::Snow);
+        assert_eq!(action(p, 6, screen(sx, sy)), 0);
+        assert_eq!(action(p, 8, screen(sx + 2, sy - 8)), paint_gesture::COMMITTED);
+        assert_eq!(report(p), "OK: Snow front: north · 6 strips");
+        assert_eq!(action(p, 0, anchor), 1);
+        unsafe { assert!(own(p).unwrap().world.skyfronts().unwrap().totals().chilled_d10 > 0); }
+
+        // A single normal tap still uses the HUD's unchanged preset direction
+        // and full requested lifetime; it remains one normal command.
+        let tapped = save(p);
+        let ordinary = h.skyfront_spec(sx + 10, sy, FrontKind::Snow);
+        assert_eq!(ordinary.direction, Direction::East);
+        assert_eq!(action(p, 3, screen(sx + 10, sy)), 4);
+        assert_eq!(save(p).len(), tapped.len() + 32);
+        unsafe {
+            let fronts = own(p).unwrap().world.skyfronts().unwrap().fronts();
+            let latest = fronts.last().unwrap();
+            assert_eq!(latest.direction, ordinary.direction);
+            assert_eq!(latest.remaining, ordinary.steps);
+            assert_eq!(latest.center, (sx + 10, sy));
+        }
+
+        let bytes = save(p);
+        let (mut cold_j, mut cold_w) = Journal::reopen(&bytes).unwrap();
+        assert_eq!(cold_j.encode(), bytes);
+        for step in 0..=7 {
+            unsafe { assert_eq!(cold_w.canonical_bytes().unwrap(), own(p).unwrap().world.canonical_bytes().unwrap()); }
+            if step != 7 {
+                cold_j.advance(&mut cold_w).unwrap();
+                assert_eq!(action(p, 0, anchor), 1);
+            }
+        }
+        assert!(cold_w.skyfronts().unwrap().fronts().is_empty());
+        unsafe { ab_android_destroy(p); }
+    }
+
+    #[test]
     fn waterline_native_touch_uses_force_point_cells_and_exact_replay() {
         use aetherbox::{
             hud::{Action, Category, Hud, HudHit},

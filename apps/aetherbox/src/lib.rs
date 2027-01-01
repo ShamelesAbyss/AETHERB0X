@@ -1724,7 +1724,25 @@ impl World {
             .calamities
             .burst(id, dx, dy)
             .map_err(WorldError::CalamityRejected)?;
-        self.note_sound(self.side / 2, soundscape::EventKind::Conflict);
+        if count > 0 {
+            if let Some((x, kind)) = self
+                .calamities()
+                .encounters()
+                .iter()
+                .find(|event| event.boss.id == id)
+                .map(|event| {
+                    let kind = match event.kind {
+                        calamities::CalamityKind::Flintskitter => soundscape::EventKind::FlintBurst,
+                        calamities::CalamityKind::Cindercoil => soundscape::EventKind::CinderBurst,
+                    };
+                    (event.boss.x, kind)
+                })
+            {
+                // Use the same fractional native world position as the
+                // accepted formation, not the touch target or map center.
+                self.note_sound_at_world_x(x, kind);
+            }
+        }
         Ok(count)
     }
 
@@ -2047,12 +2065,19 @@ impl World {
     }
 
     fn note_sound(&mut self, x: u16, kind: soundscape::EventKind) {
+        self.note_sound_at_world_x(f32::from(x) + 0.5, kind);
+    }
+
+    fn note_sound_at_world_x(&mut self, x: f32, kind: soundscape::EventKind) {
+        if !x.is_finite() {
+            return;
+        }
         let id = self.next_sound_id;
         self.next_sound_id = self.next_sound_id.saturating_add(1);
         if self.sounds.len() >= soundscape::MAX_EVENTS {
             self.sounds.pop_front();
         }
-        let pan = (f32::from(x) + 0.5) / f32::from(self.side) * 2.0 - 1.0;
+        let pan = (x / f32::from(self.side) * 2.0 - 1.0).clamp(-1.0, 1.0);
         self.sounds.push_back(soundscape::SoundEvent {
             at_ms: 0,
             id,

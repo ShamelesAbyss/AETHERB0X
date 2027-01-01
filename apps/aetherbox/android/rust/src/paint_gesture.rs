@@ -4,6 +4,7 @@ use aetherbox::{
     powers::{BrushShape, Direction, Power},
     paint_stroke::{PaintBatch, PaintStroke},
     presentation::{PaintSelection, WorldUi},
+    skyfronts::{FrontKind, FrontSpec},
     view::Camera,
     Tool, World,
 };
@@ -17,6 +18,8 @@ pub(super) struct Gesture {
     camera: Camera,
     pane: [u16; 2],
     previous: [f32; 2],
+    anchor: [u16; 2],
+    tip: [u16; 2],
     stroke: PaintStroke,
 }
 
@@ -36,6 +39,8 @@ impl Gesture {
             camera,
             pane,
             previous: point,
+            anchor: tile,
+            tip: tile,
             stroke,
         })
     }
@@ -58,13 +63,20 @@ impl Gesture {
             return true;
         }
         self.previous = point;
-        self.stroke.sample((tile[0], tile[1])).is_ok()
+        if self.stroke.sample((tile[0], tile[1])).is_err() {
+            return false;
+        }
+        self.tip = tile;
+        true
     }
 
     pub(super) fn finish(self, journal: &mut Journal, world: &mut World, ui: &mut WorldUi) -> i32 {
         let Ok(batch) = self.stroke.finish() else {
             return DISCARDED;
         };
+        if let PaintSelection::Skyfront(spec) = self.selection {
+            return cast_front(spec, self.anchor, self.tip, journal, world, ui);
+        }
         let report = apply_batch(self.selection, batch, journal, world);
         if let PaintSelection::Waterline { rain, .. } = self.selection {
             let name = if rain { "Rain line" } else { "Dry line" };
@@ -79,6 +91,48 @@ impl Gesture {
             );
         }
         report.status()
+    }
+}
+
+fn cast_front(
+    mut spec: FrontSpec,
+    [x, y]: [u16; 2],
+    [end_x, end_y]: [u16; 2],
+    journal: &mut Journal,
+    world: &mut World,
+    ui: &mut WorldUi,
+) -> i32 {
+    let dx = i32::from(end_x) - i32::from(x);
+    let dy = i32::from(end_y) - i32::from(y);
+    if dx == 0 && dy == 0 {
+        ui.record_outcome(false, "Drag to another tile to set the front's path");
+        return DISCARDED;
+    }
+    // Snap to the dominant cardinal axis, with horizontal winning exact
+    // ties. The native strips include the anchor, hence distance + 1.
+    let (direction, distance, label) = if dx.abs() >= dy.abs() {
+        if dx > 0 { (Direction::East, dx.abs(), "east") }
+        else { (Direction::West, dx.abs(), "west") }
+    } else if dy > 0 {
+        (Direction::South, dy.abs(), "south")
+    } else {
+        (Direction::North, dy.abs(), "north")
+    };
+    spec.x = x;
+    spec.y = y;
+    spec.direction = direction;
+    spec.steps = (distance + 1).min(i32::from(spec.steps)) as u8;
+    let name = match spec.kind { FrontKind::Rain => "Rain front", FrontKind::Snow => "Snow front" };
+    match journal.commit(world, Command::Skyfront(spec)) {
+        Ok(Receipt::Skyfront(_)) => {
+            ui.record_outcome(true, format!("{name}: {label} · {} strips", spec.steps));
+            COMMITTED
+        }
+        Err(error) => {
+            ui.record_outcome(false, format!("{name} rejected: {error}"));
+            DISCARDED
+        }
+        Ok(_) => unreachable!("Skyfront command always yields a skyfront receipt"),
     }
 }
 
@@ -119,6 +173,7 @@ fn apply_batch(
                 tool: Tool::Paint(material),
             },
             PaintSelection::Biome(profile) => Command::Biome { x, y, profile },
+            PaintSelection::Skyfront(_) => continue, // One cast per gesture, never per sample.
             PaintSelection::Waterline { rain, intensity } => Command::Power {
                 x,
                 y,

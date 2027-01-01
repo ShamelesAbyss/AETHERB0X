@@ -218,6 +218,8 @@ fn direct_control_and_burst_work_for_both_flintskitter_and_cindercoil() {
         panic!("expected summoned Cindercoil");
     };
 
+    use aetherbox::soundscape::{synthesize, EventKind};
+    w.take_sound_events(); // Exclude separate summon cues.
     // Unpossessed burst must reject cleanly with zero journal mutation.
     let pre = j.encode();
     assert!(matches!(
@@ -235,6 +237,7 @@ fn direct_control_and_burst_work_for_both_flintskitter_and_cindercoil() {
     ));
     assert_eq!(j.encode(), pre);
 
+    assert!(w.take_sound_events().is_empty());
     // Possess both calamities lawfully and fire cooldown-gated bursts.
     let cinder_start = (
         w.calamities().encounters()[1].boss.x,
@@ -262,6 +265,8 @@ fn direct_control_and_burst_work_for_both_flintskitter_and_cindercoil() {
         "Cindercoil should move west under lawful FlightManeuver steering: {cinder_start:?} -> {cinder_after:?}"
     );
 
+    let flint_x = w.calamities().encounters()[0].boss.x;
+    w.take_sound_events(); // Exclude independent events from the four steps.
     assert_eq!(
         j.commit(&mut w, Command::CalamityBurst { id: cinder, dx: -1, dy: 0 })
             .unwrap(),
@@ -272,6 +277,28 @@ fn direct_control_and_burst_work_for_both_flintskitter_and_cindercoil() {
             .unwrap(),
         Receipt::CalamityBurst(3)
     );
+    let cues = w.take_sound_events();
+    assert_eq!(cues.len(), 2);
+    assert_eq!(cues[0].kind, EventKind::CinderBurst);
+    assert_eq!(cues[1].kind, EventKind::FlintBurst);
+    assert_eq!(cues[0].pan, cinder_after.0 / 48.0 * 2.0 - 1.0);
+    assert_eq!(cues[1].pan, flint_x / 48.0 * 2.0 - 1.0);
+    assert_ne!(cues[0].pan, cues[1].pan);
+    let mut normalized = cues[0];
+    normalized.id = 1;
+    normalized.pan = 0.0;
+    let mut clips = Vec::new();
+    for kind in [EventKind::CinderBurst, EventKind::FlintBurst, EventKind::Conflict] {
+        normalized.kind = kind;
+        let clip = synthesize(88, &[normalized], &[], 360);
+        assert_eq!(clip.len(), 34_560);
+        assert!(clip.iter().any(|s| s.abs() > 0.001));
+        assert!(clip.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+        clips.push(clip);
+    }
+    assert_ne!(clips[0], clips[1]);
+    assert_ne!(clips[0], clips[2]);
+    assert_ne!(clips[1], clips[2]);
     // Cooldown gate rejects immediate second burst.
     let after_burst = j.encode();
     assert!(matches!(
@@ -281,6 +308,7 @@ fn direct_control_and_burst_work_for_both_flintskitter_and_cindercoil() {
         )))
     ));
     assert_eq!(j.encode(), after_burst);
+    assert!(w.take_sound_events().is_empty());
     assert!(w
         .calamities()
         .receipts()
@@ -313,6 +341,7 @@ fn direct_control_and_burst_work_for_both_flintskitter_and_cindercoil() {
     assert_eq!(rj.encode(), saved);
     assert_eq!(rw.canonical_bytes().unwrap(), w.canonical_bytes().unwrap());
     assert_eq!(rw.calamities().state_hash(), w.calamities().state_hash());
+    assert!(rw.take_sound_events().is_empty());
     for _ in 0..8 {
         j.advance(&mut w).unwrap();
         rj.advance(&mut rw).unwrap();

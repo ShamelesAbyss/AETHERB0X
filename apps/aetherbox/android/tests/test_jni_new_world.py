@@ -18,6 +18,7 @@ PRELUDE = r"""
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <initializer_list>
 struct JNIEnv {};
 using jclass = void*;
 using jlong = std::int64_t;
@@ -70,6 +71,14 @@ int main() {
     require(seen == 8 && h.world->request == 8, "starter request changed at JNI");
     require(newWorld(nullptr, nullptr, p, 4507, 3, false, 128) == 0,
             "legacy regular world stopped working");
+    for (jint side : {64, 96, 128}) {
+        for (jint preset = 0; preset < 6; ++preset) {
+            for (jint rules : {0, 0x100}) {
+                require(newWorld(nullptr, nullptr, p, 4507, rules | preset, false, side) == 0
+                        && seen == static_cast<uint32_t>(rules | preset), "regular preset and size matrix");
+            }
+        }
+    }
     const auto* before = h.world;
     require(newWorld(nullptr, nullptr, p, 4507, 0x200, false, 64) == -1,
             "Rust's rejection was not honored");
@@ -80,10 +89,10 @@ int main() {
     require(newWorld(nullptr, nullptr, p, 4507, -1, false, 64) == -1 && calls == count,
             "negative JNI input was forwarded");
     allow_atlas = false;
-    require(newWorld(nullptr, nullptr, p, 4507, 0x101, false, 96) == -1 && h.world == before,
+    require(newWorld(nullptr, nullptr, p, 4507, 0x101, false, 96) == -2 && h.world == before,
             "failed atlas upload replaced the previous world");
     h.fallback_renderer = true;
-    require(newWorld(nullptr, nullptr, p, 4507, 0x101, false, 96) == -1 && h.world == before,
+    require(newWorld(nullptr, nullptr, p, 4507, 0x101, false, 96) == -3 && h.world == before,
             "world changed during renderer recovery");
     ab_android_destroy(h.world);
     std::puts("PASS JNI regular V020, Three Hearths, legacy, and atomic refusal");

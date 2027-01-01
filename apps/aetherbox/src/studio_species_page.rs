@@ -147,10 +147,8 @@ impl SpeciesPage {
         // exactly 512x512. Add transparent bottom rows without a copy.
         image.data.resize(PAGE_SIDE * PAGE_SIDE * 4, 0);
         image.height = PAGE_SIDE;
-        for culture in crate::settlement_architecture::CULTURES {
-            for tier in crate::settlement_architecture::Tier::ALL {
-                let art = crate::settlement_architecture::bake(culture, tier);
-                let [x, y, w, h] = crate::settlement_architecture::rect(culture, tier);
+        let mut pack_architecture =
+            |art: ImageRgba, [x, y, w, h]: [usize; 4]| -> Result<(), PageError> {
                 if (w, h) != (CONTENT, CONTENT)
                     || x < GUTTER
                     || y < GUTTER
@@ -168,7 +166,14 @@ impl SpeciesPage {
                         image.set(x - GUTTER + sx, y - GUTTER + sy, pixel);
                     }
                 }
+                Ok(())
+            };
+        use crate::settlement_architecture as arch;
+        for culture in arch::CULTURES {
+            for tier in arch::Tier::ALL {
+                pack_architecture(arch::bake(culture, tier), arch::rect(culture, tier))?;
             }
+            pack_architecture(arch::bake_annex(culture), arch::annex_rect(culture))?;
         }
         Ok(Self {
             image,
@@ -200,6 +205,14 @@ impl SpeciesPage {
     ) -> FrameRef {
         FrameRef {
             rect: crate::settlement_architecture::rect(culture, tier),
+            pivot_px: crate::settlement_architecture::PIVOT,
+            duration_ms: 0,
+        }
+    }
+
+    pub fn architecture_annex(&self, culture: crate::civilizations::Culture) -> FrameRef {
+        FrameRef {
+            rect: crate::settlement_architecture::annex_rect(culture),
             pivot_px: crate::settlement_architecture::PIVOT,
             duration_ms: 0,
         }
@@ -403,8 +416,22 @@ mod tests {
                 }
             }
         }
+        for culture in crate::settlement_architecture::CULTURES {
+            let f = first.architecture_annex(culture);
+            let exact = crate::settlement_architecture::bake_annex(culture);
+            let [x, y, w, h] = f.rect;
+            assert_eq!(f.pivot_px, crate::settlement_architecture::PIVOT);
+            for yy in y - GUTTER..y + h + GUTTER {
+                for xx in x - GUTTER..x + w + GUTTER {
+                    assert_eq!(
+                        first.image.get(xx, yy),
+                        exact.get(xx.clamp(x, x + w - 1) - x, yy.clamp(y, y + h - 1) - y)
+                    );
+                }
+            }
+        }
         for i in (PACKED_FRAME_COUNT..COLUMNS * COLUMNS)
-            .filter(|i| !(arch_first..arch_first + 15).contains(i))
+            .filter(|i| !(arch_first..arch_first + 20).contains(i))
         {
             let x = i % COLUMNS * SLOT;
             let y = i / COLUMNS * SLOT;

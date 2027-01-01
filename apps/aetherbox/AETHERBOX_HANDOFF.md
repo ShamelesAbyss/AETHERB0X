@@ -630,3 +630,30 @@ fall and moving foam at its foot. It uses native elevation and liquid
 head only as a visual cue. Dry, frozen, lava-covered and counter-head
 neighbors do not receive cascade marks. The bounded LUMEN pass fits
 within the existing wave budget, leaving simulation and saves unchanged.
+
+### Parallel milestone slices (post-v0.2.1)
+
+- **World creation:** separate native-candidate rejection, renderer staging
+  failure, and renderer recovery messages. Failed replacement leaves the
+  current world and shelf slot intact. The JNI host contract and Java mapping
+  have targeted regression checks.
+- **Living visuals:** native Pelagic moves now use a fin stroke, glide and
+  bounded wake derived from real movement, with no added saved state. A real
+  Life-menu spawn, movement, frame difference, and cold replay passed.
+- **Visible town growth:** completed third/fourth houses can add culture-
+  specific annexes at valid owned sites. In-progress construction does not
+  show a completed annex. Atlas guards, visual eligibility and budget tests
+  pass; the paid housing simulation remains separate and unchanged.
+- **God powers:** dragging a Rain/Snow front sets its origin and cardinal
+  direction, with length bounded by the selected force. One drag records one
+  existing native command. Taps keep their previous direction and range.
+  Native input, cancellation, rainfall/chill and exact continuation passed.
+- **Audio:** accepted Flintskitter and Cindercoil bursts use different SONORA
+  effects positioned at the acting boss; rejected or empty bursts stay
+  silent. Native integration and bounded deterministic PCM checks passed.
+  Hardware playback is not established.
+- **Durability:** detached CVX1 fixture round-trips V020 fort damage, pending
+  construction, typed disputes and decisions, including 12 more native
+  steps and pre-install rejection checks. This test-only section is not a
+  complete save or a way past the live replay cap. Staged restore remains
+  disabled for V020 until its other authoritative owners are preserved.

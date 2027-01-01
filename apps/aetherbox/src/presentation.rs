@@ -1221,7 +1221,7 @@ impl Default for WorldUi {
     }
 }
 
-/// Explicit allow-list for repeatable, world-coordinate brush strokes.
+/// Explicit allow-list for world-coordinate brush and directional gestures.
 /// Other single-shot powers and all actor actions remain tap-only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaintSelection {
@@ -1231,6 +1231,7 @@ pub enum PaintSelection {
         rain: bool,
         intensity: crate::powers::Intensity,
     },
+    Skyfront(crate::skyfronts::FrontSpec),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1266,6 +1267,9 @@ impl WorldUi {
                     .brush()
                     .map_or(crate::powers::Intensity::Steady, |brush| brush.intensity),
             }),
+            crate::hud::Action::Skyfront(kind) => {
+                Some(PaintSelection::Skyfront(self.hud.skyfront_spec(0, 0, kind)))
+            }
             _ => None,
         }
     }

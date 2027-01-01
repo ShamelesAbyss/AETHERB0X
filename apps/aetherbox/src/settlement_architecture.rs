@@ -8,6 +8,7 @@ pub const CONTENT: usize = 28;
 pub const GUTTER: usize = 2;
 pub const PIVOT: [f32; 2] = [14., 25.];
 pub const FIRST_SLOT: usize = 208;
+pub const ANNEX_FIRST_SLOT: usize = FIRST_SLOT + 15;
 const COLUMNS: usize = 16;
 const CELL: usize = CONTENT + 2 * GUTTER;
 
@@ -34,6 +35,16 @@ pub const fn slot(culture: Culture, tier: Tier) -> usize {
 }
 pub const fn rect(culture: Culture, tier: Tier) -> [usize; 4] {
     let i = slot(culture, tier);
+    [
+        i % COLUMNS * CELL + GUTTER,
+        i / COLUMNS * CELL + GUTTER,
+        CONTENT,
+        CONTENT,
+    ]
+}
+
+pub const fn annex_rect(culture: Culture) -> [usize; 4] {
+    let i = ANNEX_FIRST_SLOT + culture as usize;
     [
         i % COLUMNS * CELL + GUTTER,
         i / COLUMNS * CELL + GUTTER,
@@ -336,6 +347,117 @@ pub fn bake(culture: Culture, tier: Tier) -> ImageRgba {
     p.0
 }
 
+/// Small original homesteads. The renderer treats these as campus
+/// silhouettes for the native aggregate house count, not addressable buildings.
+pub fn bake_annex(culture: Culture) -> ImageRgba {
+    let mut p = Paint(ImageRgba::new(CONTENT, CONTENT, [0; 4]));
+    p.ellipse(14, 23, 10, 2, [20, 25, 30], 78);
+    match culture {
+        Culture::Dawnfolk => {
+            // Long, thatched croft and an exposed wooden porch.
+            p.house(
+                4,
+                21,
+                15,
+                24,
+                6,
+                [
+                    [177, 148, 101],
+                    [99, 78, 58],
+                    [177, 99, 44],
+                    [105, 58, 33],
+                    [237, 170, 79],
+                ],
+            );
+            p.stroke([6, 15], [14, 10], [222, 143, 66]);
+            p.stroke([11, 16], [16, 12], [222, 143, 66]);
+            p.box_fill(11, 19, 14, 2, [123, 85, 49]);
+            p.box_fill(24, 19, 1, 5, [119, 79, 48]);
+            p.door(15, 23, 3, 5, [173, 123, 72], BLACK);
+        }
+        Culture::Stonekin => {
+            // Low stepped slate lodge, inset doorway and two miner's lamps.
+            p.poly(
+                &[
+                    [3, 23],
+                    [3, 18],
+                    [7, 14],
+                    [9, 11],
+                    [17, 11],
+                    [23, 15],
+                    [25, 20],
+                    [24, 24],
+                ],
+                [78, 97, 104],
+            );
+            p.poly(
+                &[[4, 18], [9, 14], [18, 14], [21, 16], [21, 19], [4, 20]],
+                [139, 156, 153],
+            );
+            p.poly(&[[8, 14], [11, 10], [17, 10], [17, 14]], [182, 194, 170]);
+            p.box_fill(10, 17, 10, 6, [100, 121, 130]);
+            p.door(13, 23, 3, 5, [172, 183, 164], BLACK);
+            p.dot(9, 20, [131, 207, 174], 255);
+            p.dot(19, 20, [131, 207, 174], 255);
+        }
+        Culture::Verdant => {
+            // A little upright living bough with a hanging woven home.
+            p.stroke([7, 24], [8, 6], [138, 105, 65]);
+            p.stroke([8, 23], [9, 7], [110, 79, 50]);
+            p.ellipse(8, 8, 5, 4, [86, 136, 70], 255);
+            p.ellipse(6, 6, 3, 2, [159, 182, 89], 255);
+            p.ellipse(10, 9, 4, 2, [63, 110, 64], 255);
+            p.stroke([9, 11], [19, 13], [167, 132, 72]);
+            p.poly(
+                &[[13, 14], [19, 10], [24, 15], [22, 20], [14, 20], [11, 17]],
+                [112, 151, 81],
+            );
+            p.stroke([14, 18], [23, 17], [167, 145, 85]);
+            p.stroke([16, 20], [20, 23], [173, 121, 68]);
+            p.door(17, 20, 2, 4, [184, 136, 80], BLACK);
+        }
+        Culture::Emberborn => {
+            // Kiln-shaped shelter; copper ribs and framed fired-glass windows.
+            p.poly(
+                &[[4, 23], [6, 16], [12, 13], [17, 14], [20, 18], [23, 23]],
+                [115, 73, 60],
+            );
+            p.poly(
+                &[
+                    [12, 13],
+                    [16, 12],
+                    [20, 14],
+                    [22, 19],
+                    [23, 23],
+                    [18, 21],
+                    [17, 17],
+                ],
+                [56, 45, 52],
+            );
+            p.box_fill(17, 8, 4, 7, [90, 66, 59]);
+            p.box_fill(16, 7, 6, 2, [165, 106, 69]);
+            p.stroke([5, 22], [12, 15], [203, 123, 66]);
+            p.stroke([8, 22], [15, 16], [197, 105, 60]);
+            p.door(11, 23, 3, 5, [164, 86, 52], BLACK);
+            p.box_fill(18, 19, 2, 2, [239, 156, 79]);
+        }
+        Culture::Mycelial => {
+            // Paired asymmetric cap pods rather than a recolored timber roof.
+            p.box_fill(8, 15, 6, 8, [155, 119, 141]);
+            p.box_fill(17, 13, 4, 10, [128, 92, 123]);
+            p.ellipse(10, 13, 7, 4, [145, 79, 137], 255);
+            p.ellipse(8, 12, 4, 2, [204, 125, 174], 255);
+            p.ellipse(20, 11, 5, 4, [104, 67, 123], 255);
+            p.ellipse(19, 10, 3, 2, [170, 109, 166], 255);
+            p.stroke([4, 15], [15, 15], [231, 156, 193]);
+            p.stroke([17, 13], [24, 13], [186, 136, 174]);
+            p.door(9, 23, 3, 5, [215, 141, 166], BLACK);
+            p.dot(20, 17, [167, 217, 180], 255);
+        }
+    }
+    p.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -364,6 +486,35 @@ mod tests {
             }
         }
         assert_eq!(PIVOT, [14., 25.]);
+    }
+
+    #[test]
+    fn campus_annexes_are_deterministic_original_geometry_with_guarded_slots() {
+        let mut seen = Vec::<Vec<bool>>::new();
+        for (i, c) in CULTURES.into_iter().enumerate() {
+            let [x, y, w, h] = annex_rect(c);
+            assert_eq!((y / CELL) * COLUMNS + x / CELL, ANNEX_FIRST_SLOT + i);
+            assert!(x + w + GUTTER <= 512 && y + h + GUTTER <= 512);
+            let img = bake_annex(c);
+            assert_eq!(img, bake_annex(c));
+            let m = mask(&img);
+            assert!(m.iter().filter(|&&a| a).count() >= 50);
+            assert!(
+                m.iter()
+                    .zip(mask(&bake(c, Tier::Hut)))
+                    .filter(|(a, b)| **a != *b)
+                    .count()
+                    > 24
+            );
+            assert!(seen
+                .iter()
+                .all(|p| m.iter().zip(p).filter(|(a, b)| a != b).count() > 24));
+            for u in 0..28 {
+                assert_eq!(img.get(u, 0)[3] + img.get(u, 27)[3], 0);
+                assert_eq!(img.get(0, u)[3] + img.get(27, u)[3], 0);
+            }
+            seen.push(m);
+        }
     }
 
     #[test]
