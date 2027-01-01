@@ -10,6 +10,8 @@ Start a new **Watershed** world, choose size **64**, enter **9181** and leave **
 
 ## Read the landscape
 
+[Follow a juvenile shoal through a drought and find a spotted fawn in the meadow](wildlife.md) · Post-Worldforge development preview.
+
 | [Biomes](terrain.png) | [Prayer circles](speakers.png) | [Aethermire](mire.png) |
 | --- | --- | --- |
 | ![Terrain colors across a wooded island](terrain.png) | ![Four speakers and their followers](speakers.png) | ![Rings identify two separate spills](mire.png) |
