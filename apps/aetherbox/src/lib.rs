@@ -32,6 +32,7 @@ pub mod industry;
 pub mod journal;
 pub mod kinship;
 pub mod lineage;
+pub mod pantheon;
 pub mod living_ambience;
 pub mod local_checkpoint_payload;
 mod migrant_route;

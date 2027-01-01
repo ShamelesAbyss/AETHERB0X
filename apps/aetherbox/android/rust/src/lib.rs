@@ -212,6 +212,7 @@ impl InspectionSubject {
 }
 
 pub struct Host {
+    pantheon: aetherbox::pantheon::Pantheon,
     owner: ThreadId,
     world: World,
     atlas: StudioAtlas,
@@ -303,6 +304,7 @@ pub extern "C" fn ab_android_create_sized(
             let mut ui=WorldUi::compact();
             ui.set_paused(true);
             return Box::into_raw(Box::new(Host {
+            pantheon: Default::default(),
                 owner:thread::current().id(), world, atlas, ui, journal, camera:None, following:None, inspected:None,
                 selected_creature:None,auxiliary_watch:None,prepared_export:Vec::new(),prepared_checkpoint:Vec::new(),paint_gesture:None,passive_pan:None,
             }));
@@ -334,6 +336,7 @@ pub extern "C" fn ab_android_create_sized(
             return ptr::null_mut();
         }
         Box::into_raw(Box::new(Host {
+            pantheon: Default::default(),
             owner: thread::current().id(),
             world,
             atlas,
@@ -370,6 +373,7 @@ pub unsafe extern "C" fn ab_android_reopen(data: *const u8, len: usize) -> *mut 
             return ptr::null_mut();
         };
         Box::into_raw(Box::new(Host {
+            pantheon: Default::default(),
             owner: thread::current().id(),
             world,
             atlas,
@@ -410,6 +414,7 @@ pub unsafe extern "C" fn ab_android_reopen_local(
         ) else { return ptr::null_mut(); };
         let Ok(atlas) = StudioAtlas::bake(world.seed()) else { return ptr::null_mut(); };
         Box::into_raw(Box::new(Host {
+            pantheon: Default::default(),
             owner: thread::current().id(), world, atlas, ui: WorldUi::compact(), journal,
             camera: None, following: None, inspected: None, selected_creature: None, auxiliary_watch: None, prepared_export: Vec::new(),
             prepared_checkpoint: Vec::new(), paint_gesture: None, passive_pan: None,
@@ -593,6 +598,7 @@ pub unsafe extern "C" fn ab_android_prepare_export(p: *mut Host, kind: u32) -> u
             9 => kinship::snapshot(host),
             10 => trade_winds::snapshot(&host.world),
             11 => Some(census::summary(&host.world).into_bytes()),
+            12 => Some(host.pantheon.account(&host.world).into_bytes()),
             HISTORY_CSV => observatory::chronicle_csv(&host.world, CHRONICLE_BYTES)
                 .ok().map(String::into_bytes),
             LAST_OUTCOME_TEXT => host.ui.last_outcome().map(|o| {
@@ -1431,6 +1437,10 @@ pub unsafe extern "C" fn ab_android_action(
             return if action==8 {paint_gesture::DISCARDED} else {0};
         }
         // Presentation-only, with the same owner/surface route as camera inputs.
+        if action == 17 {
+            if !matches!(value, 0.0 | 1.0) { return 0; }
+            return i32::from(host.pantheon.set_listening(&host.world,value==1.0));
+        }
         if action == 10 {
             use aetherbox::political::PoliticalLayer;
             let layer = match value {
@@ -1449,8 +1459,11 @@ pub unsafe extern "C" fn ab_android_action(
         // its camera, tool or presentation context and discard the candidate.
         if action != 0 { host.cancel_touch_drag(); }
         match action {
-            0 => step_status(host.journal.replay_ticks_remaining(), ||
-                host.journal.advance(&mut host.world).is_ok()),
+            0 => step_status(host.journal.replay_ticks_remaining(), || {
+                if host.journal.advance(&mut host.world).is_err(){return false;}
+                host.pantheon.observe(&mut host.world,&mut host.journal);
+                true
+            }),
             1 => {
                 host.camera(pane).pan(side, pane, [x, y]);
                 1
@@ -2502,6 +2515,31 @@ mod tests {
             assert_eq!(host.journal.encode(),journal);
             assert_eq!(step_status(1,||false),STEP_REFUSED);
             assert_eq!(step_status(1,||true),1);
+            ab_android_destroy(owner);
+        }
+    }
+
+    #[test]
+    fn pantheon_session_enters_and_leaves_through_the_live_player(){
+        let owner=ab_android_create_sized(9181,FRONTIER_FLAG|RULESET_V020_FLAG|0x200|9,false,64);
+        assert!(!owner.is_null());
+        unsafe {
+            let step=|op,val|ab_android_action(owner,720,1440,op,0.,0.,val);
+            assert_eq!(step(17,1.),1);
+            for _ in 0..40{assert_eq!(step(0,1.),1);}
+            let size=ab_android_prepare_export(owner,12);
+            assert!((1..=32768).contains(&size));
+            let mut bytes=vec![0;size];
+            assert_eq!(ab_android_take_export(owner,bytes.as_mut_ptr(),size),size);
+            let text=String::from_utf8(bytes).unwrap();
+            assert!(text.starts_with("Awake") && text.contains("Local circles"));
+            assert_eq!(step(17,0.),1);
+            let journal=own(owner).unwrap().journal.encode();
+            let restored=ab_android_reopen(journal.as_ptr(),journal.len());
+            assert!(!restored.is_null());
+            assert!(!own(restored).unwrap().pantheon.listening());
+            assert!(own(owner).unwrap().world.canonical_bytes().unwrap()==own(restored).unwrap().world.canonical_bytes().unwrap());
+            ab_android_destroy(restored);
             ab_android_destroy(owner);
         }
     }
