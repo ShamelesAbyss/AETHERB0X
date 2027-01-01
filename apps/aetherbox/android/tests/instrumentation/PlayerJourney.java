@@ -298,6 +298,11 @@ public final class PlayerJourney extends Instrumentation {
         waitMs(640);
     }
     private int[] inspectPixels(Rect r) {
+        int[] samples=samplePixels(r);
+        check(samples!=null, "World surface is nearly blank");
+        return samples;
+    }
+    private int[] samplePixels(Rect r) {
         Bitmap raw=ui.takeScreenshot();
         check(raw!=null,"Missing screenshot");
         Bitmap b=raw.copy(Bitmap.Config.ARGB_8888,false);
@@ -312,8 +317,7 @@ public final class PlayerJourney extends Instrumentation {
             colors.add(pixel);
         }
         b.recycle();
-        check(colors.size()>15, "World surface is nearly blank");
-        return samples;
+        return colors.size()>15 ? samples : null;
     }
     private void play() {
         press("Play"); expect("Pause simulation");
@@ -383,8 +387,28 @@ public final class PlayerJourney extends Instrumentation {
         results.putString("restore_path",cached?"checkpoint":"replay");
         expect("Vulkan queue accepted");
         results.putLong("load_to_vulkan_ms",now()-started);
-        map();
-        waitMs(600);
+        // Queue acceptance can precede the first composed map by several
+        // frames on SwiftShader. Require the actual pixels on the same map
+        // before tapping controls. Keep the subsequent pixel checks strict.
+        AccessibilityNodeInfo board=node("+World map.");
+        int window=board.getWindowId();
+        long deadline=now()+5_000;
+        int blanks=0;
+        do {
+            AccessibilityNodeInfo root=ui.getRootInActiveWindow();
+            check(root!=null && APP.equals(s(root.getPackageName())) && root.getWindowId()==window,
+                    "Window changed while waiting for the restored map");
+            AccessibilityNodeInfo visible=scan(root,"+World map.");
+            check(visible!=null,"Restored map disappeared");
+            if(samplePixels(bounds(visible))!=null) {
+                results.putLong("load_to_pixels_ms",now()-started);
+                results.putInt("load_blank_frames",blanks);
+                break;
+            }
+            check(now()<deadline,"Restored world surface stayed nearly blank");
+            blanks++;
+            waitMs(160);
+        }while(true);
     }
 
     private byte[] saveBytes(long seed) throws Exception {
