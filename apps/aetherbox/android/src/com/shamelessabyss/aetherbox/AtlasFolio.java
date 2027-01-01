@@ -164,13 +164,15 @@ final class AtlasFolio extends FrameLayout {
         int orientation=wide?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL;
         if(stack.getOrientation()!=orientation)stack.setOrientation(orientation);
         window.setVisibility(shelf?GONE:VISIBLE);
-        int pane=shelf?w:Math.min(w*53/100,Math.max(dp(326),w*36/100));
+        int pane=shelf?w:Math.min(w*53/100,Math.max(dp(304),w*34/100));
         LinearLayout.LayoutParams a=(LinearLayout.LayoutParams)window.getLayoutParams();
         LinearLayout.LayoutParams b=(LinearLayout.LayoutParams)sheet.getLayoutParams();
         if(wide){
             a.width=0;a.height=FULL;a.weight=1;b.width=pane;b.height=FULL;b.weight=0;
         }else{
-            a.width=FULL;a.height=0;a.weight=expanded?.65f:1;
+            // Reserve room for the first crest row on the cover. Smaller
+            // displays and enlarged text still have the full scrollable sheet.
+            a.width=FULL;a.height=0;a.weight=expanded?.65f:.92f;
             b.width=FULL;b.height=0;b.weight=expanded?1.25f:1;
         }
         super.onMeasure(width,height);
@@ -211,6 +213,7 @@ final class AtlasFolio extends FrameLayout {
                 Button resume=action("Continue","Continue",()->host.loadFolioSlot(c));
                 if(c.cover!=null){
                     android.graphics.drawable.BitmapDrawable icon=new android.graphics.drawable.BitmapDrawable(getResources(),c.cover);
+                    icon.setFilterBitmap(false);
                     icon.setBounds(0,0,dp(34),dp(34));resume.setCompoundDrawables(icon,null,null,null);
                     resume.setCompoundDrawablePadding(dp(6));
                 }
@@ -260,7 +263,7 @@ final class AtlasFolio extends FrameLayout {
             space.setMargins(dp(3),dp(5),dp(3),dp(5));
             controls.addView(tile,space);
             if(c.cover!=null){
-                ImageView image=new ImageView(host);image.setImageBitmap(c.cover);
+                ImageView image=new ImageView(host);cardImage(image,c.cover);
                 tile.addView(image,new LinearLayout.LayoutParams(dp(72),dp(72)));
             }
             LinearLayout copy=column();
@@ -290,7 +293,7 @@ final class AtlasFolio extends FrameLayout {
             advanced();
         }else{
             controls.addView(title);controls.addView(summary);
-            if(hasWorld)controls.addView(text("Create replaces unsaved play. Saved worlds stay on your shelf.",13,false));
+            if(hasWorld)controls.addView(text("Create replaces unsaved play.",13,false));
             addRail(families);
             story=text("",14,false);controls.addView(story);
             addRail(scales);size=text("",13,false);controls.addView(size);
@@ -305,6 +308,13 @@ final class AtlasFolio extends FrameLayout {
         if(row.getParent()!=null)((HorizontalScrollView)row.getParent()).removeView(row);
         rail(controls,row);
     }
+    private void cardImage(ImageView v,Bitmap picture){
+        if(picture==null){v.setImageDrawable(null);return;}
+        android.graphics.drawable.BitmapDrawable chart=
+                new android.graphics.drawable.BitmapDrawable(getResources(),picture);
+        chart.setFilterBitmap(false);
+        v.setImageDrawable(chart);
+    }
     private void geography(){
         families.removeAllViews();scales.removeAllViews();
         for(int i=0;i<samples.length;i++){
@@ -314,7 +324,7 @@ final class AtlasFolio extends FrameLayout {
             String label=WorldSlots.PRESETS[7+i];
             card.setContentDescription(label);
             card.setOnClickListener(v->{if(!busy)ask(request.geography(f,request.side));});
-            swatches[i]=new ImageView(host);swatches[i].setImageBitmap(samples[i]);
+            swatches[i]=new ImageView(host);cardImage(swatches[i],samples[i]);
             card.addView(swatches[i],new LinearLayout.LayoutParams(dp(44),dp(44)));
             card.addView(text(label,14,true));
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(AUTO,AUTO);lp.setMargins(dp(2),dp(3),dp(2),dp(3));
@@ -422,7 +432,7 @@ final class AtlasFolio extends FrameLayout {
         summary.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
         story.setText(ForgeChart.STORIES[request.family]);
         int years=Math.min(2048,536870912/(n*n*32));
-        size.setText(n+" × "+n+" tiles   ·   Up to "+years+" civic years per portable save"+
+        size.setText("Portable save   ·   Up to "+years+" civic years"+
                 (n>=128?"\nLarge worlds take longer to run and reopen.":"")+
                 "\nPrivate copies can continue on this device.");
         for(int i=0;i<families.getChildCount();i++){
@@ -434,7 +444,7 @@ final class AtlasFolio extends FrameLayout {
         founders.removeAllViews();
         inhabitants.setText(ready()?shown.sites.length+" founding sites   ·   "+shown.wildlife+" wildlife":"");
         if(ready()){
-            swatches[request.family].setImageBitmap(bitmap(shown));
+            cardImage(swatches[request.family],bitmap(shown));
             for(ForgeChart.Site s:shown.sites){
                 Button b=action(s.town+"\n"+s.species,s.town+" · "+s.species,()->visit(s));
                 android.graphics.drawable.GradientDrawable crest=new GradientDrawable();
@@ -503,7 +513,7 @@ final class AtlasFolio extends FrameLayout {
                 main.post(()->{
                     if(ticket!=serial)return;
                     samples[f]=image;
-                    if(swatches[f]!=null&&f!=request.family)swatches[f].setImageBitmap(image);
+                    if(swatches[f]!=null&&f!=request.family)cardImage(swatches[f],image);
                 });
             });
         }
