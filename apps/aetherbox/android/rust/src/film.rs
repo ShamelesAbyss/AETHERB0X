@@ -12,11 +12,24 @@ const RATE: u32 = 30;
 #[test]
 #[ignore = "writes 12 seconds of host draw packets to a new AETHERBOX_FILM directory"]
 fn landfall_film() -> std::io::Result<()> {
+    record(false)
+}
+
+#[test]
+#[ignore = "writes two time-lapse views of the same Android Frontier to a new AETHERBOX_FILM directory"]
+fn frontier_film() -> std::io::Result<()> {
+    record(true)
+}
+
+fn record(frontier: bool) -> std::io::Result<()> {
     let target =
         std::path::PathBuf::from(std::env::var_os("AETHERBOX_FILM").expect("new capture path"));
     std::fs::create_dir(&target)?;
     let family = std::env::var_os("AETHERBOX_FAMILY_FILM");
-    let p = if let Some(path) = &family {
+    let p = if frontier {
+        assert!(family.is_none(), "Frontier starts from a fresh world");
+        ab_android_create_sized(9181, 0x709, false, 64)
+    } else if let Some(path) = &family {
         let journal = std::fs::read(path)?;
         // SAFETY: the entire immutable journal is live until reopen returns.
         unsafe { ab_android_reopen(journal.as_ptr(), journal.len()) }
@@ -69,66 +82,130 @@ fn landfall_film() -> std::io::Result<()> {
     let mut flags = vec![0; MAX_QUADS];
     let mut record = BufWriter::new(std::fs::File::create(target.join("frames.csv"))?);
     writeln!(record, "frame,tick,quads")?;
+    let mut census = if frontier {
+        action(11, 0., 0., 1.);
+        Some(BufWriter::new(std::fs::File::create(
+            target.join("census.txt"),
+        )?))
+    } else {
+        None
+    };
     let mut zoom = 1.;
-    action(5, 0., 0., 1.);
+    action(5, 0., 0., if frontier { 0. } else { 1. });
     let start = Instant::now();
     for i in 0..FRAMES {
-        // Pace input to allow the real presentation clock to interpolate.
-        let deadline = start + Duration::from_secs_f64(f64::from(i) / f64::from(RATE));
-        thread::sleep(deadline.saturating_duration_since(Instant::now()));
-        if family.is_some() {
-            // Begin with the imported Year 22 world. All moves are normal
-            // Follow actions with the same IDs used by the Android journey.
-            if i % 90 == 0 {
-                let subject = [22, 18, 6, 14][i as usize / 90];
-                action(12, 0., 0., -(subject as f32));
-            }
-            if i % 8 == 7 {
+        let mut frame = i;
+        if let Some(log) = census.as_mut() {
+            // Fixed completed-tick views, not a device frame-rate test.
+            // Frames 0..239 show city growth at one frame per tick.
+            // Frames 240..359 take a second view of ticks 120..239
+            // immediately after their wide shot, with no intervening step.
+            let close = i >= 120 && i % 2 == 1;
+            let tick = if i < 120 { i } else { 120 + (i - 120) / 2 };
+            if !close && tick > 0 {
                 action(0, 0., 0., 0.);
+            }
+            frame = if close { 120 + tick } else { tick };
+            let (span, dx, dy) = if close {
+                (7.5, 1.5, 0.5)
+            } else {
+                (22., 0.5, 2.5)
+            };
+            action(4, 0., 0., 0.);
+            action(2, 480., 480., 64. / span);
+            action(1, dx * EDGE as f32 / span, dy * EDGE as f32 / span, 0.);
+            // SAFETY: this thread owns the host. No ABI call overlaps this read.
+            let world = unsafe { &(*p).world };
+            assert_eq!(world.tick(), u64::from(tick));
+            if !close {
+                let civ = world.civilizations();
+                write!(log, "{} ", census::summary(world))?;
+                for town in civ.towns().iter().filter(|t| t.residents > 0) {
+                    write!(
+                        log,
+                        "town={}:{}@{},{} capital={} protector={:?} ",
+                        town.id,
+                        civ.population(town.id),
+                        town.x,
+                        town.y,
+                        world.capital_of(town.id),
+                        world.protector_of(town.id)
+                    )?;
+                }
+                for army in civ.campaigns() {
+                    write!(
+                        log,
+                        "army={}->{} phase={:?} ruler={} ",
+                        army.origin, army.target, army.phase, army.ruler
+                    )?;
+                    for w in civ
+                        .workers()
+                        .iter()
+                        .filter(|w| w.hp > 0 && army.roster.contains(&w.id))
+                    {
+                        write!(log, "soldier={}@{},{} ", w.id, w.x, w.y)?;
+                    }
+                }
+                writeln!(log)?;
             }
         } else {
-            if i % 4 == 0 {
-                action(0, 0., 0., 0.);
-            }
-            if i == 35 {
-                action(11, 0., 0., 1.);
-            }
-            if (45..=135).contains(&i) {
-                // Touch-equivalent approach to a settlement. The logarithmic
-                // ramp eases in and out at constant perceived magnification.
-                let t = (i - 45) as f32 / 90.;
-                let target_zoom = (64.0f32 / 14.).powf(t * t * (3. - 2. * t));
-                let k = target_zoom / zoom;
-                let half = EDGE as f32 * 0.5;
-                action(2, half, half, k);
-                // Integrating (k-1) per frame while zooming from 64 to 14
-                // visible tiles moves by the full offset at the end of the ramp.
-                let offset =
-                    |tile: u16| (31.5 - f32::from(tile)) * EDGE as f32 / (64. - 14.) * (k - 1.);
-                action(1, offset(x), offset(y), 0.);
-                zoom = target_zoom;
-            }
-            if i == 136 {
-                action(12, 0., 0., id as f32);
-            }
-            if (181..=225).contains(&i) {
-                let t = (i - 181) as f32 / 44.;
-                let target_zoom = (64.0f32 / 14.) * 1.85f32.powf(t * t * (3. - 2. * t));
-                action(2, 480., 480., target_zoom / zoom);
-                zoom = target_zoom;
-            }
-            if (262..=324).contains(&i) {
-                // Pan upstream to the easternmost other settlement.
-                let ease = |t: f32| t * t * (3. - 2. * t);
-                let index = (i - 262) as f32;
-                let delta = ease(index / 62.) - ease((index - 1.).max(0.) / 62.);
-                let scale = EDGE as f32 / 64. * zoom * delta;
-                action(
-                    1,
-                    (f32::from(x) - f32::from(other_x)) * scale,
-                    (f32::from(y) - f32::from(other_y)) * scale,
-                    0.,
-                );
+            // Pace input to allow the real presentation clock to interpolate.
+            let deadline = start + Duration::from_secs_f64(f64::from(i) / f64::from(RATE));
+            thread::sleep(deadline.saturating_duration_since(Instant::now()));
+            if family.is_some() {
+                // Begin with the imported Year 22 world. All moves are normal
+                // Follow actions with the same IDs used by the Android journey.
+                if i % 90 == 0 {
+                    let subject = [22, 18, 6, 14][i as usize / 90];
+                    action(12, 0., 0., -(subject as f32));
+                }
+                if i % 8 == 7 {
+                    action(0, 0., 0., 0.);
+                }
+            } else {
+                if i % 4 == 0 {
+                    action(0, 0., 0., 0.);
+                }
+                if i == 35 {
+                    action(11, 0., 0., 1.);
+                }
+                if (45..=135).contains(&i) {
+                    // Touch-equivalent approach to a settlement. The logarithmic
+                    // ramp eases in and out at constant perceived magnification.
+                    let t = (i - 45) as f32 / 90.;
+                    let target_zoom = (64.0f32 / 14.).powf(t * t * (3. - 2. * t));
+                    let k = target_zoom / zoom;
+                    let half = EDGE as f32 * 0.5;
+                    action(2, half, half, k);
+                    // Integrating (k-1) per frame while zooming from 64 to 14
+                    // visible tiles moves by the full offset at the end of the ramp.
+                    let offset =
+                        |tile: u16| (31.5 - f32::from(tile)) * EDGE as f32 / (64. - 14.) * (k - 1.);
+                    action(1, offset(x), offset(y), 0.);
+                    zoom = target_zoom;
+                }
+                if i == 136 {
+                    action(12, 0., 0., id as f32);
+                }
+                if (181..=225).contains(&i) {
+                    let t = (i - 181) as f32 / 44.;
+                    let target_zoom = (64.0f32 / 14.) * 1.85f32.powf(t * t * (3. - 2. * t));
+                    action(2, 480., 480., target_zoom / zoom);
+                    zoom = target_zoom;
+                }
+                if (262..=324).contains(&i) {
+                    // Pan upstream to the easternmost other settlement.
+                    let ease = |t: f32| t * t * (3. - 2. * t);
+                    let index = (i - 262) as f32;
+                    let delta = ease(index / 62.) - ease((index - 1.).max(0.) / 62.);
+                    let scale = EDGE as f32 / 64. * zoom * delta;
+                    action(
+                        1,
+                        (f32::from(x) - f32::from(other_x)) * scale,
+                        (f32::from(y) - f32::from(other_y)) * scale,
+                        0.,
+                    );
+                }
             }
         }
         // SAFETY: independent initialized arrays, sized for the ABI's maximum.
@@ -143,7 +220,8 @@ fn landfall_film() -> std::io::Result<()> {
             )
         };
         assert!((1..=MAX_QUADS).contains(&n) && flags[..n].contains(&2));
-        let mut output = BufWriter::new(std::fs::File::create(target.join(format!("{i}.abq1")))?);
+        let mut output =
+            BufWriter::new(std::fs::File::create(target.join(format!("{frame}.abq1")))?);
         output.write_all(b"ABQ1")?;
         for v in [EDGE, EDGE, n as u32] {
             output.write_all(&v.to_le_bytes())?;
@@ -156,10 +234,22 @@ fn landfall_film() -> std::io::Result<()> {
         }
         output.flush()?;
         let tick = unsafe { ab_android_tick(p) };
-        writeln!(record, "{i},{tick},{n}")?;
+        writeln!(record, "{frame},{tick},{n}")?;
         if i == FRAMES - 1 {
-            assert_eq!(tick, if family.is_some() { 725 } else { 90 });
+            assert_eq!(
+                tick,
+                if frontier {
+                    239
+                } else if family.is_some() {
+                    725
+                } else {
+                    90
+                }
+            );
         }
+    }
+    if let Some(log) = census.as_mut() {
+        log.flush()?;
     }
     record.flush()
 }
