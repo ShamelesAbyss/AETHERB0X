@@ -34,6 +34,7 @@ public final class PlayerJourney extends Instrumentation {
     private static final String APP = "com.shamelessabyss.aetherbox";
     private String phase, stage;
     private UiAutomation ui;
+    private boolean recoveredLauncher;
     private final Bundle results = new Bundle();
 
     @Override public void onCreate(Bundle arguments) {
@@ -102,12 +103,36 @@ public final class PlayerJourney extends Instrumentation {
             AccessibilityNodeInfo root = ui.getRootInActiveWindow();
             AccessibilityNodeInfo match = scan(root, query);
             if (match != null) return match;
+            if (!recoveredLauncher && "baseline".equals(phase) && quickstep(root)) {
+                // On this disposable API 35 guest, Wait reopens the same
+                // launcher ANR over the baseline. Allow Android to restart
+                // only Quickstep, via its own dialog, once. Never use a
+                // coordinate here that could land on a different window.
+                recoveredLauncher = true;
+                shot("quickstep-stall");
+                stage = "waiting for " + query;
+                root = ui.getRootInActiveWindow();
+                if (quickstep(root)) {
+                    AccessibilityNodeInfo close = scan(root, "=Close app");
+                    if (close == null || !close.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                        throw new AssertionError("Quickstep system control unavailable");
+                    results.putString("launcher", "Quickstep system recovery once");
+                    waitMs(900);
+                }
+                continue;
+            }
             if (!scrolled && now() > deadline - 43_000 && root != null) {
                 scrolled = scrollList(root);
             }
             waitMs(140);
         } while (now() < deadline);
         throw new AssertionError("Missing control or status " + query);
+    }
+    private boolean quickstep(AccessibilityNodeInfo root) {
+        return root != null && "android".equals(s(root.getPackageName()))
+                && (scan(root, "=Quickstep isn't responding") != null
+                    || scan(root, "=Quickstep isn’t responding") != null)
+                && scan(root, "=Wait") != null && scan(root, "=Close app") != null;
     }
     private boolean scrollList(AccessibilityNodeInfo n) {
         if (n == null) return false;
@@ -249,10 +274,12 @@ public final class PlayerJourney extends Instrumentation {
             ByteBuffer b=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
             if(b.getLong(4)!=seed)continue;
             check(found==null,"Ambiguous test slot");
-            check(b.getInt(0)==0x384a4241, "Expected ABJ8"); // A B J 8
+            boolean frontier=seed==9181;
+            check(b.getInt(0)==(frontier?0x464a4241:0x384a4241)
+                    &&(bytes[15]&255)==(frontier?129:1),"Wrong simulation rules in save");
             check(b.getShort(12)==64,"Unexpected world side");
             int commands=b.getInt(24);
-            check(commands>0 && bytes.length==32+commands*32,"Incorrect ABJ8 size");
+            check(commands>0 && bytes.length==32+commands*32,"Incorrect journal size");
             CRC32 crc=new CRC32();crc.update(bytes,0,bytes.length-4);
             check(b.getInt(bytes.length-4)==(int)crc.getValue(),"Save CRC mismatch");
             long tick=b.getLong(16);
@@ -362,6 +389,9 @@ public final class PlayerJourney extends Instrumentation {
         press("Menu");press("Observe fullscreen");
         Rect fullscreen=bounds(node("+Observation mode."));
         check(fullscreen.height()>r.height(),"Observation did not reclaim the rails");
+        expect("Target speed ");
+        expect("Tick ");
+        node("=Fit");
         shot("observe");
         tap(fullscreen.centerX(),fullscreen.centerY());ready();
         save();

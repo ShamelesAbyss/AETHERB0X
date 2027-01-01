@@ -168,7 +168,7 @@ final class FamilyBook {
             int schema = octet(b);
             if (schema != '1' && schema != '2') return null;
             int year = word(b), nameCount = word(b), townCount = word(b), count = b.getInt();
-            if (year == 0 || nameCount > 720 || townCount > 12 || count < 0 || count > 98340)
+            if (year == 0 || nameCount > 720 || townCount > 255 || count < 0 || count > 98340)
                 return null;
             String[] names = new String[nameCount], towns = new String[townCount + 1];
             for (int i = 0; i < nameCount; i++) names[i] = string(b);

@@ -119,7 +119,7 @@ final class LanternBay {
         FamilyBook.Memory event=years.event();
         for(PatternAtlas.Town t:years.towns){
             int x=9+(2*i+1)*(W-18)/(2*n);
-            int size=Math.min(12,(W-18)/(n*2)-1);
+            int size=Math.max(4,Math.min(12,(W-18)/(n*2)-1));
             boolean selected=event!=null&&event.townId==t.id;
             if(selected)to=x;
             if(event!=null&&event.fromId==t.id)from=x;

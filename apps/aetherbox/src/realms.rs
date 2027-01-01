@@ -101,7 +101,7 @@ impl World {
             let mut attackers = BTreeMap::new();
             let mut defenders = 0;
             for w in civ.workers() {
-                if w.hp == 0 || w.x.abs_diff(t.x) + w.y.abs_diff(t.y) > 1 || civ.worker_away(w.id) {
+                if w.hp == 0 || w.x.abs_diff(t.x) + w.y.abs_diff(t.y) > 1 || civ.worker_in_transit(w.id) {
                     continue;
                 }
                 if w.town == t.id {
@@ -193,7 +193,8 @@ impl World {
     fn council_dispatch(&mut self, tick: u64, towns: &[Town]) {
         let turn = (tick / 8 - 1) as usize;
         let a = towns[turn % towns.len()];
-        let mut others: Vec<_> = towns.iter().copied().filter(|b| b.id != a.id).collect();
+        let mut others: Vec<_> = towns.iter().copied().filter(|b| b.id != a.id && self.civilizations.knows(a.id,b.id)).collect();
+        if others.is_empty() {return;}
         others.sort_by_key(|b| (a.x.abs_diff(b.x) + a.y.abs_diff(b.y), b.id));
         let b = others[(turn / towns.len()) % others.len().min(5)];
         let rel = self.civilizations.relation(a.id, b.id);

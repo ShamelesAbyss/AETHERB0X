@@ -28,6 +28,7 @@ mod trade_winds;
 mod omnigenesis_tests;
 #[cfg(test)]
 mod film;
+mod census;
 fn preset_by_index(index:u32) -> Option<Preset> {
     [Preset::Continents, Preset::Archipelago, Preset::Ring, Preset::BoxWorld,
         Preset::Wasteland, Preset::Custom, Preset::Watershed].get(index as usize).copied()
@@ -247,7 +248,7 @@ impl Host {
 
     fn camera(&mut self, pane: [u16; 2]) -> &mut Camera {
         let side = self.world.side();
-        let camera = self.camera.get_or_insert_with(|| Camera::fit(side, pane));
+        let camera = self.camera.get_or_insert_with(|| Camera::explore(side, pane));
         camera.resize(side, pane);
         camera
     }
@@ -279,10 +280,13 @@ pub extern "C" fn ab_android_create_sized(
         // ABJ preset 6. The optional landfall bit only adds ordinary commands.
         let frontier = preset & FRONTIER_FLAG != 0;
         if frontier && ruleset != aetherbox::Ruleset::V020 {return ptr::null_mut();}
-        let preset=preset & !FRONTIER_FLAG;
-        let landfall = preset == (0x200 | RULESET_V020_FLAG | 9);
+        let peaceful=preset & 0x800 != 0;
+        if peaceful && !frontier {return ptr::null_mut();}
+        let preset=preset & !(FRONTIER_FLAG|0x800);
+        let landfall = preset == (0x200 | RULESET_V020_FLAG | 9)
+            || (frontier && (0x300..=0x305).contains(&preset));
         if landfall && ecology { return ptr::null_mut(); }
-        let raw_preset = if landfall { 9 } else { preset & !RULESET_V020_FLAG };
+        let raw_preset = if landfall { preset & 255 } else { preset & !RULESET_V020_FLAG };
         // App-private picker shortcuts, never Preset or portable ABJ codes.
         if (6..=8).contains(&raw_preset) {
             use aetherbox::{harbor_pact,three_hearths,wildsong};
@@ -306,14 +310,16 @@ pub extern "C" fn ab_android_create_sized(
         let Some(preset) = preset_by_index(if raw_preset == 9 {6} else {raw_preset})
             else {return ptr::null_mut()};
         let side = match side { 64 | 96 | 128 => side as u16, 256 if frontier=>256, _ => return ptr::null_mut() };
-        let Ok(mut world) = (if frontier { World::new_frontier(seed,preset,side) }
+        let Ok(mut world) = (if peaceful { World::new_peaceful_frontier(seed,preset,side) }
+                            else if frontier { World::new_frontier(seed,preset,side) }
             else { World::new_with_ruleset(seed, preset, side, ruleset) }) else {
             return ptr::null_mut();
         };
         let Ok(atlas) = StudioAtlas::bake(seed) else {
             return ptr::null_mut();
         };
-        let Ok(mut journal) = (if frontier { Journal::new_frontier(seed,preset,side) }
+        let Ok(mut journal) = (if peaceful { Journal::new_peaceful_frontier(seed,preset,side) }
+                              else if frontier { Journal::new_frontier(seed,preset,side) }
             else { Journal::new_with_ruleset(seed, preset, side, ruleset) }) else {
             return ptr::null_mut();
         };
@@ -586,6 +592,7 @@ pub unsafe extern "C" fn ab_android_prepare_export(p: *mut Host, kind: u32) -> u
             8 => Some(host.directory().into_bytes()),
             9 => kinship::snapshot(host),
             10 => trade_winds::snapshot(&host.world),
+            11 => Some(census::summary(&host.world).into_bytes()),
             HISTORY_CSV => observatory::chronicle_csv(&host.world, CHRONICLE_BYTES)
                 .ok().map(String::into_bytes),
             LAST_OUTCOME_TEXT => host.ui.last_outcome().map(|o| {
@@ -832,7 +839,18 @@ fn inspection_subject(world:&World, anchor_x:u16, anchor_y:u16, watched:Option<I
                 "Unfortified".into()
             };
             let _=write!(out,"\nTown {:?} #{} · {stage}\nResidents: {}  ·  Houses: {} (next: {hw}w/{hs}s)\nReserves: food {}, wood {}, stone {}\nWorkshop: {}  ·  Hunger: {} ticks\nDefense: {fort_label}\n",
-                town.culture,town.id,town.residents,town.houses,town.food,town.wood,town.stone,tier,town.hungry_ticks);
+                town.culture,town.id,civ.population(town.id),civ.house_count(town.id),town.food,town.wood,town.stone,tier,town.hungry_ticks);
+            if world.is_frontier() {
+                let capital=world.capital_of(town.id);
+                let seats=world.realm_size(town.id);
+                if seats>1 {
+                    let name=world.town_name(capital).unwrap_or_else(||format!("#{capital}"));
+                    let _=writeln!(out,"Kingdom of {name} · {seats} towns");
+                }
+                if let Some(lord)=world.protector_of(town.id){
+                    let _=writeln!(out,"Hall held by town #{lord}");
+                }
+            }
             if let Some(leader) = civ.leader(town.id) {
                 let lname = aetherbox::civilizations::worker_name(leader.worker_id, town.culture);
                 let tenure = world.tick().saturating_sub(leader.since_tick);
@@ -1392,7 +1410,7 @@ pub unsafe extern "C" fn ab_android_action(
                 }
             }
             4 => {
-                host.camera = Some(Camera::fit(side, pane));
+                host.camera = Some(Camera::explore(side, pane));
                 1
             }
             5 => {
@@ -1406,6 +1424,16 @@ pub unsafe extern "C" fn ab_android_action(
             12 if value.fract()==0. && value.abs()<=16_777_215. => i32::from(host.navigate(pane,value as i32)),
             13 if (0.0..=2.8).contains(&value) => {
                 host.ui.tool_scale((value>0.).then_some(value));
+                1
+            }
+            // Observation-only double tap. Never route a camera gesture into a
+            // selected power, and leave tracking intact on empty margins.
+            14 if host.ui.observing() => {
+                let Some(tile) = host.camera(pane).hit(side, pane, [x, y]) else {
+                    return 0;
+                };
+                host.following = None;
+                host.camera(pane).focus(side, pane, tile, Some(7.0));
                 1
             }
             _ => 0,
@@ -1458,6 +1486,34 @@ mod tests {
             unsafe { ab_android_destroy(reopened) };
         }
         println!("\nAETHERB0X_NEW_WORLD_HOST_PASS presets=6 save_reopen=exact");
+    }
+
+    #[test]
+    fn observation_focus_pan_and_fit_are_read_only_even_at_corners() {
+        let p = ab_android_create_sized(4507, 3 | RULESET_V020_FLAG, false, 64);
+        assert!(!p.is_null());
+        let pane = [320, 440];
+        let action = |op, x, y, value| unsafe {
+            ab_android_action(p, pane[0].into(), pane[1].into(), op, x, y, value)
+        };
+        let camera = || unsafe { *own(p).unwrap().camera(pane) };
+        let original = camera();
+        let before = unsafe { own(p).unwrap().journal.encode() };
+        assert_eq!(action(14, 2., 62., 1.), 0);
+        assert_eq!(action(11, 0., 0., 1.), 1);
+        assert_eq!(action(14, 2., 2., 1.), 0);
+        assert_eq!(camera(), original);
+        assert_eq!(action(14, 2., 62., 1.), 1);
+        assert_eq!(camera().hit(64, pane, [160., 220.]), Some([0, 0]));
+        assert_eq!(action(1, -4000., -4000., 1.), 1);
+        assert_eq!(camera().hit(64, pane, [160., 220.]), Some([63, 63]));
+        assert_eq!(action(4, 0., 0., 1.), 1);
+        assert_eq!(camera(), original);
+        assert_eq!(action(1, 50., 30., 1.), 1);
+        assert_eq!(camera().hit(64, pane, [210., 250.]), Some([32, 32]));
+        assert_eq!(action(11, 0., 0., 0.), 1);
+        assert_eq!(unsafe { own(p).unwrap().journal.encode() }, before);
+        unsafe { ab_android_destroy(p) };
     }
 
     #[test]

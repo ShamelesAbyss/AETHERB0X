@@ -382,6 +382,12 @@ impl World {
         Ok(w)
     }
 
+    pub fn new_peaceful_frontier(seed: u64, preset: Preset, side: u16) -> Result<Self, WorldError> {
+        let mut w = Self::new_frontier(seed,preset,side)?;
+        w.civilizations.founding_peace();
+        Ok(w)
+    }
+
     pub fn is_frontier(&self) -> bool {
         self.civilizations.is_frontier()
     }
@@ -854,10 +860,10 @@ impl World {
         Ok(())
     }
 
-    fn civic_candidate(&self, at_home: bool) -> Option<(civilizations::Town, u32)> {
+    fn civic_candidates(&self, at_home: bool) -> Vec<(civilizations::Town, u32)> {
         use civilizations::{Relation, MIGRATION_FOOD, MIGRATION_WOOD};
         let civ = &self.civilizations;
-        civ.towns()
+        let mut candidates = civ.towns()
             .iter()
             .filter_map(|town| {
                 let reserve = 2 * u16::from(town.residents);
@@ -891,13 +897,25 @@ impl World {
                             && w.hp >= 70
                             && w.id != leader.worker_id
                             && !civ.worker_away(w.id)
+                            && !civ.is_hauling(w.id)
                             && !assigned.is_some_and(|assignment| assignment.worker == w.id)
                     })
                     .map(|w| w.id)
                     .min()?;
                 Some((*town, worker))
             })
-            .min_by_key(|(town, _)| (std::cmp::Reverse(town.food), town.id))
+            .collect::<Vec<_>>();
+        candidates.sort_unstable_by_key(|(town, _)| (std::cmp::Reverse(town.food), town.id));
+        if self.is_frontier() && !candidates.is_empty() {
+            // Rotate the first survey, so blocked inland halls cannot
+            // monopolise the route budget of distant frontier villages.
+            let first=(self.tick() as usize / 16) % candidates.len();
+            candidates.rotate_left(first);
+            candidates.truncate(4);
+        } else {
+            candidates.truncate(1);
+        }
+        candidates
     }
 
     fn consider_civic_expansion(&mut self, tick: u64) -> Option<u32> {
@@ -938,14 +956,15 @@ impl World {
             }
             return None;
         }
-        if tick == 0 || tick % COUNCIL_INTERVAL != 0 {
+        let interval=if self.is_frontier(){16}else{COUNCIL_INTERVAL};
+        if tick == 0 || tick % interval != 0 {
             return None;
         }
-        if let Some((sponsor, worker)) = self.civic_candidate(true) {
-            // The existing same-tick on-center outcome remains unchanged.
-            return self.survey_civic_expansion(sponsor, worker);
+        for (sponsor, worker) in self.civic_candidates(true) {
+            let launched = self.survey_civic_expansion(sponsor, worker);
+            if launched.is_some() || !self.is_frontier() {return launched;}
         }
-        let (sponsor, worker) = self.civic_candidate(false)?;
+        let (sponsor, worker) = self.civic_candidates(false).into_iter().next()?;
         // No reservation, escrow, transfer, or launch receipt exists yet.
         self.civilizations
             .council_home_step(sponsor.id, worker, |x, y| self.cell(x, y))?;
@@ -959,14 +978,13 @@ impl World {
     }
 
     fn survey_civic_expansion(&mut self, sponsor: civilizations::Town, worker: u32) -> Option<u32> {
-        const MAX_PREVIEWS: usize = 6;
-        // Cheap fixed local survey. Rank by distance and native soil before
-        // requesting six at most of the full bounded civic route previews.
+        let (radius, previews) = if self.is_frontier(){(14i16,16)}else{(9,6)};
+        // Keep surveys within the verified sixteen-edge marching limit.
         let mut sites = Vec::with_capacity(64);
-        for dy in -9i16..=9 {
-            for dx in -9i16..=9 {
+        for dy in -radius..=radius {
+            for dx in -radius..=radius {
                 let span = dx.unsigned_abs() + dy.unsigned_abs();
-                if !(6..=9).contains(&span) {
+                if !(6..=radius as u16).contains(&span) {
                     continue;
                 }
                 let (Some(x), Some(y)) = (
@@ -996,7 +1014,9 @@ impl World {
                     continue;
                 }
                 let non_axial = dx != 0 && dy != 0;
+                let poor = self.is_frontier() && cell.soil_moisture_mu<12 && cell.vegetation_mu<5;
                 sites.push((
+                    poor,
                     span,
                     non_axial,
                     std::cmp::Reverse(cell.soil_moisture_mu),
@@ -1006,7 +1026,7 @@ impl World {
             }
         }
         sites.sort_unstable();
-        for (_, _, _, x, y) in sites.into_iter().take(MAX_PREVIEWS) {
+        for (_, _, _, _, x, y) in sites.into_iter().take(previews) {
             if self.can_launch_migration(sponsor.id, worker, x, y).is_ok() {
                 // Same owner and unchanged terrain, no side effects until
                 // the existing exact paid admission succeeds.

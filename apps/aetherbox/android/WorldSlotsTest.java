@@ -129,6 +129,13 @@ public final class WorldSlotsTest {
         assert WorldSlots.checkpointStatus(wrongRuleV9,wrongRuleV9.length)==WorldSlots.CheckpointStatus.RECOVERY;
         assert WorldSlots.checkpointStatus(v9,v9.length-1)==WorldSlots.CheckpointStatus.RECOVERY;
         byte[] unsupported=v8.clone();unsupported[3]='A';
+        byte[] frontier=v8.clone();frontier[3]='F';frontier[15]=(byte)129;
+        frontier[12]=0;frontier[13]=1;
+        assert WorldSlots.checkpointStatus(frontier,frontier.length)==WorldSlots.CheckpointStatus.READY;
+        assert !WorldSlots.canUseLocalCache(frontier);
+        assert Arrays.equals(frontier,WorldSlots.freezePortableBackup(frontier));
+        frontier[15]=1;
+        assert WorldSlots.checkpointStatus(frontier,frontier.length)==WorldSlots.CheckpointStatus.RECOVERY;
         Files.write(reopened.path(beta).toPath(),unsupported);
         assert reopened.list().stream().anyMatch(e->e.id.equals(beta)
                 &&e.status==WorldSlots.CheckpointStatus.NEWER_FORMAT&&e.recover);

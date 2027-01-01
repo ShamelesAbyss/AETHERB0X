@@ -18,13 +18,19 @@ texture. Flag 2 samples the real procedural surveyor atlas. No stock engine targ
 other app package is changed. The presentation indicator requires a current epoch and
 generation with Vulkan queue acceptance; it is not panel scanout or FPS.
 
-The Android control rail puts **Play**, **−**, **World**, **+**, and **Menu**
-in one row. Open **World → Fit whole map** or hold **−** to fit the board from
-anywhere. Pinching out can frame the world with a margin; pinching in holds the
-point under your fingers unless it reaches a world edge. Deep zoom and pan keep
-the same simulation and exact tile picking. The camera retains its focus and
-proportional zoom when the render area changes, within the new screen's limits.
-**World** also contains save/load and new-world actions; **Menu** contains time
+Hold **−** or choose **World → Fit whole map** to frame the board. Drag to
+bring even a corner tile to the center. Pinch and slide together to keep the
+same spot between your fingers until the camera reaches an edge. Lift either
+finger to continue panning. Folding or rotating retains the camera's focus
+and relative zoom within the new screen's limits.
+
+Tap **Watch** or hold **World** for observation. The map powers fold away.
+Double tap a village to focus, tap **Fit** to see the world again, and tap
+once on the map to restore the tools. The time strip shows the current tick
+and selected speed. Tap **»** to cycle speeds, hold it to choose a speed,
+or tap **1×** for normal time. **Play** and **Pause** work here too.
+The display stays awake while the simulation runs in observation.
+**World** contains save/load and new-world actions. **Menu** contains time
 step, speed, sound, and the other world tools. Tap the top status for details.
 
 The in-world Vulkan tools start folded away, leaving category tabs on the map.
@@ -35,8 +41,9 @@ Android accessibility. Recreated surfaces invalidate touch actions and
 presentation proof. Backgrounding stops simulation and retries. Speed selects 0.5×/1×/2×/5×/20×
 simulation cadence targets, not frame rates. A full step is always authoritative;
 the worker never catches up after a delay and backs off when a tick is expensive.
-Draw requests have a separate lifecycle-gated Choreographer callback with a bounded
-33 ms scheduling interval while playing (not FPS). The shared AEGIS-budgeted
+Draw requests use a separate lifecycle-gated Choreographer callback. Playback
+waits 33 ms between draws. Moving the camera requests the next available frame.
+The shared AEGIS-budgeted
 packet builder interpolates actual resident creature movement; it does not step
 simulation from presentation callbacks.
 

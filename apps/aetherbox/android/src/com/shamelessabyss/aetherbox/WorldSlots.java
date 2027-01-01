@@ -50,7 +50,8 @@ final class WorldSlots {
             boolean frontier=version=='F';
             int side=(head[12]&255)|((head[13]&255)<<8);
             if(frontier && side!=64 && side!=96 && side!=128 && side!=256)return CheckpointStatus.RECOVERY;
-            if((head[14]&255)>=PRESETS.length||(head[15]&255)!=(frontier?129:1))return CheckpointStatus.RECOVERY;
+            int rules=head[15]&255;
+            if((head[14]&255)>=PRESETS.length||(frontier?(rules!=129&&rules!=193):rules!=1))return CheckpointStatus.RECOVERY;
             long count=0;
             for(int i=0;i<4;i++)count|=((long)head[24+i]&255)<<(8*i);
             final long extra=length-32-count*32;
