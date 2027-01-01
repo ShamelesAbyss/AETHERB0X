@@ -6038,11 +6038,70 @@ mod living_bestiary_normal_world_tests {
     }
 
     #[test]
+    fn compact_dock_and_zoomed_corners_keep_their_own_hit_regions() {
+        let (seed, side, preset) = (9181, 64, Preset::ShatteredSeas);
+        let atlas = StudioAtlas::bake(seed).unwrap();
+        let mut world = World::new_dominion(seed, preset, side, false, true).unwrap();
+        let mut journal = Journal::new_dominion(seed, preset, side, false, true).unwrap();
+        let before = (world.canonical_bytes().unwrap(), journal.encode());
+        let mut hud = Hud::default();
+        hud.set_dock_expanded(false);
+        for pane in [[420, 820], [1024, 1000]] {
+            let dock = hud.backing_bounds(pane).unwrap();
+            let center = pane.map(|v| f32::from(v) * 0.5);
+            let button = hud.category_center(pane, Category::Life).unwrap();
+            for corner in [[0, 0], [0, side - 1], [side - 1, 0], [side - 1, side - 1]] {
+                let mut ui = WorldUi::compact();
+                let mut camera = Camera::explore(side, pane);
+                camera.zoom_at(side, pane, center, 1_000.);
+                camera.pan(side, pane, corner.map(|c| if c == 0 { 1e6 } else { -1e6 }));
+                assert_eq!(camera.hit(side, pane, center), Some(corner));
+                // The actual map corners can sit in the middle of a free-edge
+                // viewport. Empty margins must never select the nearest tile.
+                let margin = [
+                    if corner[0] == 0 {
+                        1.
+                    } else {
+                        f32::from(pane[0]) - 1.
+                    },
+                    center[1],
+                ];
+                assert_eq!(camera.hit(side, pane, margin), None);
+                assert_eq!(
+                    ui.tap(&mut world, &mut journal, camera, pane, margin)
+                        .unwrap(),
+                    Tap::Outside
+                );
+                assert_eq!(
+                    ui.dock_bounds(pane),
+                    std::array::from_fn(|i| f32::from(dock[i]) / f32::from(pane[i % 2]))
+                );
+                let packet = ui.frame_at_progress(&world, &atlas, camera, pane, 1.);
+                let [r, g, b] = Category::Life.theme().0;
+                assert!(packet.iter().any(|q| {
+                    [q.tr, q.tg, q.tb, q.ta] == [r, g, b, 0.95]
+                        && q.x0 <= button[0]
+                        && button[0] < q.x1
+                        && q.y0 >= f32::from(dock[1])
+                        && q.y1 <= f32::from(dock[3])
+                }));
+                assert_eq!(
+                    ui.tap(&mut world, &mut journal, camera, pane, button)
+                        .unwrap(),
+                    Tap::Consumed
+                );
+                assert!(ui.dock_bounds(pane)[1] < f32::from(dock[1]) / f32::from(pane[1]));
+            }
+        }
+        assert_eq!((world.canonical_bytes().unwrap(), journal.encode()), before);
+    }
+
+    #[test]
     fn normal_life_buttons_reach_live_poses_and_v020_saves_reopen_without_art_mutations() {
         let pane = [420, 390];
         let (seed, side, preset) = (9181, 64, Preset::Continents);
         let atlas = StudioAtlas::bake(seed).unwrap();
-        assert_eq!((atlas.image.width, atlas.image.height), (288, 1008));
+        atlas.validate().unwrap();
         for action in [
             Action::Spawn(Kind::VerdantStag),
             Action::Spawn(Kind::AbyssShoal),
@@ -6167,6 +6226,13 @@ mod living_bestiary_normal_world_tests {
             let state = w.canonical_bytes().unwrap();
             let packet = ui.world_only_frame_at_progress(&w, &atlas, close, pane, 1.0);
             let uv = atlas.uv(frame);
+            // Use the resident sprite's pixel box independently of the total
+            // atlas width. Auxiliary texture columns must not shift the pose.
+            let [x, y, width, height] = atlas.rect(frame);
+            for (i, n) in [x, y, x + width, y + height].into_iter().enumerate() {
+                let axis = [atlas.image.width, atlas.image.height][i % 2];
+                assert!((uv[i] * axis as f32 - n as f32).abs() < 0.001);
+            }
             assert_eq!(
                 packet
                     .iter()
