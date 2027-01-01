@@ -34,6 +34,7 @@ public final class PlayerJourney extends Instrumentation {
     private static final String APP = "com.shamelessabyss.aetherbox";
     private String phase, stage;
     private UiAutomation ui;
+    private boolean waitedForLauncher;
     private final Bundle results = new Bundle();
 
     @Override public void onCreate(Bundle arguments) {
@@ -102,12 +103,33 @@ public final class PlayerJourney extends Instrumentation {
             AccessibilityNodeInfo root = ui.getRootInActiveWindow();
             AccessibilityNodeInfo match = scan(root, query);
             if (match != null) return match;
+            if (!waitedForLauncher && "+Vulkan queue accepted".equals(query)
+                    && "baseline".equals(phase) && quickstep(root)) {
+                // The API 35 home launcher can stall at first resize. Record
+                // the exact obstruction, then recheck before choosing Wait.
+                // Never close a process or dismiss a player ANR.
+                waitedForLauncher = true;
+                shot("quickstep-stall");
+                stage = "waiting for " + query;
+                root = ui.getRootInActiveWindow();
+                if (quickstep(root)) {
+                    click(scan(root, "=Wait"));
+                    results.putString("launcher", "Quickstep wait once");
+                }
+                continue;
+            }
             if (!scrolled && now() > deadline - 43_000 && root != null) {
                 scrolled = scrollList(root);
             }
             waitMs(140);
         } while (now() < deadline);
         throw new AssertionError("Missing control or status " + query);
+    }
+    private boolean quickstep(AccessibilityNodeInfo root) {
+        return root != null && "android".equals(s(root.getPackageName()))
+                && (scan(root, "=Quickstep isn't responding") != null
+                    || scan(root, "=Quickstep isn’t responding") != null)
+                && scan(root, "=Wait") != null && scan(root, "=Close app") != null;
     }
     private boolean scrollList(AccessibilityNodeInfo n) {
         if (n == null) return false;
