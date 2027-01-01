@@ -122,8 +122,8 @@ jobs:
           avd-name: aetherbox-journey
           emulator-port: 5554
           emulator-boot-timeout: 480
-          emulator-options: -no-window -gpu software -feature Vulkan -noaudio -no-boot-anim -camera-back none -no-snapshot -wipe-data
-          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader -feature Vulkan -noaudio -no-boot-anim -camera-back none -no-snapshot -wipe-data
+          disable-animations: true
           script: ANDROID_SERIAL=emulator-5554 bash apps/aetherbox/android/tests/journey.sh "$RUNNER_TEMP/tests" "$RUNNER_TEMP/evidence"
       - name: Preserve evidence only
         if: always()

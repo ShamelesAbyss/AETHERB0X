@@ -1,4 +1,20 @@
-# Changelog
+# AETHERB0X changelog
+
+## 0.4.0 · First Light · Android build 5
+
+- Watershed and a three-settlement start with autonomous farming, ecological placement, animated coastal water and a replay-derived Chronicle.
+- Expanded camera range, specimen following, a per-slot favorite, fullscreen observation and safer backup imports.
+- Deterministic ARM64 packaging, a separate emulator ABI, Java instrumentation, signed test upgrades and hosted capture. The EIDOLITH v0.8.0 pin remains intact.
+- [Detailed release notes](apps/aetherbox/RELEASE_NOTES_v0.4.0.md) · [Chronicle](docs/first-light/CHRONICLE.md) · [Integration PR](https://github.com/ShamelesAbyss/AETHERB0X/pull/5)
+
+## Earlier Android releases
+
+- [0.3.0 · Living Worlds · build 4](apps/aetherbox/RELEASE_NOTES_v0.3.0.md)
+- [0.2.1 · build 3](apps/aetherbox/RELEASE_NOTES_v0.2.1.md)
+- [0.2.0 · build 2](apps/aetherbox/RELEASE_NOTES_v0.2.0.md)
+- [0.1.0 · build 1](https://github.com/ShamelesAbyss/AETHERB0X/releases/tag/v0.1.0)
+
+# EIDOLITH engine changelog
 
 ## 0.8.0 — Ethelia (The Infinite Bestiary)
 
