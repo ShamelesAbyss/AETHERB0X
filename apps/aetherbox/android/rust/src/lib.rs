@@ -2570,6 +2570,49 @@ mod tests {
         }
     }
 
+    /// Use the player's own founder placement and action interface. Outcomes
+    /// are observations, never required victories or scripted interventions.
+    #[test]
+    #[ignore = "multi-seed native Android player survey"]
+    fn unanswered_petitions_in_ordinary_living_worlds() {
+        for seed in [9181, 7433, 584, 42, 1003, 2106, 9182, 2201] {
+            let owner=ab_android_create_sized(seed,FRONTIER_FLAG|RULESET_V020_FLAG|0x200|9,false,64);
+            if owner.is_null() {
+                println!("seed {seed} could not establish a living world");
+                continue;
+            }
+            unsafe {
+                let step=|op,val| ab_android_action(owner,720,1440,op,0.,0.,val);
+                assert_eq!(step(17,1.),1);
+                let mut previous=0;
+                for _ in 0..640 {
+                    assert_eq!(step(0,1.),1);
+                    let host=own(owner).unwrap();
+                    let tick=host.world.tick();
+                    if tick%4!=0 {continue;}
+                    let report=host.pantheon.account(&host.world);
+                    for line in report.lines().filter(|l|l.starts_with(&format!("Tick {tick} ·"))) {
+                        println!("seed {seed} {line}");
+                        previous+=1;
+                    }
+                }
+                let host=own(owner).unwrap();
+                let data=host.journal.encode();
+                let snapshot=host.world.canonical_bytes().unwrap();
+                let count=host.world.civilizations().workers().len();
+                let towns=host.world.civilizations().towns().len();
+                ab_android_destroy(owner);
+                let recovered=ab_android_reopen(data.as_ptr(),data.len());
+                assert!(!recovered.is_null());
+                let reopened=own(recovered).unwrap();
+                assert_eq!(data,reopened.journal.encode());
+                assert!(snapshot==reopened.world.canonical_bytes().unwrap(),"seed {seed}");
+                ab_android_destroy(recovered);
+                println!("REPLAY OK seed {seed} residents {count} towns {towns} events {previous}");
+            }
+        }
+    }
+
     #[test]
     fn pantheon_session_enters_and_leaves_through_the_live_player(){
         let owner=ab_android_create_sized(9181,FRONTIER_FLAG|RULESET_V020_FLAG|0x200|9,false,64);
