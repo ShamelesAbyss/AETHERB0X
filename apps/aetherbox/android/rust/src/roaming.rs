@@ -9,6 +9,7 @@ enum Subject {
     Resident(u32),
     Town(u32),
     Harvest(u32, u16, u16),
+    Fair(u32),
     Caravan(u32),
     Voyage(u32, u32, u32),
     Beast(u32),
@@ -39,6 +40,7 @@ impl Subject {
                 let t = c.towns().iter().find(|t| t.id == id && t.residents > 0)?;
                 ([t.x, t.y], 14.)
             }
+            Self::Fair(town) => (aetherbox::presentation::harvest::at(w, town)?.center, 6.),
             Self::Harvest(town, x, y) => {
                 c.fields()
                     .iter()
@@ -119,10 +121,10 @@ impl Roaming {
         let c = w.civilizations();
         let route: &[u8] = match self.interest {
             2 => &[8, 6],
-            3 => &[9, 7, 3, 1],
+            3 => &[10, 9, 7, 3, 1],
             4 => &[2, 5],
             5 => &[0, 4],
-            _ => &[0, 1, 2, 8, 3, 4, 5, 6, 9, 7],
+            _ => &[0, 10, 1, 2, 8, 3, 4, 5, 6, 9, 7],
         };
         for _ in route {
             let k = route[self.next];
@@ -168,6 +170,7 @@ impl Roaming {
                     .enumerate()
                     .min_by_key(|(i, _)| i.wrapping_sub(n % 128) % 128)
                     .map(|(_, a)| Wild(a.id)),
+                10 => aetherbox::presentation::harvest::latest(w).map(|fair| Fair(fair.town)),
                 8 => aetherbox::presentation::garden_view(w, atlas, n).map(Garden),
                 9 => w.family_history().and_then(|(_, events)| {
                     let births = events.iter().rev().take(64).filter_map(|e| match e.change {
@@ -343,5 +346,63 @@ mod tests {
             assert!(before == h.world.canonical_bytes().unwrap());
             ab_android_destroy(p);
         }
+    }
+
+    #[test]
+    fn harvest_fair_visits_a_real_delivery_and_ends_after_the_lanterns_go_out() {
+        use aetherbox::{
+            crop_plots::CropEvent, journal::Journal, presentation::harvest, Preset, World,
+        };
+        let mut w = World::new_peaceful_frontier(9181, Preset::Watershed, 64).unwrap();
+        let mut j = Journal::new_peaceful_frontier(9181, Preset::Watershed, 64).unwrap();
+        assert!(crate::everbloom::settle(&mut w, &mut j));
+        for _ in 0..6 {
+            j.advance(&mut w).unwrap();
+        }
+        assert!(w.crop_receipts().any(|r| r.event == CropEvent::Matured));
+        assert!(harvest::latest(&w).is_none());
+        for _ in 0..2 {
+            j.advance(&mut w).unwrap();
+        }
+        let fair = harvest::latest(&w).unwrap();
+        let receipt = w
+            .crop_receipts()
+            .find(|r| r.id == fair.plot && r.event == CropEvent::Harvested)
+            .unwrap();
+        assert_eq!(
+            (fair.town, fair.food, fair.field, fair.tick),
+            (
+                receipt.town,
+                receipt.food,
+                receipt.tile.into(),
+                receipt.tick
+            )
+        );
+        assert!(fair.caption(&w).contains(&w.town_name(fair.town).unwrap()));
+        assert!(harvest::at(&w, 0).is_none());
+        let journal = j.encode();
+        let snapshot = w.canonical_bytes().unwrap();
+        let (_, cold) = Journal::reopen(&journal).unwrap();
+        let frame = j.new_rolling_copy(&w).unwrap().encode_rolling().unwrap();
+        let (_, warm) = Journal::reopen_rolling(&frame, |b| b == frame).unwrap();
+        assert_eq!(Some(fair), harvest::latest(&cold));
+        assert_eq!(Some(fair), harvest::latest(&warm));
+        let atlas = crate::board_atlas(9181).unwrap();
+        let mut tour = super::Roaming {
+            interest: 3,
+            ..Default::default()
+        };
+        assert_eq!(tour.choose(&w, &atlas).unwrap().0, fair.center);
+        let stop = tour.focus.unwrap();
+        assert_eq!(stop, super::Subject::Fair(fair.town));
+        assert_eq!(stop.target(&warm).unwrap().0, fair.center);
+        assert_eq!(j.encode(), journal);
+        assert!(w.canonical_bytes().unwrap() == snapshot);
+        for _ in 8..40 {
+            j.advance(&mut w).unwrap();
+        }
+        assert!(stop.target(&w).is_none());
+        assert!(harvest::latest(&w).is_none());
+        assert!(tour.choose(&w, &atlas).is_some());
     }
 }
