@@ -1,0 +1,5 @@
+scenario,seed,entry,last_tick,towns,living,orders,finishes,cold,rolling,advance
+Copper Pass,1620,512,704,17,391,27,24,match,match,match
+Iron Coast,148,640,1024,9,236,5,4,match,match,match
+River Feud,2027,896,1600,18,603,4,4,match,match,match
+Four Courts,64,256,580,9,112,3,3,match,match,match
