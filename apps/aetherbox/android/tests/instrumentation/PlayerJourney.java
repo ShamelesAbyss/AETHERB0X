@@ -53,7 +53,7 @@ public final class PlayerJourney extends Instrumentation {
             stage = "launch";
             check(APP.equals(getTargetContext().getPackageName()), "Unexpected target");
             int version = getTargetContext().getPackageManager().getPackageInfo(APP, 0).versionCode;
-            check(version == ("baseline".equals(phase) ? 5 : 7), "Wrong build " + version);
+            check(version == ("baseline".equals(phase) ? 6 : 7), "Wrong build " + version);
             ui = getUiAutomation();
             Intent intent = new Intent(Intent.ACTION_MAIN).setClassName(APP, APP + ".WorldActivity")
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
