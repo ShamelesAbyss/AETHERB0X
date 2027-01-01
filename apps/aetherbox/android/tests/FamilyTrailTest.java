@@ -52,8 +52,44 @@ public final class FamilyTrailTest {
         if(args.length==2 && "--proof".equals(args[0])){
             compareRoutes(args[1],"three-generations",18);
             compareRoutes(args[1],"continuous-expansion",6);
+            lanterns(args[1]);
         }
         System.out.println("Family loom passed inheritance, branches, movement, loss and world isolation.");
+    }
+
+    private static void lanterns(String directory) throws Exception {
+        FamilyBook book=FamilyBook.read(Files.readAllBytes(Paths.get(directory,"three-generations.abk")));
+        LanternYears y=new LanternYears(book,new PatternAtlas(book,FamilyTrail.from(book,22).subject));
+        assert y.carriers()==5 && y.towns.size()==3;
+        assert y.event().tick==680 && y.event().subject.id==22;
+        LanternBay bay=new LanternBay(y);
+        int[] end=bay.render(0).clone();
+        assert !Arrays.equals(end,bay.render(7));
+        y.seek(y.position()-1);
+        assert y.carriers()==4 && y.event().tick==679 && y.event().subject.id==14;
+        assert y.event().kind==FamilyBook.Memory.FOUNDED;
+        int to=y.event().townId;
+        assert y.present[to]==1;
+        y.seek(y.position()-1);
+        assert y.present[to]==0 && y.carriers()==4;
+        y.seek(-1);
+        assert y.carriers()==1 && y.event()==null && !Arrays.equals(end,bay.render(0));
+        y.seek(9999);
+        assert Arrays.equals(end,bay.render(0));
+        LanternYears fir=new LanternYears(book,new PatternAtlas(book,FamilyTrail.from(book,5).subject));
+        int loss=0;
+        for(int i=1;i<=fir.changes.size();i++) {
+            fir.seek(i);
+            if(fir.event().tick==224 && fir.event().subject.id==12) {
+                int place=fir.event().townId;
+                assert fir.present[place]==0;
+                fir.seek(i-1);
+                assert fir.present[place]==1;
+                loss++;
+            }
+        }
+        assert loss==1;
+        System.out.println("Lantern Years replayed Erik’s departure, Thorn’s adoption and the last light at Cairnwatch.");
     }
 
     // The native game and Android register independently reconstruct every stop.

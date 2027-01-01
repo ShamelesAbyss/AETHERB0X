@@ -34,6 +34,7 @@ final class FamilyReader {
     private final int favorite;
     private final ListView list;
     private final TextView summary;
+    private final Button lanterns;
     private final Button relatives, history, routes, everyone, follow;
     private PatternAtlas atlas;
     private final Dialog dialog;
@@ -79,7 +80,26 @@ final class FamilyReader {
         list = new ListView(owner);
         summary = label(15, 0xffaadec7);
         summary.setBackgroundColor(0xff1b3034);
-        list.addHeaderView(summary, null, false);
+        LinearLayout head=new LinearLayout(owner);
+        head.setOrientation(LinearLayout.VERTICAL);
+        head.addView(summary);
+        lanterns=new Button(owner);
+        lanterns.setText("Lantern Years   ›");
+        lanterns.setAllCaps(false);
+        lanterns.setBackgroundColor(0xff342e45);
+        lanterns.setTextColor(0xffffd38d);
+        lanterns.setMinHeight(dp(48));
+        lanterns.setVisibility(View.GONE);
+        lanterns.setOnClickListener(v -> {
+            if(atlas==null)return;
+            LanternYears clock=new LanternYears(book,atlas);
+            if(!clock.changes.isEmpty())new LanternDialog(owner,clock,target->{
+                select(target);
+                showHistory();
+            }).open();
+        });
+        head.addView(lanterns);
+        list.addHeaderView(head, null, false);
         list.setOnItemClickListener((parent, view, position, id) -> {
             int i = position - list.getHeaderViewsCount();
             if (atlas != null) {
@@ -130,6 +150,7 @@ final class FamilyReader {
     }
 
     private void showHistory() {
+        lanterns.setVisibility(View.GONE);
         atlas = null;
         tab(routes, false);
         tab(history, true);
@@ -145,6 +166,7 @@ final class FamilyReader {
     }
 
     private void select(Person person) {
+        lanterns.setVisibility(View.GONE);
         focus = person;
         atlas = null;
         routes.setVisibility(person == null ? View.GONE : View.VISIBLE);
@@ -175,6 +197,7 @@ final class FamilyReader {
         tab(routes, true);
         events = null;
         atlas = new PatternAtlas(book, focus);
+        lanterns.setVisibility(new LanternYears(book,atlas).changes.isEmpty()?View.GONE:View.VISIBLE);
         summary.setText(atlas.heading());
         list.setAdapter(new Routes(atlas));
         list.setSelection(0);
