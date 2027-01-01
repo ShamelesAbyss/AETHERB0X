@@ -2512,6 +2512,92 @@ mod citizen_projection_tests {
     }
 
     #[test]
+    fn guiding_stream_drawer_waters_real_eastward_cells_until_a_painted_wall() {
+        use crate::{
+            hud::{Action, Category},
+            journal::{Command, Journal, Receipt},
+            powers::{Direction, Power},
+            Preset, Ruleset, Tool,
+        };
+        use eidolith::entropy::EntropyMaterial;
+
+        let pane = [540, 720];
+        let camera = Camera::fit(64, pane);
+        let origin = camera.origin(pane);
+        let pitch = camera.pitch();
+        for ruleset in [Ruleset::V010, Ruleset::V020] {
+            let world = World::new_with_ruleset(4507, Preset::BoxWorld, 64, ruleset).unwrap();
+            let journal = Journal::new_with_ruleset(4507, Preset::BoxWorld, 64, ruleset).unwrap();
+            let (x, y) = (14..28)
+                .flat_map(|y| (12..25).map(move |x| (x, y)))
+                .find(|&(x, y)| {
+                    (0..=5).all(|i| {
+                        world.cell(x + i, y).is_some_and(|c| {
+                            !c.material.is_foundation() && c.lava_mu == 0 && c.water_mu < 30_000
+                        })
+                    })
+                })
+                .expect("generated clear eastward route");
+            let point = [
+                origin[0] + (f32::from(x) + 0.5) * pitch,
+                origin[1] + (f32::from(y) + 0.5) * pitch,
+            ];
+            let seed_save = journal.encode();
+            for wall in [false, true] {
+                let (mut j, mut w) = Journal::reopen(&seed_save).unwrap();
+                if wall {
+                    j.commit(
+                        &mut w,
+                        Command::Terrain {
+                            x: x + 3,
+                            y,
+                            tool: Tool::Paint(EntropyMaterial::Stone),
+                        },
+                    ).unwrap();
+                    assert!(w.cell(x + 3, y).unwrap().material.is_foundation());
+                }
+                let before = (0..=5).map(|i| w.cell(x + i, y).unwrap()).collect::<Vec<_>>();
+                let flank = w.cell(x, y + 1).unwrap();
+                let original = j.encode();
+                let mut ui = WorldUi::compact();
+                let drawer = ui.hud.category_center(pane, Category::Weather).unwrap();
+                assert_eq!(ui.tap(&mut w, &mut j, camera, pane, drawer).unwrap(), Tap::Consumed);
+                let mut stream = ui.hud.action_center(pane, Action::Power(Power::GuidingStream));
+                for _ in 0..8 {
+                    if stream.is_some() {
+                        break;
+                    }
+                    let next = ui.hud.next_page_center(pane).unwrap();
+                    assert_eq!(ui.tap(&mut w, &mut j, camera, pane, next).unwrap(), Tap::Consumed);
+                    stream = ui.hud.action_center(pane, Action::Power(Power::GuidingStream));
+                }
+                let stream = stream.expect("Guiding Stream reachable via Weather pages");
+                assert_eq!(ui.tap(&mut w, &mut j, camera, pane, stream).unwrap(), Tap::Consumed);
+                assert_eq!(j.encode(), original);
+                assert_eq!(ui.hud.direction(), Direction::East);
+                let wetted = if wall { 3 } else { 6 };
+                assert!(matches!(
+                    ui.tap(&mut w, &mut j, camera, pane, point).unwrap(),
+                    Tap::Action(Receipt::Power(r)) if r.changed == wetted && r.blocked == wall
+                ));
+                for i in 0..=5 {
+                    let after = w.cell(x + i, y).unwrap();
+                    let prior = before[usize::from(i)];
+                    if i < wetted {
+                        assert_eq!(after.water_mu, prior.water_mu + 400 - 40 * u32::from(i));
+                    } else {
+                        assert_eq!(after, prior);
+                    }
+                }
+                assert_eq!(w.cell(x, y + 1), Some(flank));
+                let (cold_j, cold_w) = Journal::reopen(&j.encode()).unwrap();
+                assert_eq!(cold_j.encode(), j.encode());
+                assert_eq!(cold_w.canonical_bytes().unwrap(), w.canonical_bytes().unwrap());
+            }
+        }
+    }
+
+    #[test]
     fn guide_wildlife_uses_exact_live_id_adjacent_habitat_and_cold_replay() {
         use crate::{
             bestiary::Kind,

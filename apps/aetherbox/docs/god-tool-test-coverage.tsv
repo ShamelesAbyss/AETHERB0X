@@ -7,7 +7,8 @@ Land	RuneOfChance	hud_direct	src/hud.rs::shepherd_and_chance_rune_hud_delegate_r
 Land	StarfallScatter	journal	tests/starfall_scatter_journal.rs::same_public_cut_and_only_actual_bowl_animals_scatter_then_cold_replay_is_exact	src/hud.rs::land_pages_reach_opt_in_starfall_scatter is selection-only
 Weather	RainHalo,Dryspell	android_ffi	android/rust/src/lib.rs::waterline_native_touch_uses_force_point_cells_and_exact_replay	Native touch, no physical device exercised by source proof
 Weather	RimeVeil	ui_journal	src/presentation.rs::rime_drawer_cools_actual_rainwater_and_cold_reopens_exactly	Actual Weather-to-Rime accepted path; V010/V020 exact cold parity verified
-Weather	QuenchHalo,GuidingStream,StormArc,Thawtouch	gap	src/powers.rs::shaped_mendstone_and_thawtouch_do_not_fake_native_effects (Thawtouch kernel only)	Need force/terrain accepted HUD and real routed effect
+Weather	GuidingStream	ui_journal	src/presentation.rs::guiding_stream_drawer_waters_real_eastward_cells_until_a_painted_wall	Exact open and wall-blocked water routing and cold replay in V010/V020
+Weather	QuenchHalo,StormArc,Thawtouch	gap	src/powers.rs::shaped_mendstone_and_thawtouch_do_not_fake_native_effects (Thawtouch kernel only)	Need force/terrain accepted HUD and real routed effect
 Weather	Aethermire; TideCall	journal	tests/reactive_mire.rs::native_mire_changes_terrain_and_replays_then_extinguishes; tests/tide_call_journal.rs::journal_tide_moves_actual_water_and_cold_replay_is_exact	HUD route gap
 Weather	Gale: CW,CCW	partial	src/hud.rs::paged_biome_and_gale_tools_apply_real_cells_and_native_actor_motion	CW helper positive; both signed paths through live journal needed
 Weather	Skyfront: Rain,Snow	android_ffi	android/rust/src/lib.rs::native_weather_drag_authors_one_directional_front_and_replays_the_effect	Native touch, no physical device
