@@ -5,6 +5,17 @@ use super::{safe, Accord, Civilizations, Job, Relation, Tile, Voyage, MAX_STOCK}
 use eidolith::entropy::EntropyCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use crate::civilizations::freezer::{fields, variants};
+
+variants!(Cargo {0=>Timber, 1=>Stone});
+variants!(CaravanEventKind {
+    0=>Launched, 1=>Blocked, 2=>TurningBack, 3=>Exchanged,
+    4=>Refunded, 5=>Returned, 6=>CrewUnavailable
+});
+fields!(CaravanEvent {id, tick, origin, destination, crew, position, kind, cargo, units});
+fields!(Caravan {id, origin, destination, crew, position, cargo, returning, route, cursor, blocked, unavailable});
+fields!(LandCaravans {next, tick, active, events});
+
 const MAX_ACTIVE: usize = 3;
 const MAX_EVENTS: usize = 48;
 const MAX_ROUTE: usize = 20;

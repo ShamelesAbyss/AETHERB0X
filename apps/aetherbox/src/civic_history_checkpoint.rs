@@ -7,6 +7,27 @@ use super::{Civilizations, FlightRecord, FlightRecorder, MAX_WORKERS};
 use eidolith::nexus::crc32_ieee;
 use std::{collections::VecDeque, fmt};
 
+use crate::civilizations::freezer::fields;
+fields!(FlightHistory {history, total, complete});
+
+impl FlightHistory {
+    /// Preserve the native ring even when the legacy CFH1 size check
+    /// marked the mirror ineligible for its older export format.
+    pub(super) fn restore_ring(&self, tick: u64, max_entities: usize) -> Option<FlightRecorder> {
+        let mut prior = 0;
+        for row in &self.history {
+            if row.tick <= prior || row.tick > tick || row.entities as usize > max_entities
+                || row.sim_us != 0 {
+                return None;
+            }
+            prior = row.tick;
+        }
+        if self.total > tick { return None; }
+        let tail = self.history.iter().copied().collect::<Vec<_>>();
+        FlightRecorder::from_tail(CAP, self.total, &tail)
+    }
+}
+
 const CAP: usize = 128;
 const HEADER: usize = 32;
 const RECORD: usize = 24;

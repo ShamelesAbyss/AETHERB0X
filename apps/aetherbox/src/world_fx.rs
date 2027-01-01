@@ -375,3 +375,7 @@ mod tests {
         assert!(n.truncated && n.quads <= MARK_CAP && n.quads == q.len());
     }
 }
+
+crate::civilizations::freezer::variants!(FxKind {0=>Shock, 1=>Cinder, 2=>Splash, 3=>Rune});
+crate::civilizations::freezer::fields!(FxReceipt { epoch, tick, serial, tile, kind, changed, caster });
+crate::civilizations::freezer::fields!(WorldFx { epoch, tail, high_serial, high_tick });

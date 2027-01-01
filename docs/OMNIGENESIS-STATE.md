@@ -1,10 +1,10 @@
 # AETHERB0X · Rise of Empires
 
-## Android 0.6.0 · build 7
+## Release order and Phase Zero
 
-The owner accepted the documented cold replay time, finite budgets and lack of physical Fold measurements for this release. Use the [release notes](../apps/aetherbox/RELEASE_NOTES_v0.6.0.md) and the [release page](https://github.com/ShamelesAbyss/AETHERB0X/releases/tag/v0.6.0) for current distribution. Keep earlier releases and signatures intact.
+First Light 0.4.0 build 5 is the published baseline. [Living History 0.5.0](../apps/aetherbox/RELEASE_NOTES_v0.5.0.md) was integrated through PR #8 as build 6. The [Rise of Empires candidate](../apps/aetherbox/RELEASE_NOTES_v0.6.0.md) at `faeaffe` passed the [independent audit](https://github.com/ShamelesAbyss/AETHERB0X/actions/runs/53122262226) and was signed. Its tag and release were held before publication when Phase Zero superseded the earlier acceptance of slow restoration. Keep all three identities distinct.
 
-The gameplay tree entered main at `86f75ab` through PR #10. Next, prioritize rolling checkpoints, faster restoration, larger living populations, campaign decisions and map detail. Verify repeated rollover, crash recovery and next-tick equality with the original replay before changing save defaults.
+Pursue authenticated fast restoration, repeated rollover, background storage and recovery without changing the results of old saves. Keep installation tests, exact continuation checks and real emulator evidence separate from physical measurements. The next major development milestone is Pandæmonium with Wonder.
 
 ## Pre-release engineering record · 2027-01-01 UTC
 
