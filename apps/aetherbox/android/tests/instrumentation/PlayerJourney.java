@@ -377,7 +377,9 @@ public final class PlayerJourney extends Instrumentation {
         press("Residents");click(node("+★"));expect("Everyone");shot("family");
         press("Life story");expect("Life and immediate family");expect("Tick ");shot("life-story");
         press("Follow");expect("Following ");ready();
-        click(node("+Family trail"));expect("Register");expect("Done");shot("family-trail");
+        // Platform AlertDialog actions can be exposed in upper case.
+        // Match the entire button label, as press() does for the same controls.
+        click(node("+Family trail"));node("=Register");node("=Done");shot("family-trail");
         press("Weave");expect("Family loom");expect("Generation ");shot("family-loom");
         press("Done");expect("Loom ›");ready();
         click(node("+Loom ›"));expect("Family loom");press("Family trail");
