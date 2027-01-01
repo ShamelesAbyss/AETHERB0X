@@ -23,6 +23,7 @@ use std::{
 };
 
 mod landfall;
+mod everbloom;
 mod roaming;
 mod kinship;
 mod trade_winds;
