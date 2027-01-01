@@ -106,6 +106,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private boolean drawPending;
     private volatile long surfaceChanges, surfaceDestroys;
     private long nextStepMs, nextDrawMs, nextCueMs, nextScoreObserveMs, scoreTicket;
+    private final DeferredCue deferredCue = new DeferredCue();
     private static final java.util.concurrent.atomic.AtomicLong SCORE_TICKETS=new java.util.concurrent.atomic.AtomicLong();
     private String baseNote="Starting native Vulkan host";
     private final Runnable pulse = new Runnable() {
@@ -200,6 +201,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             if(!active()||studioOpen)return;
             if(audio.scoreActive()){
                 audio.stopScore();
+                cancelDeferredCue();
                 work.removeCallbacks(refreshScore);
                 scoreTicket=0;
                 cue(nativeHost,false);
@@ -217,6 +219,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             }
             final float[] block=new float[8192];
             if(audio.startScore(()->scorePcm(ticket,block)?block:null)){
+                cancelDeferredCue();
                 work.removeCallbacks(refreshScore);
                 scoreTicket=ticket;
                 nextScoreObserveMs=SystemClock.uptimeMillis()+250;
@@ -232,8 +235,18 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         nextScoreObserveMs=SystemClock.uptimeMillis()+250;
     };
 
+    private final Runnable retryDeferredCue = () -> {
+        if(deferredCue.consume(requestedGeneration,worldRevision,storageEpoch.get(),audioRequest,audio.cueEpoch()))
+            maybeCue();
+    };
+
+    private void cancelDeferredCue() {
+        work.removeCallbacks(retryDeferredCue);
+        deferredCue.clear();
+    }
+
     private void maybeCue() {
-        if(!requestedAudio||!audioOptIn||!active())return;
+        if(!requestedAudio||!audioOptIn||!active()||studioOpen)return;
         if(scoreTicket!=0){
             if(audio.scoreActive()){
                 final long now=SystemClock.uptimeMillis();
@@ -247,7 +260,14 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             return;
         }
         final long now=SystemClock.uptimeMillis();
-        if(now<nextCueMs)return;
+        if(now<nextCueMs){
+            if(deferredCue.arm(requestedGeneration,worldRevision,storageEpoch.get(),audioRequest,audio.cueEpoch())){
+                work.removeCallbacks(retryDeferredCue);
+                if(!work.postAtTime(retryDeferredCue,nextCueMs))deferredCue.clear();
+            }
+            return;
+        }
+        cancelDeferredCue();
         final float[] pcm=cue(nativeHost,true);
         if(pcm!=null){
             nextCueMs=now+500;
@@ -262,6 +282,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         if(!enable)audio.setEnabled(false);
         work.post(()->{
             if(request!=audioRequest||destroyed)return;
+            cancelDeferredCue();
             if(nativeHost!=0)cue(nativeHost,false);
             nextCueMs=0;
             if(request!=audioRequest||destroyed)return;
@@ -555,7 +576,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         brushDragEnabled=!brushDragEnabled;
         final boolean enabled=brushDragEnabled;
         work.post(()->{
-            if(!destroyed)announce(enabled?"Brush drag on · paint, water lines or aim a weather front; pinch to zoom"
+            if(!destroyed)announce(enabled?"Brush drag on · drag brush tools or pan with other tools; pinch to zoom"
                     :"Brush drag off · one finger pans");
         });
     }
@@ -1424,8 +1445,8 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             final boolean mass=ecology.isChecked();
             final int choice=sizes.getSelectedItemPosition();
             final int side=choice<=0?(mass?96:64):sides[choice];
-            dialog.dismiss();
-            queueStorage(()->{
+            final int generation=requestedGeneration;
+            if(queueStorage(()->{
                 announce("Creating "+WorldSlots.PRESETS[preset]+"…");
                 final int admitted=newWorld(nativeHost,value,encodedPreset,mass,side);
                 if(keepPreviousWorldOnFailure(admitted))return;
@@ -1433,7 +1454,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 ++worldRevision;
                 announce(WorldSlots.PRESETS[preset]+" · "+side+" × "+side+" · Seed "+Long.toUnsignedString(value)+
                         (mass?" · Ecology "+admitted+" admitted":"")+" · not saved");
-            },"New world failed · previous world kept");
+            },"New world failed · previous world kept",generation))dialog.dismiss();
         });
     }
 
@@ -1547,16 +1568,38 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private interface StorageJob {void run() throws IOException;}
 
     private void queueStorage(StorageJob job,String error) {
-        if(storagePending||recoveringStudioRenderer||destroyed||!foreground)return;
+        queueStorage(job,error,null);
+    }
+
+    static boolean worldCreationSurfaceReady(int requested,int current,int attached,
+            boolean foreground,boolean resumed,boolean hasSurface) {
+        return requested==current&&requested==attached&&foreground&&resumed&&hasSurface;
+    }
+
+    private static final String WORLD_CREATION_INTERRUPTED=
+            "Display reconnecting · previous world kept · try Create again";
+
+    private boolean queueStorage(StorageJob job,String error,Integer createGeneration) {
+        if(storagePending||recoveringStudioRenderer||destroyed||!foreground) {
+            if(createGeneration!=null&&!destroyed&&foreground)announce(WORLD_CREATION_INTERRUPTED);
+            return false;
+        }
         cancelBrushGesture();
         storagePending=true;
         ui.post(this::closeInspector);
         down=false;
         if(!work.post(()->{
-            if(nativeHost==0||busy||!resumed||destroyed){storagePending=false;return;}
+            if(nativeHost==0||busy||!resumed||destroyed
+                    ||(createGeneration!=null&&!worldCreationSurfaceReady(createGeneration,
+                            requestedGeneration,surfaceGeneration,foreground,resumed,hasSurface))) {
+                storagePending=false;
+                if(createGeneration!=null&&!destroyed)announce(WORLD_CREATION_INTERRUPTED);
+                return;
+            }
             stopSimulation();
             audio.pause();
             scoreTicket=0;
+            cancelDeferredCue();
             cue(nativeHost,false);
             busy=true;
             try{job.run();}
@@ -1567,7 +1610,12 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 changed();
                 ui.post(this::dispatchReturnedDocument);
             }
-        }))storagePending=false;
+        })) {
+            storagePending=false;
+            if(createGeneration!=null&&!destroyed&&foreground)announce(WORLD_CREATION_INTERRUPTED);
+            return false;
+        }
+        return true;
     }
 
     private boolean cacheJob(Runnable workItem) {
@@ -1603,6 +1651,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             stopSimulation();
             audio.pause();
             scoreTicket=0;
+            cancelDeferredCue();
             cue(nativeHost,false);
             busy=true;
             announce("Validating saved world…");
@@ -1705,6 +1754,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         work.post(()->{
             if(destroyed||generation!=requestedGeneration)return;
             scoreTicket=0;
+            cancelDeferredCue();
             if(nativeHost!=0)cue(nativeHost,false);
             proof=false;retries=FRAME_RETRIES;nextDrawMs=0;
             surfaceGeneration=generation;
@@ -1748,6 +1798,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         audio.pause();
         work.post(()->{
             scoreTicket=0;
+            cancelDeferredCue();
             stopSimulation();resumed=proof=false;kick();
             if(nativeHost!=0){cue(nativeHost,false);pause(nativeHost,true);}
         });

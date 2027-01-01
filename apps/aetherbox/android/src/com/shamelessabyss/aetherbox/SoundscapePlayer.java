@@ -45,6 +45,11 @@ final class SoundscapePlayer implements AutoCloseable {
     }
 
     boolean hasService() { return manager != null; }
+
+    /** Focus/lifecycle invalidation marker for the world worker's delayed cue. */
+    long cueEpoch() {
+        synchronized (lock) { return epoch; }
+    }
     SoundLevel soundLevel() { return soundLevel; }
 
     // A level change must not start, unmute, stop, or recreate a session.

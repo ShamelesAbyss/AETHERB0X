@@ -161,6 +161,8 @@ enum Profile {
     Legacy,
     #[cfg(test)]
     Modern,
+    #[cfg(test)]
+    ModernSiege,
 }
 
 impl Profile {
@@ -168,7 +170,7 @@ impl Profile {
         match self {
             Self::Legacy => crate::Ruleset::V010,
             #[cfg(test)]
-            Self::Modern => crate::Ruleset::V020,
+            Self::Modern | Self::ModernSiege => crate::Ruleset::V020,
         }
     }
 
@@ -180,6 +182,10 @@ impl Profile {
             (Self::Modern, true) => b"CVB1",
             #[cfg(test)]
             (Self::Modern, false) => b"CVB2",
+            #[cfg(test)]
+            (Self::ModernSiege, true) => b"CVB3",
+            #[cfg(test)]
+            (Self::ModernSiege, false) => b"CVB4",
         }
     }
 }
@@ -250,6 +256,60 @@ impl Civilizations {
             return Err(UnsupportedHistory);
         }
         self.encode_civic_body(Profile::Modern)
+    }
+
+    #[cfg(test)]
+    fn encode_modern_siege_for_test(&self) -> Result<Vec<u8>> {
+        if self.ruleset != crate::Ruleset::V020
+            || self.has_migration_history()
+            || self.has_caravan_history()
+            || self
+                .voyages
+                .iter()
+                .any(|v| v.purpose != VoyagePurpose::Siege)
+            || self
+                .maritime_events
+                .iter()
+                .any(|e| e.purpose != VoyagePurpose::Siege)
+        {
+            return Err(UnsupportedHistory);
+        }
+        // A detached cross-owner consistency gate, not authorization or
+        // proof of pre-debit balances. Expired history fails closed.
+        for voyage in &self.voyages {
+            if !self.maritime_events.iter().any(|r| {
+                r.kind == MaritimeKind::Launched
+                    && (r.origin, r.destination, r.passenger)
+                        == (voyage.origin, voyage.destination, voyage.passenger)
+            }) {
+                return Err(UnsupportedHistory);
+            }
+        }
+        for r in self
+            .maritime_events
+            .iter()
+            .filter(|r| r.kind == MaritimeKind::Launched)
+        {
+            if !self.decisions.iter().any(|d| {
+                d.kind == CivicDecisionKind::DispatchedSiege
+                    && (d.tick, d.town, d.other, d.actor_id)
+                        == (r.tick, r.origin, r.destination, r.passenger)
+                    && d.value == u32::from(SIEGE_WOOD + SIEGE_STONE)
+            }) {
+                return Err(UnsupportedHistory);
+            }
+        }
+        for r in &self.maritime_events {
+            if !self.maritime_events.iter().any(|launch| {
+                launch.kind == MaritimeKind::Launched
+                    && launch.tick <= r.tick
+                    && (launch.origin, launch.destination, launch.passenger)
+                        == (r.origin, r.destination, r.passenger)
+            }) {
+                return Err(UnsupportedHistory);
+            }
+        }
+        self.encode_civic_body(Profile::ModernSiege)
     }
 
     fn encode_civic_body(&self, profile: Profile) -> Result<Vec<u8>> {
@@ -337,8 +397,16 @@ impl Civilizations {
             return Err(NativeCodec);
         }
         w.blob(&memories);
-        w.u16(self.voyages.len() as u16);
-        for v in &self.voyages {
+        #[cfg(test)]
+        let native_siege = profile == Profile::ModernSiege;
+        #[cfg(not(test))]
+        let native_siege = false;
+        w.u16(if native_siege {
+            0
+        } else {
+            self.voyages.len() as u16
+        });
+        for v in self.voyages.iter().filter(|_| !native_siege) {
             w.u8(v.purpose as u8);
             w.u16(v.cargo_food);
             w.u32(v.origin);
@@ -376,8 +444,12 @@ impl Civilizations {
             w.u32(e.previous.unwrap_or(0));
             w.u32(e.next.unwrap_or(0));
         }
-        w.u16(self.maritime_events.len() as u16);
-        for e in &self.maritime_events {
+        w.u16(if native_siege {
+            0
+        } else {
+            self.maritime_events.len() as u16
+        });
+        for e in self.maritime_events.iter().filter(|_| !native_siege) {
             w.u64(e.tick);
             w.u32(e.origin);
             w.u32(e.destination);
@@ -396,7 +468,7 @@ impl Civilizations {
             w.u8(0);
         }
         #[cfg(test)]
-        if profile == Profile::Modern {
+        if matches!(profile, Profile::Modern | Profile::ModernSiege) {
             // Every accepted modern body carries both subowners. Missing or
             // truncated extras cannot become a partially restored civ.
             let extension = staged_civic_v020::capture(self).map_err(|_| UnsupportedHistory)?;
@@ -408,6 +480,10 @@ impl Civilizations {
             }
             w.blob(&extension);
             w.blob(&flight);
+            if native_siege {
+                let siege = staged_siege_custody::capture(self).map_err(|_| UnsupportedHistory)?;
+                w.blob(&siege);
+            }
         }
         if w.0.len() + 4 > MAX_BYTES {
             return Err(Invalid);
@@ -886,7 +962,7 @@ impl Civilizations {
         let canonical = match profile {
             Profile::Legacy => out.encode_civic_checkpoint()?,
             #[cfg(test)]
-            Profile::Modern => {
+            Profile::Modern | Profile::ModernSiege => {
                 if !out.voyages.is_empty() || !out.maritime_events.is_empty() {
                     return Err(UnsupportedHistory);
                 }
@@ -895,7 +971,13 @@ impl Civilizations {
                 staged_civic_v020::install_fixture(extension, &mut out).map_err(|_| Invalid)?;
                 out.restore_civic_flight_history(flight)
                     .map_err(|_| Invalid)?;
-                out.encode_modern_civic_base_for_test()?
+                if profile == Profile::ModernSiege {
+                    let siege = r.blob(staged_siege_custody::MAX_BYTES)?;
+                    staged_siege_custody::transplant(siege, &mut out).map_err(|_| Invalid)?;
+                    out.encode_modern_siege_for_test()?
+                } else {
+                    out.encode_modern_civic_base_for_test()?
+                }
             }
         };
         if !r.0.is_empty() || canonical != bytes {
@@ -923,6 +1005,108 @@ mod tests {
             }
         })
     }
+    #[test]
+    fn modern_cold_base_restores_paid_active_and_terminal_siege_in_one_transaction() {
+        let terrain = |x, y| {
+            Some(EntropyCell {
+                material: EntropyMaterial::Soil,
+                soil_moisture_mu: 300,
+                water_mu: u32::from(y == 16 && (11..=15).contains(&x)) * 400,
+                ..Default::default()
+            })
+        };
+        let mut hot = Civilizations::new_with_ruleset(77, 32, crate::Ruleset::V020);
+        assert_eq!(hot.found(Culture::Emberborn, 10, 16, terrain), Some(1));
+        assert_eq!(hot.found(Culture::Verdant, 16, 16, terrain), Some(2));
+        // Controlled treasury/war fixture followed by actual native paid launch.
+        hot.towns[0].food = 80;
+        hot.towns[0].wood = 20;
+        hot.towns[0].stone = 20;
+        hot.towns[1].food = 80;
+        hot.towns[1].wood = FORT_WOOD_COST;
+        hot.towns[1].stone = FORT_STONE_COST;
+        hot.build_fort(2, terrain).unwrap();
+        hot.grievances[0][1] = 80;
+        hot.grievances[1][0] = 80;
+        hot.relations[0][1] = Relation::War;
+        hot.relations[1][0] = Relation::War;
+        hot.launch_siege(1, 2, terrain).unwrap();
+        assert_eq!(
+            (hot.towns[0].food, hot.towns[0].wood, hot.towns[0].stone),
+            (80 - SIEGE_FOOD, 20 - SIEGE_WOOD, 20 - SIEGE_STONE)
+        );
+        hot.step(1, terrain);
+        let voyage = &hot.voyages()[0];
+        assert_eq!((voyage.cursor, voyage.position), (1, (11, 16)));
+        let crew = voyage.passenger;
+        assert_eq!(
+            hot.encode_modern_civic_base_for_test(),
+            Err(UnsupportedHistory)
+        );
+        assert_eq!(hot.encode_civic_checkpoint(), Err(UnsupportedHistory));
+
+        let decode = |bytes: &[u8], tick| {
+            Civilizations::decode_civic_body(bytes, 77, 32, tick, Profile::ModernSiege)
+        };
+        let bytes = hot.encode_modern_siege_for_test().unwrap();
+        assert_eq!(&bytes[..4], b"CVB3");
+        assert!(Civilizations::decode_civic_checkpoint(&bytes, 77, 32, 1).is_err());
+        assert!(Civilizations::decode_modern_civic_base_for_test(&bytes, 77, 32, 1).is_err());
+        assert!(decode(&bytes, 2).is_err());
+        let mut corrupt = bytes.clone();
+        let svx = corrupt.windows(4).rposition(|w| w == b"SVX1").unwrap();
+        corrupt[svx + 4] ^= 1; // SVX binding failure despite valid outer CRC.
+        let trailer = corrupt.len() - 4;
+        let checksum = crc32_ieee(&corrupt[..trailer]);
+        corrupt[trailer..].copy_from_slice(&checksum.to_le_bytes());
+        assert!(decode(&corrupt, 1).is_err());
+
+        let mut cold = decode(&bytes, 1).unwrap();
+        assert_eq!(cold.encode_modern_siege_for_test().unwrap(), bytes);
+        assert_eq!(cold.voyages(), hot.voyages());
+        assert_eq!(cold.towns(), hot.towns());
+        assert_eq!(cold.state_hash(), hot.state_hash());
+        let mut saw_return = false;
+        for tick in 2..=16 {
+            hot.step(tick, terrain);
+            cold.step(tick, terrain);
+            assert_eq!(cold.workers(), hot.workers());
+            assert_eq!(cold.towns(), hot.towns());
+            assert_eq!(cold.state_hash(), hot.state_hash());
+            assert_eq!(
+                cold.encode_modern_siege_for_test().unwrap(),
+                hot.encode_modern_siege_for_test().unwrap()
+            );
+            // Reopen the actual returning cursor at the far harbor, not
+            // just the original outbound launch record.
+            if !saw_return
+                && hot
+                    .voyages()
+                    .first()
+                    .is_some_and(|v| v.phase == VoyagePhase::Returning)
+            {
+                let returning = hot.encode_modern_siege_for_test().unwrap();
+                cold = decode(&returning, tick).unwrap();
+                assert_eq!(cold.voyages(), hot.voyages());
+                saw_return = true;
+            }
+        }
+        assert!(saw_return);
+        assert!(hot.fort_hp(2) < FORT_MAX_HP);
+        assert!(hot
+            .maritime_events()
+            .any(|e| e.passenger == crew && e.kind == MaritimeKind::Returned));
+        assert!(hot.voyages().is_empty());
+        let terminal = hot.encode_modern_siege_for_test().unwrap();
+        assert_eq!(
+            decode(&terminal, 16)
+                .unwrap()
+                .encode_modern_siege_for_test()
+                .unwrap(),
+            terminal
+        );
+    }
+
     #[test]
     fn modern_128_civic_base_reopens_allocated_brains_memories_and_measured_ledger() {
         use eidolith::entropy::{EdgePolicy, EntropyGeometry, EntropyWorld};

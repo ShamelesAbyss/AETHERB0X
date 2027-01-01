@@ -5,11 +5,11 @@ use crate::{checkpoint_sections::supports_stage_side, Ruleset};
 use std::collections::BTreeSet;
 
 const HEADER: usize = 26;
-const MAX_BYTES: usize =
+pub(super) const MAX_BYTES: usize =
     HEADER + MAX_VOYAGES * (23 + 4 * (MAX_SEA_STEPS as usize + 1)) + MAX_MARITIME_EVENTS * 24;
 
 #[derive(Debug, PartialEq, Eq)]
-enum Fault {
+pub(super) enum Fault {
     Bounds,
     Binding,
     Route,
@@ -23,7 +23,7 @@ fn binding(c: &Civilizations) -> Result<(), Fault> {
     Ok(())
 }
 
-fn capture(c: &Civilizations) -> Result<Vec<u8>, Fault> {
+pub(super) fn capture(c: &Civilizations) -> Result<Vec<u8>, Fault> {
     binding(c)?;
     if c.voyages.len() > MAX_VOYAGES || c.maritime_events.len() > MAX_MARITIME_EVENTS {
         return Err(Fault::Bounds);
@@ -282,7 +282,7 @@ fn decode(mut bytes: &[u8], base: &Civilizations) -> Result<Owners, Fault> {
     Ok((voyages, events))
 }
 
-fn transplant(bytes: &[u8], base: &mut Civilizations) -> Result<(), Fault> {
+pub(super) fn transplant(bytes: &[u8], base: &mut Civilizations) -> Result<(), Fault> {
     let (voyages, events) = decode(bytes, base)?;
     base.voyages = voyages;
     base.maritime_events = events;

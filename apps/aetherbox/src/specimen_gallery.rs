@@ -688,6 +688,80 @@ fn append_fort_scars(
     }
 }
 
+const MAX_BUILD_SITE_QUADS: usize = 32;
+
+fn paid_stage(
+    houses: u8,
+    site: Option<crate::civilizations::ConstructionSite>,
+) -> Option<crate::civilizations::BuildStage> {
+    site.filter(|s| {
+        s.target_houses == houses.saturating_add(1)
+            && s.target_houses <= 4
+            && s.wood_paid > 0
+            && s.stone_paid > 0
+            && s.progress < s.required
+    })
+    .map(crate::civilizations::ConstructionSite::stage)
+}
+
+/// Presentation of the live town's paid, unfinished project. The owner stores
+/// no project tile: this is an aggregate campus silhouette, not a new placed
+/// building. A finished house is represented by the separate native house count.
+fn append_build_site(
+    stage: crate::civilizations::BuildStage,
+    anchor: [f32; 2],
+    pitch: f32,
+    pane: [u16; 2],
+    budget: &mut usize,
+    out: &mut Vec<LumenQuadInstance>,
+) -> usize {
+    use crate::civilizations::BuildStage::{Finishing, Foundation};
+    let start = out.len();
+    let [cx, cy] = anchor;
+    let [w, h] = pane.map(f32::from);
+    let mut paint = |[l, t, r, b]: [f32; 4], value| {
+        if *budget == 0 || out.len() >= crate::view::MAX_FRAME_QUADS {
+            return;
+        }
+        let bounds = [
+            (cx + l * pitch).max(0.0),
+            (cy + t * pitch).max(0.0),
+            (cx + r * pitch).min(w),
+            (cy + b * pitch).min(h),
+        ];
+        if bounds[0] >= bounds[2] || bounds[1] >= bounds[3] {
+            return;
+        }
+        out.push(quad(bounds, [0.0; 4], value, 0));
+        *budget -= 1;
+    };
+    let shadow = [0.12, 0.10, 0.08, 0.52];
+    let stone = [0.54, 0.48, 0.35, 0.96];
+    let cut = [0.73, 0.65, 0.48, 1.0];
+    let timber = [0.44, 0.28, 0.15, 1.0];
+    let grain = [0.72, 0.52, 0.30, 1.0];
+    let cloth = [0.61, 0.48, 0.30, 0.78];
+    paint([-0.38, -0.12, 0.37, 0.02], shadow);
+    paint([-0.34, -0.17, 0.32, -0.08], stone);
+    paint([-0.33, -0.15, -0.25, -0.09], cut);
+    paint([0.22, -0.17, 0.32, -0.09], cut);
+    paint([-0.05, -0.13, 0.07, -0.07], cut);
+    if stage != Foundation {
+        paint([-0.30, -0.43, -0.25, -0.10], timber);
+        paint([0.24, -0.43, 0.29, -0.10], timber);
+        paint([-0.29, -0.44, 0.28, -0.38], grain);
+        paint([-0.13, -0.30, 0.13, -0.25], grain);
+        paint([-0.25, -0.27, -0.11, -0.22], timber);
+        paint([0.11, -0.35, 0.25, -0.30], timber);
+    }
+    if stage == Finishing {
+        paint([-0.24, -0.52, 0.23, -0.42], cloth);
+        paint([-0.14, -0.60, 0.16, -0.50], cloth);
+        paint([-0.09, -0.65, 0.09, -0.57], grain);
+    }
+    out.len() - start
+}
+
 /// Draw a Fort only when the town actually paid for native protection.
 pub fn append_architecture(
     world: &crate::World,
@@ -716,6 +790,14 @@ pub fn append_architecture(
             out.len()
                 .saturating_add(towns.len())
                 .saturating_add(annex_budget),
+        ),
+    );
+    let mut build_budget = MAX_BUILD_SITE_QUADS.min(
+        crate::view::MAX_FRAME_QUADS.saturating_sub(
+            out.len()
+                .saturating_add(towns.len())
+                .saturating_add(annex_budget)
+                .saturating_add(scar_budget),
         ),
     );
     for town in towns {
@@ -757,14 +839,17 @@ pub fn append_architecture(
         }
         if !exact_visible
             || pitch < CAMPUS_MIN_PITCH
-            || annex_budget == 0
+            || (annex_budget == 0 && build_budget == 0)
             || !world.cell(town.x, town.y).is_some_and(ownership_safe)
         {
             continue;
         }
         let mut remaining = completed_annexes(town.houses);
+        let mut site = paid_stage(town.houses, world.civilizations().construction(town.id));
         for dx in [-1i16, 1] {
-            if remaining == 0 || annex_budget == 0 {
+            if (remaining == 0 && (site.is_none() || build_budget == 0))
+                || (remaining != 0 && annex_budget == 0)
+            {
                 break;
             }
             let Some(x) = town.x.checked_add_signed(dx) else {
@@ -783,14 +868,20 @@ pub fn append_architecture(
             {
                 continue;
             }
-            let add = page.architecture_annex(town.culture);
             let wing = [
                 anchor[0] + f32::from(dx) * pitch * 0.86,
                 anchor[1] + pitch * 0.065,
             ];
-            if append_architecture_sprite(add, wing, pitch * 0.80, pane, out) {
-                remaining -= 1;
-                annex_budget -= 1;
+            if remaining != 0 {
+                let add = page.architecture_annex(town.culture);
+                if append_architecture_sprite(add, wing, pitch * 0.80, pane, out) {
+                    remaining -= 1;
+                    annex_budget -= 1;
+                }
+            } else if let Some(stage) = site {
+                if append_build_site(stage, wing, pitch, pane, &mut build_budget, out) != 0 {
+                    site = None;
+                }
             }
         }
     }
@@ -801,6 +892,75 @@ mod architecture_render_tests {
     use super::*;
     use crate::{civilizations::Culture, settlement_architecture, studio_species_page::FrameRef};
     use eidolith::entropy::{EntropyCell, EntropyMaterial};
+
+    #[test]
+    fn only_native_paid_unfinished_stages_draw_foundation_frame_or_roof() {
+        use crate::civilizations::{BuildStage, ConstructionSite};
+        let paid = ConstructionSite {
+            target_houses: 3,
+            progress: 0,
+            required: 3,
+            wood_paid: 8,
+            stone_paid: 14,
+        };
+        assert_eq!(paid_stage(2, None), None);
+        assert_eq!(paid_stage(3, Some(paid)), None);
+        assert_eq!(
+            paid_stage(
+                2,
+                Some(ConstructionSite {
+                    wood_paid: 0,
+                    ..paid
+                })
+            ),
+            None
+        );
+        assert_eq!(
+            paid_stage(
+                2,
+                Some(ConstructionSite {
+                    progress: 3,
+                    ..paid
+                })
+            ),
+            None
+        );
+        for (i, stage) in [
+            BuildStage::Foundation,
+            BuildStage::Framing,
+            BuildStage::Finishing,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let real = paid_stage(
+                2,
+                Some(ConstructionSite {
+                    progress: i as u8,
+                    ..paid
+                }),
+            );
+            assert_eq!(real, Some(stage));
+            let check = |anchor, limit| {
+                let mut budget = limit;
+                let mut q = Vec::new();
+                let n =
+                    append_build_site(real.unwrap(), anchor, 40.0, [128, 128], &mut budget, &mut q);
+                assert_eq!(limit - budget, n);
+                assert_eq!(n, q.len());
+                q
+            };
+            let q = check([64., 64.], 20);
+            assert_eq!(q.len(), [5, 11, 14][i]);
+            assert_eq!(check([64., 64.], 2).len(), 2);
+            assert!(check([-64., 32.], 20).is_empty());
+            let top = q.iter().map(|p| p.y0).fold(f32::INFINITY, f32::min);
+            assert!((top - [57.2, 46.4, 38.0][i]).abs() < 0.01);
+            assert!(q
+                .iter()
+                .all(|p| p.flags == 0 && p.x0 >= 48.0 && p.x1 <= 80.0 && p.y1 <= 65.0));
+        }
+    }
 
     #[test]
     fn actual_fort_atlas_healthy_damaged_and_breached_stamps_are_bounded() {

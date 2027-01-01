@@ -46,10 +46,11 @@ pub enum FieldChoice {
     UmbralWalker,
     UmbralJelly,
     CanopyShellback,
+    WalkingGrove,
 }
 
 impl FieldChoice {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::VerdantHexapod,
         Self::RootedBotanical,
         Self::CrystallineOctopod,
@@ -64,11 +65,14 @@ impl FieldChoice {
         Self::UmbralWalker,
         Self::UmbralJelly,
         Self::CanopyShellback,
+        Self::WalkingGrove,
     ];
     pub const fn entry(self) -> CatalogEntry {
         let (kingdom, plan) = match self {
             Self::VerdantHexapod => (KingdomId::VerdantWoodlands, BodyPlan::HexapodArthropod),
-            Self::RootedBotanical => (KingdomId::VerdantWoodlands, BodyPlan::BotanicalAmbulatory),
+            Self::RootedBotanical | Self::WalkingGrove => {
+                (KingdomId::VerdantWoodlands, BodyPlan::BotanicalAmbulatory)
+            }
             Self::CrystallineOctopod => (KingdomId::CrystallineCaverns, BodyPlan::OctopodArachnid),
             Self::OceanicPelagic => (KingdomId::OceanicAbyssal, BodyPlan::AquaticPelagic),
             Self::VerdantCervid => (KingdomId::VerdantWoodlands, BodyPlan::CervidQuadruped),
@@ -106,6 +110,7 @@ impl FieldChoice {
             Self::UmbralWalker => 12,
             Self::UmbralJelly => 13,
             Self::CanopyShellback => 14,
+            Self::WalkingGrove => 15,
         };
         let mut n = world_seed
             ^ tick.rotate_left(27)
@@ -132,6 +137,7 @@ impl FieldChoice {
             Self::UmbralWalker => "Umbral walker",
             Self::UmbralJelly => "Umbral jelly",
             Self::CanopyShellback => "Canopy shellback",
+            Self::WalkingGrove => "Walking grove",
         }
     }
     const fn hint(self) -> &'static str {
@@ -139,7 +145,8 @@ impl FieldChoice {
             Self::VerdantHexapod
             | Self::RootedBotanical
             | Self::VerdantCervid
-            | Self::CanopyShellback => "Tap temperate canopy",
+            | Self::CanopyShellback
+            | Self::WalkingGrove => "Tap temperate canopy",
             Self::CrystallineOctopod | Self::CrystalCarapace => "Tap mineral shelf",
             Self::OceanicPelagic => "Tap open water",
             Self::FungalMyceloid | Self::FungalHexapod => "Tap damp forest floor",
@@ -919,15 +926,23 @@ fn entries(category: Category, paused: bool, scene_page_ready: bool) -> Vec<Entr
         .chain(
             FieldChoice::ALL
                 .into_iter()
-                .filter(move |choice| scene_page_ready && *choice != FieldChoice::CanopyShellback)
+                .filter(move |choice| {
+                    scene_page_ready
+                        && !matches!(
+                            choice,
+                            FieldChoice::CanopyShellback | FieldChoice::WalkingGrove
+                        )
+                })
                 .map(|choice| (Select(Action::DeployField(choice)), choice.label())),
         )
         .chain([(Select(Action::Breed), "Pair wildlife")])
         // Keep the existing Pair and field tools on their legacy pages.
-        .chain(scene_page_ready.then_some((
-            Select(Action::DeployField(FieldChoice::CanopyShellback)),
-            FieldChoice::CanopyShellback.label(),
-        )))
+        .chain(
+            [FieldChoice::CanopyShellback, FieldChoice::WalkingGrove]
+                .into_iter()
+                .filter(move |_| scene_page_ready)
+                .map(|choice| (Select(Action::DeployField(choice)), choice.label())),
+        )
         .collect(),
         Category::Towns => Culture::ALL
             .into_iter()
@@ -5084,7 +5099,7 @@ mod tests {
                 .iter()
                 .filter(filter)
                 .count(),
-            14
+            15
         );
         let pane = [420, 390];
         for _ in 0..8 {
@@ -5132,6 +5147,141 @@ mod tests {
         assert_eq!(hud.selected(), Action::Inspect);
         assert_eq!(hud.page, 0);
     }
+    #[test]
+    fn life_menu_reaches_two_genuine_botanical_stages_and_walks_only_the_mature_actor() {
+        use crate::field_specimens::FieldMotion;
+        use crate::journal::{Journal, Receipt};
+        use crate::presentation::{Tap, WorldUi};
+        use crate::view::Camera;
+        const PANE: [u16; 2] = [420, 390];
+        let mut world = World::new(4507, Preset::BoxWorld, 32).unwrap();
+        let mut journal = Journal::new(4507, Preset::BoxWorld, 32).unwrap();
+        let page = crate::specimen_gallery::page().unwrap();
+        let camera = Camera::fit(32, PANE);
+        let mut ui = WorldUi::default();
+        ui.set_scene_page_ready(true);
+        let mut layout = Hud::default();
+        layout.set_scene_page_ready(true);
+        fn same_target(a: Target, b: Target) -> bool {
+            match (a, b) {
+                (Target::Category(x), Target::Category(y)) => x == y,
+                (Target::Select(x), Target::Select(y)) => x == y,
+                (Target::Next, Target::Next) => true,
+                _ => false,
+            }
+        }
+
+        fn pick(
+            target: Target,
+            hud: &mut Hud,
+            ui: &mut WorldUi,
+            world: &mut World,
+            journal: &mut Journal,
+            camera: Camera,
+        ) {
+            let pane = hud.layout(PANE).unwrap();
+            let b = pane
+                .buttons
+                .iter()
+                .find(|b| same_target(b.target, target))
+                .unwrap();
+            let point = [f32::from(b.rect.x), f32::from(b.rect.y)];
+            assert_eq!(hud.tap(PANE, point[0], point[1]), HudHit::Consumed);
+            assert_eq!(
+                ui.tap(world, journal, camera, PANE, point).unwrap(),
+                Tap::Consumed
+            );
+        }
+        let mut ids = Vec::new();
+        for (choice, (x, y)) in [
+            (FieldChoice::RootedBotanical, (12u16, 4u16)),
+            (FieldChoice::WalkingGrove, (17u16, 4u16)),
+        ] {
+            // Weather -> Life resets the page between the two real picks.
+            for category in [Category::Weather, Category::Life] {
+                pick(
+                    Target::Category(category),
+                    &mut layout,
+                    &mut ui,
+                    &mut world,
+                    &mut journal,
+                    camera,
+                );
+            }
+            let target = Target::Select(Action::DeployField(choice));
+            for _ in 0..10 {
+                if layout
+                    .layout(PANE)
+                    .unwrap()
+                    .buttons
+                    .iter()
+                    .any(|b| same_target(b.target, target))
+                {
+                    break;
+                }
+                pick(
+                    Target::Next,
+                    &mut layout,
+                    &mut ui,
+                    &mut world,
+                    &mut journal,
+                    camera,
+                );
+            }
+            pick(
+                target,
+                &mut layout,
+                &mut ui,
+                &mut world,
+                &mut journal,
+                camera,
+            );
+            let [ox, oy] = camera.origin(PANE);
+            let point = [
+                ox + (f32::from(x) + 0.5) * camera.pitch(),
+                oy + (f32::from(y) + 0.5) * camera.pitch(),
+            ];
+            let Tap::Action(Receipt::SpecimenDeployed(id)) = ui
+                .tap(&mut world, &mut journal, camera, PANE, point)
+                .unwrap()
+            else {
+                panic!("native botanical placement should be journaled");
+            };
+            let actor = world.field().unwrap().get(id).unwrap();
+            assert_eq!(actor.entry(), choice.entry());
+            assert_eq!(actor.organism().blueprint.stage, choice.stage());
+            ids.push(id);
+        }
+        let [rooted, walking] = [ids[0], ids[1]];
+        let mut advanced = false;
+        for _ in 0..8 {
+            journal.advance(&mut world).unwrap();
+            let field = world.field().unwrap();
+            let r = field.get(rooted).unwrap();
+            let w = field.get(walking).unwrap();
+            assert_eq!((r.tile(), r.motion()), ((12, 4), FieldMotion::Rooted));
+            assert_eq!(w.motion(), FieldMotion::Ground);
+            advanced |= w.moved_last();
+        }
+        assert!(advanced);
+        let (_, restored) = Journal::reopen(&journal.encode()).unwrap();
+        assert_eq!(
+            restored.canonical_bytes().unwrap(),
+            world.canonical_bytes().unwrap()
+        );
+        let render = |w: &World| {
+            let mut frame = Vec::new();
+            assert_eq!(
+                crate::specimen_gallery::append_field(w, page, camera, PANE, 0.5, &mut frame),
+                2
+            );
+            frame
+        };
+        let warm = render(&world);
+        assert_eq!(warm, render(&restored));
+        assert_ne!([warm[0].u0, warm[0].v0], [warm[1].u0, warm[1].v0]);
+    }
+
     #[test]
     fn new_field_species_are_reachable_and_deploy_only_in_their_real_habitats() {
         let pane = [420, 390];

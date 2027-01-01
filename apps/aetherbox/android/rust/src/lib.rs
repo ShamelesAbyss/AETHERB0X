@@ -182,13 +182,27 @@ pub struct Host {
     prepared_export: Vec<u8>,
     prepared_checkpoint: Vec<u8>,
     paint_gesture: Option<paint_gesture::Gesture>,
+    passive_pan: Option<PassivePan>,
 }
 
 fn boundary<T>(fallback: T, body: impl FnOnce() -> T) -> T {
     catch_unwind(AssertUnwindSafe(body)).unwrap_or(fallback)
 }
 
+/// A presentation-only drag that starts only when the selected action is not
+/// a brush tool. It never invokes a player action or writes a journal record.
+struct PassivePan {
+    previous: [f32; 2],
+    camera: Camera,
+    pane: [u16; 2],
+}
+
 impl Host {
+    fn cancel_touch_drag(&mut self) {
+        self.paint_gesture = None;
+        self.passive_pan = None;
+    }
+
     fn camera(&mut self, pane: [u16; 2]) -> &mut Camera {
         let side = self.world.side();
         let camera = self.camera.get_or_insert_with(|| Camera::fit(side, pane));
@@ -236,7 +250,7 @@ pub extern "C" fn ab_android_create_sized(
             ui.set_paused(true);
             return Box::into_raw(Box::new(Host {
                 owner:thread::current().id(), world, atlas, ui, journal, camera:None, inspected:None,
-                selected_creature:None,auxiliary_watch:None,prepared_export:Vec::new(),prepared_checkpoint:Vec::new(),paint_gesture:None,
+                selected_creature:None,auxiliary_watch:None,prepared_export:Vec::new(),prepared_checkpoint:Vec::new(),paint_gesture:None,passive_pan:None,
             }));
         }
         let Some(preset) = [Preset::Continents, Preset::Archipelago, Preset::Ring, Preset::BoxWorld, Preset::Wasteland, Preset::Custom]
@@ -268,7 +282,7 @@ pub extern "C" fn ab_android_create_sized(
             selected_creature: None,
             auxiliary_watch: None,
             prepared_export: Vec::new(),
-            prepared_checkpoint: Vec::new(), paint_gesture: None,
+            prepared_checkpoint: Vec::new(), paint_gesture: None, passive_pan: None,
         }))
     })
 }
@@ -304,7 +318,7 @@ pub unsafe extern "C" fn ab_android_reopen(data: *const u8, len: usize) -> *mut 
             selected_creature: None,
             auxiliary_watch: None,
             prepared_export: Vec::new(),
-            prepared_checkpoint: Vec::new(), paint_gesture: None,
+            prepared_checkpoint: Vec::new(), paint_gesture: None, passive_pan: None,
         }))
     })
 }
@@ -336,7 +350,7 @@ pub unsafe extern "C" fn ab_android_reopen_local(
         Box::into_raw(Box::new(Host {
             owner: thread::current().id(), world, atlas, ui: WorldUi::compact(), journal,
             camera: None, inspected: None, selected_creature: None, auxiliary_watch: None, prepared_export: Vec::new(),
-            prepared_checkpoint: Vec::new(), paint_gesture: None,
+            prepared_checkpoint: Vec::new(), paint_gesture: None, passive_pan: None,
         }))
     })
 }
@@ -1137,6 +1151,11 @@ pub unsafe extern "C" fn ab_android_frame(
             // hide it until a later frame happens to use the old viewport.
             host.paint_gesture = None;
         }
+        if host.passive_pan.as_ref().is_some_and(|pan| {
+            selection.is_some() || pan.camera != camera || pan.pane != pane
+        }) {
+            host.passive_pan = None;
+        }
         if let Some(spec) = host.paint_gesture.as_ref().and_then(paint_gesture::Gesture::preview_spec) {
             host.ui.append_skyfront_aim(spec, host.world.side(), camera, pane, cap, &mut packets);
         }
@@ -1191,16 +1210,16 @@ pub unsafe extern "C" fn ab_android_action(
             host.ui.clear_outcome();
         }
         if action == 9 {
-            host.paint_gesture=None;
+            host.cancel_touch_drag();
             return 0;
         }
         let Some(pane) = pane(w, h) else {
-            host.paint_gesture=None;
+            host.cancel_touch_drag();
             return if action==8 {paint_gesture::DISCARDED} else {0};
         };
         let side = host.world.side();
         if ![x, y, value].into_iter().all(f32::is_finite) {
-            host.paint_gesture=None;
+            host.cancel_touch_drag();
             return if action==8 {paint_gesture::DISCARDED} else {0};
         }
         if (6..=8).contains(&action) {
@@ -1208,8 +1227,31 @@ pub unsafe extern "C" fn ab_android_action(
             let point=[x,y];
             let pick=host.ui.paint_gesture_pick(&host.world,camera,pane,point);
             if action==6 {
+                host.cancel_touch_drag();
                 host.paint_gesture=pick.and_then(|(selection,tile)|paint_gesture::Gesture::start(selection,camera,pane,point,side,tile));
+                if host.ui.paint_selection().is_none()
+                    && camera.hit(side,pane,point).is_some()
+                    && host.ui.paint_gesture_segment_clear(pane,point,point)
+                {
+                    host.passive_pan=Some(PassivePan { previous:point, camera,pane });
+                }
                 return 0;
+            }
+            if let Some(mut pan)=host.passive_pan.take() {
+                if pan.camera==camera && pan.pane==pane
+                    && host.ui.paint_selection().is_none()
+                    && host.ui.paint_gesture_segment_clear(pane,pan.previous,point)
+                {
+                    {
+                        let cam=host.camera(pane);
+                        cam.pan(side,pane,[point[0]-pan.previous[0],point[1]-pan.previous[1]]);
+                        pan.camera=*cam;
+                    }
+                    pan.previous=point;
+                    if action==7 {host.passive_pan=Some(pan);}
+                }
+                // Existing code 1 is a UI-only completion, not a receipt.
+                return if action==8 {1} else {0};
             }
             let Some(mut pending)=host.paint_gesture.take() else {return if action==8 {paint_gesture::DISCARDED} else {0};};
             if let Some((selection,tile))=pick {
@@ -1233,14 +1275,14 @@ pub unsafe extern "C" fn ab_android_action(
                 3.0 => PoliticalLayer::Combined,
                 _ => return 0,
             };
-            host.paint_gesture = None;
+            host.cancel_touch_drag();
             host.ui.set_layer(layer);
             return 1;
         }
         if matches!(action, 0 | 1 | 2 | 4 | 5) { host.ui.cancel_wardglint(); }
         // Normal simulation may advance during a stroke. Other inputs change
         // its camera, tool or presentation context and discard the candidate.
-        if action != 0 { host.paint_gesture=None; }
+        if action != 0 { host.cancel_touch_drag(); }
         match action {
             0 => step_status(host.journal.replay_ticks_remaining(), ||
                 host.journal.advance(&mut host.world).is_ok()),
@@ -1328,6 +1370,70 @@ mod tests {
             unsafe { ab_android_destroy(reopened) };
         }
         println!("\nAETHERB0X_NEW_WORLD_HOST_PASS presets=6 save_reopen=exact");
+    }
+
+    #[test]
+    fn brush_mode_drags_pan_only_for_non_brush_actions_without_writing_gameplay() {
+        let p = ab_android_create_sized(4507, 3 | RULESET_V020_FLAG, false, 64);
+        assert!(!p.is_null());
+        let pane = [320, 440];
+        let action = |op, x, y, value| unsafe {
+            ab_android_action(p, pane[0].into(), pane[1].into(), op, x, y, value)
+        };
+        let save = || unsafe {
+            let n = ab_android_save(p, ptr::null_mut(), 0);
+            let mut out = vec![0; n];
+            assert_eq!(ab_android_save(p, out.as_mut_ptr(), n), n);
+            out
+        };
+        let camera = || unsafe { *own(p).unwrap().camera(pane) };
+        let old_journal = save();
+        let old_world = unsafe { own(p).unwrap().world.canonical_bytes().unwrap() };
+        assert!(unsafe { own(p).unwrap().ui.paint_selection().is_none() });
+        assert_eq!(action(2, 160., 220., 2.0), 1);
+        let before = camera();
+
+        assert_eq!(action(6, 110., 140., 1.), 0);
+        assert_eq!(camera(), before, "start does not move the camera");
+        assert_eq!(action(7, 136., 155., 1.), 0);
+        assert_ne!(camera(), before);
+        assert_eq!(action(8, 150., 160., 1.), 1);
+        let mut expected = before;
+        expected.pan(64, pane, [26., 15.]);
+        expected.pan(64, pane, [14., 5.]);
+        assert_eq!(camera(), expected);
+        assert_eq!(save(), old_journal);
+        assert_eq!(unsafe { ab_android_inspection(p) }, 0);
+
+        // A drag begun in the drawer cannot pick up the map on release.
+        assert_eq!(action(6, 150., 428., 1.), 0);
+        assert_eq!(action(8, 120., 160., 1.), paint_gesture::DISCARDED);
+        assert_eq!(camera(), expected);
+        // A HUD crossing cancels that segment and any later movement.
+        assert_eq!(action(6, 110., 140., 1.), 0);
+        assert_eq!(action(7, 150., 428., 1.), 0);
+        assert_eq!(action(8, 120., 160., 1.), paint_gesture::DISCARDED);
+        assert_eq!(camera(), expected);
+
+        assert_eq!(action(6, 110., 140., 1.), 0);
+        assert_eq!(action(9, 0., 0., 1.), 0); // Java's pinch/cancel route.
+        assert_eq!(action(8, 140., 160., 1.), paint_gesture::DISCARDED);
+        assert_eq!(camera(), expected);
+        // A short touch still cancels the drag candidate and inspects a real tile.
+        assert_eq!(action(6, 110., 140., 1.), 0);
+        assert_eq!(action(9, 0., 0., 1.), 0);
+        assert_eq!(action(3, 110., 140., 1.), 5);
+        assert_ne!(unsafe { ab_android_inspection(p) }, 0);
+
+        // A changed pane must invalidate the prior drag rather than replay it.
+        assert_eq!(action(6, 110., 140., 1.), 0);
+        let _ = unsafe { ab_android_action(p, 320, 442, 8, 140., 160., 1.) };
+        let after_fold = camera();
+        assert_eq!(action(8, 140., 160., 1.), paint_gesture::DISCARDED);
+        assert_eq!(camera(), after_fold);
+        assert_eq!(save(), old_journal);
+        assert_eq!(unsafe { own(p).unwrap().world.canonical_bytes().unwrap() }, old_world);
+        unsafe { ab_android_destroy(p); }
     }
 
     #[test]
