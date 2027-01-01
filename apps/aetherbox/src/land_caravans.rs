@@ -265,7 +265,8 @@ impl LandCaravans {
             .iter()
             .enumerate()
             .filter(|(_, w)| {
-                w.town == origin && (w.x, w.y) == start && w.hp >= 70 && !civ.worker_away(w.id)
+                w.town == origin && (w.x, w.y) == start && w.hp >= 70
+                    && !civ.worker_away(w.id) && !civ.is_hauling(w.id)
             })
             .min_by_key(|(_, w)| w.id)
             .map(|(index, _)| index)

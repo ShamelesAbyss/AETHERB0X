@@ -38,6 +38,6 @@ $classes=@(Get-ChildItem -LiteralPath "$Out/classes" -Recurse -Filter '*.class' 
 & "$bt/zipalign.exe" -P 16 4 "$Out/unaligned.apk" $unsigned
 & "$bt/zipalign.exe" -P 16 -c 4 $unsigned
 $meta=& "$bt/aapt2.exe" dump badging $unsigned
-if(!($meta -match "^package: name='com\.shamelessabyss\.aetherbox' versionCode='6' versionName='0\.5\.0'") -or !($meta -match "^native-code:\s+'arm64-v8a'\s*$")){throw 'Unexpected identity'}
+if(!($meta -match "^package: name='com\.shamelessabyss\.aetherbox' versionCode='7' versionName='0\.6\.0'") -or !($meta -match "^native-code:\s+'arm64-v8a'\s*$")){throw 'Unexpected identity'}
 $meta | Where-Object {$_ -match '^(package:|sdkVersion:|targetSdkVersion:|native-code:|launchable-activity:|uses-feature:)'}
 "Unsigned SHA-256 $((Get-FileHash -LiteralPath $unsigned).Hash)"

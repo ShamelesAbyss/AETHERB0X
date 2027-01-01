@@ -324,3 +324,89 @@ fn a_harvest_has_one_owner_until_physical_delivery_or_loss() {
         assert_eq!(c.towns[0].food, if death { 18 } else { 21 });
     }
 }
+
+#[test]
+fn one_tree_supplies_a_real_building_or_is_lost_with_its_builder() {
+    use std::cell::Cell;
+    for death in [false, true] {
+        let mut c = Civilizations::new_with_frontier(17, 32, Ruleset::V020, true);
+        // Four starter timbers plus a finite tree pay the all-wood recipe.
+        let fuel = Cell::new(24u16 * 12);
+        let land = |x, y| {
+            let tree = (x, y) == (18, 16);
+            Some(EntropyCell {
+                material: if tree {
+                    EntropyMaterial::Timber
+                } else {
+                    EntropyMaterial::Sand
+                },
+                fuel_mu: if tree { fuel.get() } else { 0 },
+                ..Default::default()
+            })
+        };
+        c.found(Culture::Verdant, 16, 16, land).unwrap();
+        c.towns[0].food = 36;
+        let gather = |x, y, job, want: u16| {
+            assert_eq!((x, y, job), (18, 16, Job::Fell));
+            let debit = want.min(fuel.get() / 12);
+            fuel.set(fuel.get() - debit * 12);
+            debit
+        };
+        let step = |c: &mut Civilizations, tick| {
+            c.step_measured(tick, land, |_| Default::default(), gather)
+        };
+        for tick in 1..=8 {
+            step(&mut c, tick);
+        }
+        assert_eq!(fuel.get(), 0);
+        assert_eq!(c.freight(Job::Fell).unwrap().delivered, 24);
+        assert_eq!(c.towns[0].wood, 0);
+        assert_eq!(
+            c.build_supply(1),
+            Some(CivicSupply::Reserved { store: (16, 16) })
+        );
+        let site = c.buildings()[1];
+        assert_eq!(c.housing_capacity(1), 5);
+        step(&mut c, 9);
+        let Some(CivicSupply::Carried { worker }) = c.build_supply(1) else {
+            panic!("builder did not collect")
+        };
+        assert!(c.is_hauling(worker));
+        assert_eq!(c.build_load(worker), Some((28, 0)));
+        assert_eq!(c.task(worker).unwrap().target, (site.x, site.y));
+        let idx = c.workers.iter().position(|a| a.id == worker).unwrap();
+        assert_eq!((c.workers[idx].x, c.workers[idx].y), (16, 16));
+        step(&mut c, 10);
+        assert_eq!(
+            distance((c.workers[idx].x, c.workers[idx].y), (site.x, site.y)),
+            1
+        );
+        assert_eq!(c.construction(1).unwrap().progress, 0);
+        if death {
+            c.workers[idx].hp = 0;
+        }
+        step(&mut c, 11);
+        assert!(!c.is_hauling(worker));
+        if death {
+            assert_eq!(c.build_supply(1), Some(CivicSupply::Lost));
+        } else {
+            assert_eq!(c.build_supply(1), Some(CivicSupply::OnSite));
+            assert_eq!(c.buildings()[1].stage, Some(BuildStage::Framing));
+        }
+        for tick in 12..=16 {
+            step(&mut c, tick);
+        }
+        assert_eq!(c.towns[0].wood, 0);
+        if death {
+            assert_eq!(c.housing_capacity(1), 5);
+            assert_eq!(c.buildings()[1].stage, Some(BuildStage::Foundation));
+        } else {
+            assert_eq!(c.housing_capacity(1), 9);
+            assert_eq!(c.build_supply(1), None);
+            assert_eq!(c.buildings()[1].stage, None);
+            let newborn = c.workers.last().unwrap();
+            assert_eq!(c.population(1), 6);
+            assert_eq!((newborn.x, newborn.y), (site.x, site.y));
+        }
+    }
+}
