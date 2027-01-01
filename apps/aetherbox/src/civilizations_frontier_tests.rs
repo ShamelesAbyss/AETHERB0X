@@ -71,6 +71,36 @@ fn valley(x: u16, y: u16) -> Option<EntropyCell> {
     })
 }
 
+#[test]
+fn a_dry_higher_bank_is_workable_but_flooding_and_fire_still_warn() {
+    let shore = |x, y| {
+        let mut c = valley(x, y)?;
+        c.elevation_cm = 40;
+        if (x, y) == (13, 12) {
+            c.elevation_cm = 35;
+            c.water_mu = 50;
+        }
+        Some(c)
+    };
+    let incident = |frontier, p| incident_near(p, 32, Ruleset::V020, frontier, &shore);
+    assert_eq!(incident(true, (12, 12)), None);
+    let flood = Some((EnvironmentalIncident::Flood, (13, 12)));
+    assert_eq!(incident(false, (12, 12)), flood);
+    assert_eq!(incident(true, (13, 12)), flood);
+    let hazard = |burning| {
+        incident_near((12, 12), 32, Ruleset::V020, true, &|x, y| {
+            let mut c = shore(x, y)?;
+            if c.water_mu > 0 {
+                c.elevation_cm = 41;
+                c.burning = burning;
+            }
+            Some(c)
+        })
+    };
+    assert_eq!(hazard(false), flood);
+    assert_eq!(hazard(true), Some((EnvironmentalIncident::Fire, (13, 12))));
+}
+
 /// Exercise the same finite ground debits as the World harvest adapter.
 fn settle(side: u16, count: u16, through: u64) -> Civilizations {
     let mut c = Civilizations::new_with_frontier(9181, side, Ruleset::V020, true);
