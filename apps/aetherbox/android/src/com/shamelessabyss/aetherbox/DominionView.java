@@ -24,12 +24,16 @@ import com.shamelessabyss.aetherbox.DominionChart.Route;
 final class DominionView extends View {
     interface Visit {void city(int key,String title,long revision);}
     private static final int NATURAL=0,AUTO=1,KINGDOMS=2,CITIES=3,SPECIES=4,
-        CULTURE=5,DIPLOMACY=6,MILITARY=7,PEOPLE=8,STORES=9,TRADE=10;
+        CULTURE=5,DIPLOMACY=6,MILITARY=7,PEOPLE=8,STORES=9,TRADE=10,BIOMES=11;
+    // Layer numbers are persisted. Keep the terrain lens near the top on small screens.
+    private static final int[] MENU={NATURAL,AUTO,KINGDOMS,BIOMES,CITIES,SPECIES,CULTURE,
+        DIPLOMACY,MILITARY,PEOPLE,STORES,TRADE};
     private static final String[] MODES={"Natural world","Automatic","Kingdoms","Cities","Species",
-        "Cultures","Diplomacy","Military","Population","Food stores","Trade routes"};
+        "Cultures","Diplomacy","Military","Population","Food stores","Trade routes","Biomes"};
     private static final String[] KEY={"","Zoom out for borders","Crown · capital    ◆ · dispute","Thin lines · provinces",
         "Founding peoples","Local traditions","Choose a flag to compare","Standards · troops    Lines · targets",
-        "Darker gold · larger towns","Amber · hunger    Mint · food","Cargo in transit"};
+        "Darker gold · larger towns","Amber · hunger    Mint · food","Cargo in transit",
+        "Live terrain · open Legend to isolate a biome"};
     private static final int[] TIES={0xffa5adbb,0xff48cf81,0xfff25350,0xff50acff,0xffffd554,0xffff9040,0xffb391ff,0xfffcfaf0};
     private static final int[] SAFE={0xff57bdee,0xffed9729,0xff009e73,0xffe18dc1,0xfff4dc50,0xff8679ee,0xffff6245,0xff46e6cf};
     private static final int[] KIN={0xffefb753,0xff49d69f,0xff9dbbff,0xffff7356,0xffce87f2,0xff1ed6c7,0xff9fabb5};
@@ -51,10 +55,13 @@ final class DominionView extends View {
     private final HashMap<Integer,Integer> growth=new HashMap<>();
     private Bitmap fill;
     private DominionChart map;
+    private SurfaceChart terrain;
+    private int surfaceOpacity,focus=-1;
     private volatile int mode;
     private int options,opacity;
     private long revision=-1;
     private float left,top,dx,dy;
+    private float dockLeft,dockTop,dockRight,dockBottom;
     private Tag pressed;
     private float downX,downY;
     volatile int seat;
@@ -69,12 +76,19 @@ final class DominionView extends View {
         if(mode<0||mode>=MODES.length)mode=AUTO;
         options=prefs.getInt("options",NAMES|EDGES|POP|ARMIES|TREATIES|DEST);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
-        setContentDescription("Political map. Choose Map for display modes and a list of courts.");
+        describeLayer();
         opacity=prefs.getInt("opacity",33);
+        surfaceOpacity=prefs.getInt("surfaceOpacity",72);
         paint.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
         setWillNotDraw(false);
     }
     boolean enabled(){return mode!=NATURAL;}
+    boolean surfaceLayer(){return mode==BIOMES;}
+    int exportKind(){return surfaceLayer()?18:16;}
+    private void describeLayer(){
+        setContentDescription(MODES[mode]+" map. "+(surfaceLayer()
+            ?"Use Legend to explore the terrain.":"Choose Map for display modes and a list of courts."));
+    }
     private boolean has(int bit){return (options&bit)!=0;}
     private int px(float n){return (int)(n*d+0.5f);}
     private int ink(Town t){return has(SAFE_COLORS)?SAFE[(t.capital-1)%SAFE.length]:t.color;}
@@ -91,14 +105,26 @@ final class DominionView extends View {
         if(mode==CITIES)return SAFE[(t.id-1)%SAFE.length];
         return ink(t);
     }
+    private void clearSurvey(){
+        map=null;terrain=null;fill=null;order.clear();growth.clear();tags.clear();pressed=null;
+    }
     void accept(long epoch,byte[] lens,byte[] packet){
         ByteBuffer b=ByteBuffer.wrap(lens).order(ByteOrder.LITTLE_ENDIAN);
         left=b.getFloat();top=b.getFloat();dx=b.getFloat();dy=b.getFloat();
         b.getLong();int side=b.getInt();
+        dockLeft=b.getFloat();dockTop=b.getFloat();dockRight=b.getFloat();dockBottom=b.getFloat();
         if(epoch!=revision){
-            map=null;seat=0;revision=epoch;tags.clear();growth.clear();fill=null;pressed=null;
+            clearSurvey();seat=0;revision=epoch;focus=-1;
         }
-        if(packet!=null){
+        if(surfaceLayer()){
+            if(packet!=null){
+                try{
+                    terrain=new SurfaceChart(packet);
+                    if(terrain.side!=side)throw new IllegalArgumentException("Mismatched surface");
+                    rebuild();
+                }catch(IllegalArgumentException ex){clearSurvey();refresh.set(true);}
+            }else if(terrain!=null&&terrain.side!=side){clearSurvey();refresh.set(true);}
+        }else if(packet!=null){
             try {
                 DominionChart next=new DominionChart(packet);
                 if(map!=null&&map.tick!=next.tick){
@@ -116,10 +142,10 @@ final class DominionView extends View {
                 });
                 rebuild();
             } catch(IllegalArgumentException|java.nio.BufferUnderflowException ex){
-                map=null;tags.clear();refresh.set(true);
+                clearSurvey();refresh.set(true);
             }
         }
-        if(map!=null&&map.side!=side){map=null;refresh.set(true);}
+        if(map!=null&&map.side!=side){clearSurvey();refresh.set(true);}
         invalidate();
     }
     private int neighbor(int f){
@@ -139,6 +165,19 @@ final class DominionView extends View {
         path.moveTo(x0,y0);path.lineTo(x0+(vx==0?1:0),y0+(vy==0?1:0));
     }
     private void rebuild(){
+        if(surfaceLayer()){
+            if(terrain==null)return;
+            int n=terrain.side;
+            if(fill==null||fill.getWidth()!=n)fill=Bitmap.createBitmap(n,n,Bitmap.Config.ARGB_8888);
+            int[] colors=new int[terrain.cells.length];
+            boolean safe=has(SAFE_COLORS);
+            for(int i=0;i<colors.length;i++){
+                int code=terrain.cells[i];
+                colors[i]=focus<0||code==focus?SurfaceChart.BIOMES[code].ink(safe):0xff102032;
+            }
+            fill.setPixels(colors,0,n,0,0,n,n);
+            return;
+        }
         if(map==null)return;
         lines.clear();provinces.rewind();disputed.rewind();occupied.rewind();
         int n=map.side;
@@ -231,7 +270,18 @@ final class DominionView extends View {
     }
     @Override protected void onDraw(Canvas c){
         tags.clear();
-        if(mode==NATURAL||map==null||fill==null||dx<=0||dy<=0)return;
+        if(mode==NATURAL||fill==null||dx<=0||dy<=0)return;
+        if(surfaceLayer()){
+            if(terrain==null)return;
+            world.set(sx(0),sy(0),sx(terrain.side),sy(terrain.side));
+            tiles.setAlpha(has(CONTRAST)?255:surfaceOpacity*255/100);
+            c.save();
+            c.clipOutRect(dockLeft*getWidth(),dockTop*getHeight(),dockRight*getWidth(),dockBottom*getHeight());
+            c.drawBitmap(fill,null,world,tiles);
+            c.restore();
+            return;
+        }
+        if(map==null)return;
         float pitch=dx*getWidth(),zoom=pitch/d;
         float fades=mode==AUTO?Math.min(1f,Math.max(0,(16-zoom)/8f)):1f;
         if(fades<=0||map.cities.isEmpty())return;
@@ -357,8 +407,13 @@ final class DominionView extends View {
         detail(current,pressed.army);return true;
     }
     private void change(int selected){
+        if(selected!=mode&&(surfaceLayer()||selected==BIOMES)){
+            clearSurvey();focus=-1;
+        }
         mode=selected;tags.clear();pressed=null;
-        prefs.edit().putInt("layer",mode).putInt("options",options).putInt("opacity",opacity).apply();
+        describeLayer();
+        prefs.edit().putInt("layer",mode).putInt("options",options).putInt("opacity",opacity)
+            .putInt("surfaceOpacity",surfaceOpacity).apply();
         refresh.set(true);rebuild();invalidate();redraw.run();
     }
     private TextView paragraph(String text,int color,int size){
@@ -429,7 +484,8 @@ final class DominionView extends View {
     void choose(){
         LinearLayout p=panel();
         p.addView(paragraph("MAP · "+MODES[mode].toUpperCase(Locale.ROOT),GOLD,14));
-        p.addView(paragraph("Choose a flag to open its court. Stripes mark disputed or occupied land.",PAPER,14));
+        p.addView(paragraph(surfaceLayer()?"Open Legend to see coverage or highlight one biome."
+            :"Choose a flag to open its court. Stripes mark disputed or occupied land.",PAPER,14));
         final AlertDialog dialog=new AlertDialog.Builder(getContext()).setView(sheet(p))
             .setNegativeButton("Close",null).setNeutralButton("Display",(a,b)->settings()).create();
         if(map!=null&&enabled()&&!map.courts.isEmpty()){
@@ -438,7 +494,7 @@ final class DominionView extends View {
             all.setOnClickListener(v->{dialog.dismiss();listCourts();});
             p.addView(all);
         }
-        for(int i=0;i<MODES.length;i++){
+        for(int i:MENU){
             final int choice=i;
             TextView cell=paragraph((i==mode?"◆  ":"    ")+MODES[i]+(KEY[i].isEmpty()?"":"\n     "+KEY[i]),
                 i==mode?GOLD:PAPER,15);
@@ -467,21 +523,73 @@ final class DominionView extends View {
             }).setNegativeButton("Close",null).show();
     }
 
+    String legendTitle(){return focus<0?"Legend":SurfaceChart.BIOMES[focus].name;}
+
+    /** Coverage is an explicitly dated observation. The highlight follows new samples. */
+    void showLegend(){
+        if(!surfaceLayer())return;
+        final long epoch=revision;
+        LinearLayout p=panel();
+        p.addView(paragraph("BIOMES  ·  "+(terrain==null?"Surveying…":"Tick "+terrain.tick),GOLD,16));
+        p.addView(paragraph("Share of the whole map. Tap a biome to dim the rest and follow it as the world changes.",PAPER,14));
+        final AlertDialog dialog=new AlertDialog.Builder(getContext()).setView(sheet(p))
+            .setPositiveButton("Done",null).setNeutralButton("Display",(a,b)->settings())
+            .setNegativeButton("Show all",(a,b)->highlight(epoch,-1)).create();
+        for(int i=0;i<SurfaceChart.BIOMES.length;i++){
+            final int code=i;
+            SurfaceChart.Band band=SurfaceChart.BIOMES[i];
+            LinearLayout row=new LinearLayout(getContext());
+            row.setPadding(px(18),px(4),px(18),px(4));row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setMinimumHeight(px(56));row.setFocusable(true);
+            android.graphics.drawable.GradientDrawable chip=new android.graphics.drawable.GradientDrawable();
+            chip.setColor(band.ink(has(SAFE_COLORS)));chip.setCornerRadius(px(5));
+            chip.setStroke(px(1),0x90ffffff);
+            View swatch=new View(getContext());swatch.setBackground(chip);
+            row.addView(swatch,new LinearLayout.LayoutParams(px(24),px(24)));
+            LinearLayout labels=new LinearLayout(getContext());labels.setOrientation(LinearLayout.VERTICAL);
+            TextView name=paragraph(band.name,code==focus?GOLD:PAPER,16);
+            TextView hint=paragraph(band.hint,0xffbed1d6,13);
+            name.setPadding(px(12),0,px(8),0);hint.setPadding(px(12),0,px(8),0);
+            labels.addView(name);labels.addView(hint);
+            row.addView(labels,new LinearLayout.LayoutParams(0,-2,1));
+            String share=terrain==null?"":terrain.share(code);
+            TextView percent=paragraph(share,GOLD,15);percent.setPadding(0,0,0,0);
+            row.addView(percent);
+            if(code==focus)row.setBackgroundColor(0xff253c43);
+            row.setSelected(code==focus);
+            row.setContentDescription(band.name+". "+band.hint+". "+share
+                +(terrain==null?"":", "+terrain.counts[code]+" tiles.")
+                +(code==focus?" Show all biomes.":" Highlight this biome."));
+            row.setOnClickListener(v->{dialog.dismiss();highlight(epoch,code==focus?-1:code);});
+            p.addView(row);
+        }
+        dialog.show();
+    }
+    private void highlight(long epoch,int code){
+        if(epoch!=revision||!surfaceLayer())return;
+        focus=code;rebuild();invalidate();redraw.run();
+    }
+
     private void settings(){
         LinearLayout p=panel();
-        TextView title=paragraph("Territory tint · "+opacity+"%",GOLD,17);
+        final boolean surface=surfaceLayer();
+        String tint=surface?"Terrain tint · ":"Territory tint · ";
+        int level=surface?surfaceOpacity:opacity;
+        TextView title=paragraph(tint+level+"%",GOLD,17);
         p.addView(title);
-        SeekBar bar=new SeekBar(getContext());bar.setMax(85);bar.setProgress(opacity);
-        bar.setContentDescription("Territory opacity");p.addView(bar);
+        SeekBar bar=new SeekBar(getContext());bar.setMax(surface?100:85);bar.setProgress(level);
+        bar.setContentDescription(surface?"Terrain opacity":"Territory opacity");p.addView(bar);
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
             public void onProgressChanged(SeekBar s,int value,boolean user){
-                opacity=value;title.setText("Territory tint · "+value+"%");invalidate();
+                if(surface)surfaceOpacity=value;else opacity=value;
+                title.setText(tint+value+"%");invalidate();
             }
             public void onStartTrackingTouch(SeekBar s){}
             public void onStopTrackingTouch(SeekBar s){change(mode);}
         });
         for(int i=0;i<OPT.length;i++){
             int bit=1<<i;
+            if(surface&&bit!=CONTRAST&&bit!=SAFE_COLORS)continue;
             CheckBox check=new CheckBox(getContext());
             check.setText(OPT[i]);check.setTextColor(PAPER);check.setMinHeight(px(44));
             check.setChecked(has(bit));check.setOnCheckedChangeListener((v,on)->{
@@ -489,10 +597,14 @@ final class DominionView extends View {
             });
             p.addView(check);
         }
-        p.addView(paragraph("Gold hatching · disputed land\nViolet hatching · occupation\n↑ or ↓ · change in settlements\n! · hunger",GOLD,14));
-        for(int i=0;i<DominionChart.TIES.length;i++){
-            TextView tie=paragraph("◆   "+DominionChart.TIES[i],has(SAFE_COLORS)?SAFE[i]:TIES[i],14);
-            p.addView(tie);
+        if(surface){
+            p.addView(paragraph("High contrast shows the exact legend colors at full opacity.",PAPER,14));
+        }else{
+            p.addView(paragraph("Gold hatching · disputed land\nViolet hatching · occupation\n↑ or ↓ · change in settlements\n! · hunger",GOLD,14));
+            for(int i=0;i<DominionChart.TIES.length;i++){
+                TextView tie=paragraph("◆   "+DominionChart.TIES[i],has(SAFE_COLORS)?SAFE[i]:TIES[i],14);
+                p.addView(tie);
+            }
         }
         new AlertDialog.Builder(getContext()).setView(sheet(p)).setPositiveButton("Done",null)
             .setNegativeButton("Map",(a,i)->choose()).show();

@@ -693,7 +693,8 @@ pub unsafe extern "C" fn ab_android_prepare_export(p: *mut Host, kind: u32) -> u
             13 => Some(host.pantheon.speakers(&host.world).into_bytes()),
             15 => Some(host.field_notes()),
             16 => chart::snapshot(host),
-            17 => Some(host.chart.lens(&host.world)),
+            17 => Some(host.chart.lens(&host.world, &host.ui)),
+            18 => chart::biomes(&host.world),
             14 => {
                 let w=&host.world;
                 let mut text=String::new();
@@ -2499,6 +2500,53 @@ mod tests {
             assert_eq!(own(previous).unwrap().journal.encode(),prior);
             ab_android_destroy(result);
             ab_android_destroy(previous);
+        }
+    }
+
+    #[test]
+    fn dominion_biomes_cover_unclaimed_worlds_and_follow_paused_edits() {
+        for side in [64, 256] {
+            let raw = ab_android_create_sized(9181, 0x2509, false, side);
+            assert!(!raw.is_null());
+            unsafe {
+                let h = own(raw).unwrap();
+                assert!(h.world.civilizations().towns().is_empty());
+                let before = chart::biomes(&h.world).unwrap();
+                let offset = 16 + 17 * side as usize + 3;
+                assert_ne!(before[offset], 8);
+                h.journal.commit(&mut h.world, Command::Terrain {
+                    x: 3, y: 17, tool: aetherbox::Tool::Lava,
+                }).unwrap();
+                let journal = h.journal.encode();
+                let canonical = h.world.canonical_bytes().unwrap();
+                let size = ab_android_prepare_export(raw, 18);
+                assert_eq!(size, 16 + (side * side) as usize);
+                let mut bytes = vec![0; size];
+                assert_eq!(ab_android_take_export(raw, bytes.as_mut_ptr(), size), size);
+                assert_eq!(&bytes[..4], b"BIO1");
+                assert_eq!(&bytes[4..8], &side.to_le_bytes());
+                assert_eq!(&bytes[8..16], &0u64.to_le_bytes());
+                assert_eq!(bytes[offset], 8);
+                assert!(bytes[16..].iter().all(|&b| b <= 8));
+                let h = own(raw).unwrap();
+                assert_eq!(h.journal.encode(), journal);
+                assert_eq!(h.world.canonical_bytes().unwrap(), canonical);
+                for pane in [[420, 810], [1024, 768]] {
+                    h.chart.project(Camera::explore(h.world.side(), pane), pane);
+                    let lens = h.chart.lens(&h.world, &h.ui);
+                    assert_eq!(lens.len(), 44);
+                    let bounds: Vec<_> = lens[28..].chunks_exact(4)
+                        .map(|word| f32::from_le_bytes(word.try_into().unwrap())).collect();
+                    assert!(bounds.iter().all(|v| (0.0..=1.0).contains(v)));
+                    assert!(bounds[0] < bounds[2] && bounds[1] < bounds[3]);
+                }
+                let (_, replay) = Journal::reopen(&journal).unwrap();
+                assert_eq!(chart::biomes(&replay).unwrap(), bytes);
+                if let Ok(dir) = std::env::var("AETHERBOX_MAP_TEST_OUTPUT") {
+                    std::fs::write(std::path::Path::new(&dir).join(format!("biomes-{side}.bin")), bytes).unwrap();
+                }
+                ab_android_destroy(raw);
+            }
         }
     }
 

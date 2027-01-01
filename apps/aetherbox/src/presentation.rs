@@ -1745,6 +1745,13 @@ impl WorldUi {
 
     pub fn observing(&self) -> bool { self.observing }
 
+    /// Normalized dock bounds for screen-space map layers over the native surface.
+    pub fn dock_bounds(&self, pane: [u16; 2]) -> [f32; 4] {
+        if self.observing { return [0.; 4]; }
+        let Some(bounds) = self.hud.backing_bounds(pane) else { return [0.; 4] };
+        std::array::from_fn(|i| f32::from(bounds[i]) / f32::from(pane[i % 2]))
+    }
+
     pub fn tool_scale(&mut self, scale: Option<f32>) {
         self.hud.set_accessibility_scale(scale);
     }
