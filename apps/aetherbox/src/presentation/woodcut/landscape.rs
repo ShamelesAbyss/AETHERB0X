@@ -224,91 +224,176 @@ impl Pen {
 
 impl Pen {
     pub(super) fn mountain(&mut self, k: F, seed: u32) {
-        // Back ridges catch the same north-west sun as the canopy. The
-        // foreground buttress occludes their feet instead of stacking cones.
-        let spurs: &[(i32, i32, i32, i32)] = match k {
-            F::Scree => &[(19, 13, 24, 10), (9, 9, 26, 7), (24, 6, 27, 5)],
-            F::Crag => &[(8, 7, 23, 13), (19, 11, 25, 22), (13, 9, 27, 10)],
-            F::Glacier => &[(21, 10, 23, 18), (12, 12, 25, 23), (21, 9, 27, 9)],
-            _ => &[(10, 9, 24, 15), (17, 13, 26, 24), (24, 7, 26, 12)],
+        // Each row describes a break in the slope, from skyline to moraine.
+        // Interpolate the western rim, sun/shade divide and eastern rim
+        // independently so shoulders and hanging valleys can overhang.
+        type Profile = [[i32; 4]];
+        let slopes: &[(&Profile, i32)] = match k {
+            F::Scree => &[
+                (
+                    &[
+                        [13, 16, 18, 19],
+                        [15, 11, 17, 22],
+                        [19, 10, 16, 26],
+                        [23, 5, 20, 28],
+                        [25, 4, 18, 28],
+                    ],
+                    0,
+                ),
+                (
+                    &[
+                        [18, 9, 11, 12],
+                        [22, 4, 9, 15],
+                        [26, 2, 7, 19],
+                        [28, 7, 12, 18],
+                    ],
+                    0,
+                ),
+            ],
+            F::Crag => &[
+                (
+                    &[[9, 7, 8, 9], [11, 6, 7, 12], [16, 4, 8, 13], [24, 1, 6, 18]],
+                    0,
+                ),
+                (
+                    &[
+                        [3, 19, 20, 21],
+                        [6, 15, 19, 23],
+                        [11, 14, 17, 24],
+                        [15, 9, 19, 26],
+                        [21, 7, 16, 27],
+                        [26, 4, 11, 30],
+                    ],
+                    0,
+                ),
+                (
+                    &[
+                        [16, 20, 22, 23],
+                        [20, 18, 22, 26],
+                        [25, 12, 18, 27],
+                        [28, 10, 17, 25],
+                    ],
+                    0,
+                ),
+            ],
+            F::Glacier => &[
+                (
+                    &[
+                        [6, 22, 23, 23],
+                        [9, 18, 22, 25],
+                        [15, 15, 25, 28],
+                        [22, 9, 19, 30],
+                    ],
+                    8,
+                ),
+                (
+                    &[
+                        [2, 11, 12, 13],
+                        [6, 9, 14, 15],
+                        [9, 6, 13, 20],
+                        [14, 5, 10, 24],
+                        [19, 2, 13, 26],
+                        [26, 1, 7, 29],
+                    ],
+                    14,
+                ),
+                (
+                    &[
+                        [16, 17, 19, 19],
+                        [21, 12, 17, 23],
+                        [24, 9, 18, 24],
+                        [28, 5, 15, 28],
+                    ],
+                    4,
+                ),
+            ],
+            _ => &[
+                (
+                    &[
+                        [10, 8, 8, 9],
+                        [13, 5, 8, 12],
+                        [20, 4, 10, 15],
+                        [25, 1, 6, 19],
+                    ],
+                    3,
+                ),
+                (
+                    &[
+                        [2, 18, 18, 18],
+                        [7, 14, 17, 20],
+                        [9, 11, 16, 23],
+                        [14, 10, 18, 24],
+                        [18, 7, 16, 28],
+                        [22, 4, 12, 29],
+                        [27, 2, 9, 30],
+                    ],
+                    7,
+                ),
+            ],
         };
-        for &(x, w, b, h) in spurs {
-            let salt = seed ^ (x as u32 * 37);
-            let bend = grain(salt, w, b) % 7 - 3;
-            let cap = match k {
-                F::Glacier => h * 2 / 3,
-                F::Summit => h / 3,
-                _ => 0,
-            };
-            let anchor = x + grain(salt, b, h) % 3 - 1;
-            for j in 0..=h {
-                let y = b - h + j;
-                let shelf = grain(salt, j / 3, 3) % 3;
-                let reach = (w * j + h / 2) / h;
-                let left = anchor - reach - shelf * j / h;
-                let right = anchor + reach + (shelf - 1) * j / h;
-                let spine = anchor + (j * bend / h) + (grain(salt, j / 4, 7) % 3 - 1) * j / h;
-                for i in left..=right {
-                    let n = grain(salt, i, y);
-                    let toe = (i - x).abs() * 3 / w + (grain(salt, i / 3, 19) % 3) - 1;
-                    if j > h - toe || (j == h - toe && n < 30) {
-                        continue;
-                    }
-                    let fall = if i <= spine { spine - i } else { i - spine };
-                    let fold = (fall * 4 + j).rem_euclid(11);
-                    let snow = cap > 0
-                        && j < cap + grain(salt, i / 2, 23) % 4 - 1 + if fold < 3 { 3 } else { 0 };
-                    let rock = match (snow, i <= spine) {
-                        (true, true) => {
-                            if fold > 7 {
-                                0xdce5da
-                            } else {
-                                0xfff4d6
-                            }
+        let salt = seed ^ (k as u32).wrapping_mul(0x64b35517);
+        for &(profile, snowline) in slopes {
+            let top = profile[0][0];
+            let foot = profile.last().unwrap()[0];
+            let lean = grain(salt, top, 7) % 5 - 2;
+            for pair in profile.windows(2) {
+                let [start, a, b, c] = pair[0];
+                let [end, d, e, f] = pair[1];
+                for y in start..end {
+                    let drift = lean * (foot - y) / (foot - top);
+                    let lerp = |u, v| u + (v - u) * (y - start) / (end - start) + drift;
+                    let chip = |edge| grain(salt, edge, y / 2) % 3 - 1;
+                    let left = lerp(a, d) + chip(0);
+                    let crest = lerp(b, e);
+                    let right = lerp(c, f) + chip(1);
+                    for x in left.min(crest)..=right.max(crest) {
+                        let delta = x - crest;
+                        let noise = grain(salt, x, y);
+                        let base = foot - 1 - delta.abs() / 5 - grain(salt, x / 2, 23) % 2;
+                        if y > base {
+                            continue;
                         }
-                        (true, false) => {
-                            if fold < 4 {
-                                0xa5c5da
-                            } else {
-                                0x6990ac
-                            }
-                        }
-                        (false, true) => match fold {
-                            0..=1 => 0xe5c28f,
-                            2..=5 => 0xb1967d,
-                            6..=8 => 0x8b7a72,
-                            _ => 0x665f68,
-                        },
-                        (false, false) => match fold {
-                            0..=3 => 0x334059,
-                            4..=8 => 0x47576b,
-                            _ => 0x627482,
-                        },
-                    };
-                    let pigment = if j >= h - toe - 1 {
-                        0x364356
-                    } else if i == left && n > 45 {
-                        if snow {
-                            0xfff7da
+                        // Oblique strata fracture at the central arête. Keep
+                        // coherent blocks of stone larger than the fine grain.
+                        let sun = delta <= 0;
+                        let slope = if sun { 1 } else { -1 };
+                        let seam = (x * 3 + slope * y).div_euclid(8);
+                        let flute = grain(salt, seam, top) % 7;
+                        let shelf = (y * 3 + slope * x + flute).rem_euclid(13);
+                        let face = grain(salt, seam, (y + flute) / 5);
+                        let slab = grain(salt ^ 0x914c, (x + y / 3) / 2, y / 3);
+                        let snow = snowline > 0
+                            && y - top
+                                < snowline + flute - 3 + i32::from(noise < 30) - delta.abs() / 4;
+                        let ramp = match (snow, sun) {
+                            (true, true) => [0xb1cedc, 0xd2e8ea, 0xeff4e8, 0xfff7da],
+                            (true, false) => [0x46658a, 0x5b89ad, 0x82acc8, 0xb7dada],
+                            (false, true) => [0x61596a, 0x897876, 0xb49a84, 0xe3c49a],
+                            (false, false) => [0x263552, 0x394962, 0x50647b, 0x728699],
+                        };
+                        let shade = if y == base || (x == right && delta > 1) {
+                            0
+                        } else if x == left || (delta == 0 && noise > 76) {
+                            3
                         } else {
-                            0xe4c28d
-                        }
-                    } else if i == right && j > 4 {
-                        0x34415a
-                    } else if !snow && j * 3 > h * 2 && n < 33 {
-                        0x4b5660
-                    } else {
-                        rock
-                    };
-                    self.mark(i, y, pigment);
+                            let light = (2 * face + slab) / 239
+                                + i32::from(snow)
+                                + i32::from(shelf < 3 && slab > 110)
+                                - i32::from(shelf > 9 && face < 192)
+                                - i32::from(y > foot - 4);
+                            light.clamp(0, 3)
+                        };
+                        self.mark(x, y, ramp[shade as usize]);
+                    }
                 }
             }
         }
-        for i in 0..13 {
-            let x = grain(seed, i, 81) % 26 + 3;
-            let y = grain(seed, i, 82) % 4 + 24;
-            self.mark(x, y, 0x374657);
-            self.mark(x, y - 1, if i % 3 == 0 { 0xb4997f } else { 0x7f807c });
+        // An uneven apron of loose rock beds the silhouette into the ground.
+        for i in 0..20 {
+            let x = 2 + grain(salt, i, 81) % 28;
+            let y = 26 + grain(salt, i, 82) % 4 - (x - 16).abs() / 4;
+            self.mark(x, y, 0x35455a);
+            self.mark(x, y - 1, if i % 3 == 0 { 0xb39b82 } else { 0x74808a });
         }
     }
 
