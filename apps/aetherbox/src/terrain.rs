@@ -2,6 +2,7 @@
 //! EIDOLITH Cosmogenesis descriptor fingerprint and integer lattice sampler;
 //! the original engine WorldPlan is side-view and is not used as a map grid.
 
+mod forge;
 mod watershed;
 
 use eidolith::{
@@ -22,9 +23,30 @@ pub enum Preset {
     Wasteland,
     Custom,
     Watershed,
+    // Worldforge v1. Append only. These indices are stored in journals.
+    ShatteredSeas,
+    DrownedCrown,
+    WanderingContinents,
+    RiverKingdoms,
+    RiftCoast,
+    Emberlands,
+    BlankCanvas,
 }
 
 impl Preset {
+    pub const fn is_forged(self) -> bool {
+        matches!(
+            self,
+            Self::ShatteredSeas
+                | Self::DrownedCrown
+                | Self::WanderingContinents
+                | Self::RiverKingdoms
+                | Self::RiftCoast
+                | Self::Emberlands
+                | Self::BlankCanvas
+        )
+    }
+
     // Explicit seed-domain labels, unaffected by adding or reordering variants.
     fn domain(self) -> u64 {
         match self {
@@ -35,6 +57,13 @@ impl Preset {
             Self::Wasteland => 5,
             Self::Custom => 6,
             Self::Watershed => 7,
+            Self::ShatteredSeas => 8,
+            Self::DrownedCrown => 9,
+            Self::WanderingContinents => 10,
+            Self::RiverKingdoms => 11,
+            Self::RiftCoast => 12,
+            Self::Emberlands => 13,
+            Self::BlankCanvas => 14,
         }
     }
 }
@@ -74,6 +103,9 @@ pub fn build(seed: u64, preset: Preset, side: u16) -> Vec<EntropyCell> {
     let descriptor = WorldDescriptor::new(Size::Tiny, seed as i64, ModifierFlags::NONE);
     let fp = descriptor.fingerprint();
     let domain = preset.domain();
+    if preset.is_forged() {
+        return forge::build(fp, preset, side as usize);
+    }
     if preset == Preset::Watershed {
         return watershed::build(fp, side as usize);
     }
@@ -129,6 +161,7 @@ pub fn build(seed: u64, preset: Preset, side: u16) -> Vec<EntropyCell> {
                 Preset::Wasteland => 62 + broad / 38 + fine / 51 - r2 / 26000,
                 Preset::Custom => 95 - r2 / 9400 + broad / 54 + fine / 115,
                 Preset::Watershed => unreachable!("whole-map drainage is generated first"),
+                _ => unreachable!("Worldforge builds its own drainage network"),
             }
             .clamp(-360, 440);
             let water = if elevation < 0 && preset != Preset::Wasteland {
@@ -191,6 +224,55 @@ pub fn build(seed: u64, preset: Preset, side: u16) -> Vec<EntropyCell> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forged_indices_preserve_history_and_resolve_to_playable_cells() {
+        use Preset::*;
+        for (i, preset) in [
+            Continents,
+            Archipelago,
+            Ring,
+            BoxWorld,
+            Wasteland,
+            Custom,
+            Watershed,
+            ShatteredSeas,
+            DrownedCrown,
+            WanderingContinents,
+            RiverKingdoms,
+            RiftCoast,
+            Emberlands,
+            BlankCanvas,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(preset as usize, i);
+            assert_eq!(preset.is_forged(), i >= 7);
+            if !preset.is_forged() {
+                continue;
+            }
+            let seed = 13_762_283_057_876_645_407;
+            let cells = build(seed, preset, 64);
+            assert_eq!(cells, build(seed, preset, 64));
+            assert_eq!(cells.len(), 4096);
+            assert!(cells
+                .iter()
+                .all(|c| c.pressure_head == c.elevation_cm * 10 + c.water_mu as i32));
+            if preset == BlankCanvas {
+                assert!(cells
+                    .iter()
+                    .all(|c| *c == cells[0] && c.water_mu == 0 && c.vegetation_mu == 0));
+            } else {
+                assert_ne!(cells, build(seed ^ (1u64 << 63), preset, 64));
+                assert!(cells.iter().any(|c| c.water_mu >= 200));
+                assert!(cells
+                    .iter()
+                    .any(|c| c.vegetation_mu >= 100 && c.water_mu == 0));
+                assert_eq!(cells.iter().any(|c| c.lava_mu > 0), preset == Emberlands);
+            }
+        }
+    }
 
     #[test]
     fn validates_size_and_reproduces_full_seed_bits() {
