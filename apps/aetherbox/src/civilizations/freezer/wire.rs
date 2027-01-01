@@ -14,10 +14,11 @@ pub(crate) struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     pub(crate) fn new(bytes: &'a [u8]) -> Self {
-        Self {
-            bytes,
-            left: 256 * 1024 * 1024,
-        }
+        Self::with_budget(bytes, 256 * 1024 * 1024)
+    }
+
+    pub(crate) fn with_budget(bytes: &'a [u8], left: usize) -> Self {
+        Self { bytes, left }
     }
 
     pub(crate) fn take(&mut self, n: usize) -> Option<&'a [u8]> {
@@ -56,7 +57,17 @@ macro_rules! number {
         })+
     };
 }
-number!(u8, u16, u32, u64);
+number!(u8, u16, u32, u64, i8, i32);
+
+impl Wire for f32 {
+    fn put(&self, out: &mut Vec<u8>) {
+        self.to_bits().put(out);
+    }
+    fn get(r: &mut Reader<'_>) -> Option<Self> {
+        let value = Self::from_bits(u32::get(r)?);
+        value.is_finite().then_some(value)
+    }
+}
 
 impl Wire for usize {
     fn put(&self, out: &mut Vec<u8>) {

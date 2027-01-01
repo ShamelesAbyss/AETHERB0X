@@ -14,6 +14,9 @@
 use crate::combat::Element;
 use crate::projectiles::{ProjectileFormation, ProjectileKind};
 
+mod checkpoint;
+pub use checkpoint::SegmentedChainState;
+
 /// Archetype of a targetable boss region.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]

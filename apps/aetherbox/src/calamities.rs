@@ -15,6 +15,9 @@ use eidolith::{
 };
 use std::collections::VecDeque;
 
+mod private_checkpoint;
+pub(crate) use private_checkpoint::MAX_SCENE_BYTES;
+
 const MAX_ENCOUNTERS: usize = 2;
 const MAX_SHOTS: usize = 48;
 const MAX_RECEIPTS: usize = 96;
