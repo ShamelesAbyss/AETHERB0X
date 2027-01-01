@@ -9,6 +9,7 @@ pub(crate) mod battle;
 pub(crate) mod bloom;
 pub(crate) mod countryside;
 pub(crate) mod figures;
+mod monsters;
 #[cfg(test)]
 mod proof;
 pub(crate) mod settlement;
@@ -204,6 +205,7 @@ fn world_frame_with_facing(
     }
     append_mire(state, camera, pane, &mut frame);
     append_runes(state, camera, pane, &mut frame);
+    monsters::append(state, studio, camera, pane, progress, pressure, &mut frame);
     if pressure < 3 {
         if let Some(fronts) = state.skyfronts() {
             crate::atmosphere::append(fronts, state.side(), camera, pane, progress, &mut frame);
@@ -1161,6 +1163,10 @@ fn phased_overlays_with_facing(
     }
     use crate::calamities::CalamityKind;
     use eidolith::boss_engine::BossActionState;
+    // Retain the compact cards for public scene_overlays consumers only.
+    if window.is_some() {
+        return overlays;
+    }
     for encounter in state.calamities().encounters() {
         let boss = &encounter.boss;
         if boss.action_state == BossActionState::Defeated {

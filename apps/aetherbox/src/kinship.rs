@@ -17,9 +17,21 @@ variants!(FamilyChange {
     0=>Leadership {previous, next}, 1=>Founded {resident, from},
     2=>Landed {resident, from}, 3=>Birth {resident, guardian}, 4=>Loss {resident}
 });
-fields!(FamilyEvent {tick, town, change});
-fields!(Households {people, overflow, events, omitted});
-fields!(Entry {origin, entered, born, guardian, wards, lost});
+fields!(FamilyEvent { tick, town, change });
+fields!(Households {
+    people,
+    overflow,
+    events,
+    omitted
+});
+fields!(Entry {
+    origin,
+    entered,
+    born,
+    guardian,
+    wards,
+    lost
+});
 
 const MATURITY: u64 = 16 * TICKS_PER_YEAR;
 // There are at most 12 towns, 3 original founders per town and one
@@ -173,6 +185,49 @@ pub struct Resident {
 }
 
 impl World {
+    /// A recent recorded loss of a guardian, a ward or a fellow ward.
+    /// A common town or surname is never enough. Query only the recent
+    /// end of the retained ledger rather than building a population list.
+    pub(crate) fn mourning(&self, id: u32) -> Option<(u32, &'static str, String)> {
+        let book = self.civilizations().households.as_ref()?;
+        if book.overflow {
+            return None;
+        }
+        let own = book.people.get(&id)?;
+        for e in book
+            .events
+            .iter()
+            .rev()
+            .take_while(|e| self.tick().saturating_sub(e.tick) <= 192)
+        {
+            let FamilyChange::Loss { resident } = e.change else {
+                continue;
+            };
+            if resident == id {
+                continue;
+            }
+            let Some(entry) = book.people.get(&resident) else {
+                continue;
+            };
+            let link = if own.guardian == Some(resident) {
+                "guardian"
+            } else if entry.guardian == Some(id) {
+                "ward"
+            } else if own.guardian.is_some() && own.guardian == entry.guardian {
+                "sibling"
+            } else {
+                continue;
+            };
+            let town = self
+                .civilizations()
+                .towns()
+                .iter()
+                .find(|t| t.id == entry.origin)?;
+            return Some((resident, link, worker_name(resident, town.culture)));
+        }
+        None
+    }
+
     /// Number of omitted events followed by the retained events in simulation
     /// order. Truncation never removes a person or a recorded adoption.
     pub fn family_history(&self) -> Option<(u32, &VecDeque<FamilyEvent>)> {
@@ -242,6 +297,38 @@ mod tests {
             soil_moisture_mu: 40,
             ..Default::default()
         })
+    }
+
+    #[test]
+    fn kinship_mourning_follows_actual_guardians_and_shared_wards_only() {
+        let mut w = World::new_frontier(9181, Preset::Watershed, 64).unwrap();
+        w.civilizations
+            .found(Culture::Dawnfolk, 16, 16, meadow)
+            .unwrap();
+        let book = w.civilizations.households.as_mut().unwrap();
+        book.register(6, 1, 0, true, Some(1));
+        book.register(7, 1, 0, true, Some(1));
+        book.register(8, 1, 0, true, Some(2));
+        assert!(w.mourning(7).is_none());
+        let book = w.civilizations.households.as_mut().unwrap();
+        book.loss(6, 1, 0);
+        assert_eq!(
+            w.mourning(1),
+            Some((6, "ward", worker_name(6, Culture::Dawnfolk)))
+        );
+        assert_eq!(
+            w.mourning(7),
+            Some((6, "sibling", worker_name(6, Culture::Dawnfolk)))
+        );
+        assert!(w.mourning(8).is_none());
+        assert!(w.mourning(3).is_none());
+        w.civilizations.households.as_mut().unwrap().loss(1, 1, 0);
+        assert_eq!(
+            w.mourning(7),
+            Some((1, "guardian", worker_name(1, Culture::Dawnfolk)))
+        );
+        w.civilizations.households.as_mut().unwrap().overflow = true;
+        assert!(w.mourning(7).is_none());
     }
 
     #[test]

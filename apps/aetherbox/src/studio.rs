@@ -919,9 +919,10 @@ impl StudioAtlas {
                     | StudioFrame::CinderElderStrideA
                     | StudioFrame::CinderElderStrideB => living_organism(key, seed),
                     StudioFrame::Boat => boat(),
-                    StudioFrame::Cindercoil
-                    | StudioFrame::Flintskitter
-                    | StudioFrame::CalamityGlint => calamity(key),
+                    StudioFrame::Cindercoil | StudioFrame::Flintskitter => {
+                        crate::presentation::woodcut::paint(key)
+                    }
+                    StudioFrame::CalamityGlint => calamity_glint(),
                     _ if i >= StudioFrame::DawnHall as usize => crate::presentation::woodcut::paint(key),
                     _ => civic(key),
                 }
@@ -2158,178 +2159,28 @@ fn boat() -> ImageRgba {
     )
 }
 
-/// Original silhouettes assembled from MORPHOS body masses, limbs and
-/// planes. These cards depict one articulated pose, not motion clips.
-struct CalamityScene(StudioFrame);
-impl SdfScene for CalamityScene {
+struct CalamityGlint;
+impl SdfScene for CalamityGlint {
     fn eval(&self, p: Vec3) -> SdfHit {
         let v = Vec3::new;
-        let hit = |dist, mat_id, tint, emissive| SdfHit {
-            dist,
-            mat_id,
-            tint,
+        let d = p - v(0., 0.48, 0.);
+        let core = d.x.abs() * 0.64 + d.y.abs() + d.z.abs() - 0.34;
+        let horizontal = sd_ellipsoid(p, v(0., 0.48, 0.), v(0.64, 0.035, 0.04));
+        let vertical = sd_ellipsoid(p, v(0., 0.48, 0.), v(0.035, 0.42, 0.035));
+        SdfHit {
+            dist: core.min(horizontal).min(vertical),
+            mat_id: 6,
+            tint: [1.40, 1.07, 0.77],
+            emissive: 0.73,
             uv: [p.x, p.z],
-            emissive,
-        };
-        let hull = |c, r, mat, tint| hit(sd_ellipsoid(p, c, r), mat, tint, 0.);
-        let joint = |a, b, r, mat, tint| hit(sd_capsule(p, a, b, r), mat, tint, 0.);
-        let flame = [1.60, 0.69, 0.36];
-        let smoky = [1.10, 0.74, 0.66];
-        let basalt = [0.66, 0.82, 0.93];
-        let flint = [1.04, 1.08, 1.26];
-        match self.0 {
-            StudioFrame::Cindercoil => {
-                let mut dragon = hull(v(-0.12, 0.69, 0.), v(0.54, 0.27, 0.30), 10, flame)
-                    .union(joint(v(0.20, 0.72, 0.), v(0.53, 1.06, 0.), 0.16, 10, flame))
-                    .union(hull(v(0.66, 1.08, 0.), v(0.27, 0.15, 0.15), 10, flame))
-                    .union(joint(
-                        v(0.70, 1.03, 0.),
-                        v(0.98, 1.01, 0.),
-                        0.087,
-                        10,
-                        smoky,
-                    ))
-                    .union(joint(
-                        v(-0.43, 0.68, 0.),
-                        v(-0.86, 0.55, -0.04),
-                        0.135,
-                        10,
-                        flame,
-                    ))
-                    .union(joint(
-                        v(-0.86, 0.55, -0.04),
-                        v(-1.22, 0.63, -0.08),
-                        0.09,
-                        10,
-                        smoky,
-                    ))
-                    .union(joint(
-                        v(-1.22, 0.63, -0.08),
-                        v(-1.45, 0.85, -0.06),
-                        0.054,
-                        10,
-                        flame,
-                    ));
-                for sign in [-1., 1.] {
-                    dragon = dragon.union(joint(
-                        v(0.51, 1.18, sign * 0.082),
-                        v(0.36, 1.38, sign * 0.13),
-                        0.037,
-                        2,
-                        [1.28, 1.12, 0.85],
-                    ));
-                    dragon = dragon
-                        .union(joint(
-                            v(0.10, 0.62, 0.18 * sign),
-                            v(0.30, 0.28, 0.28 * sign),
-                            0.08,
-                            10,
-                            flame,
-                        ))
-                        .union(joint(
-                            v(-0.40, 0.60, 0.15 * sign),
-                            v(-0.25, 0.25, 0.28 * sign),
-                            0.10,
-                            10,
-                            smoky,
-                        ));
-                    // Angled wings end in a bony leading edge and taper to
-                    // the rear, revealing a deliberate change in silhouette.
-                    let w1 = v(-0.05, 0.77, 0.14 * sign);
-                    let w2 = v(-0.35, 1.24, 0.82 * sign);
-                    let w3 = v(-0.91, 1.37, 0.97 * sign);
-                    dragon = dragon
-                        .union(joint(w1, w2, 0.067, 10, smoky))
-                        .union(joint(w2, w3, 0.046, 10, smoky));
-                    let u = p.z * sign;
-                    let back = p.x + 0.78 + 0.12 * u;
-                    let lead = -0.02 - 0.72 * u - p.x;
-                    let y_mid = 0.74 + 0.59 * u;
-                    let wing = ((p.y - y_mid).abs() - 0.035)
-                        .max(-back)
-                        .max(-lead)
-                        .max(0.15 - u)
-                        .max(u - 1.00);
-                    dragon = dragon.union(hit(wing, 7, [1.65, 0.55, 0.39], 0.015));
-                    dragon = dragon.union(hit(
-                        (p - v(0.77, 1.115, 0.125 * sign)).length() - 0.040,
-                        10,
-                        [1.45, 0.69, 0.43],
-                        0.32,
-                    ));
-                }
-                dragon
-            }
-            StudioFrame::Flintskitter => {
-                let mut crawler = hull(v(-0.20, 0.49, 0.), v(0.67, 0.38, 0.48), 2, basalt)
-                    .union(hull(v(0.52, 0.35, 0.), v(0.29, 0.20, 0.28), 2, flint))
-                    .union(joint(
-                        v(0.66, 0.34, -0.14),
-                        v(0.93, 0.25, -0.23),
-                        0.07,
-                        2,
-                        basalt,
-                    ))
-                    .union(joint(
-                        v(0.66, 0.34, 0.14),
-                        v(0.93, 0.25, 0.23),
-                        0.07,
-                        2,
-                        basalt,
-                    ));
-                for i in 0..4 {
-                    let x = 0.19 - i as f32 * 0.25;
-                    // Four slate plates preserve a faceted shell in the tiny sprite.
-                    let plate = sd_round_box(
-                        p,
-                        v(x, 0.72 - i as f32 * 0.025, 0.),
-                        v(0.14, 0.15, 0.29),
-                        0.075,
-                    );
-                    crawler = crawler.union(hit(plate, 2, flint, 0.));
-                }
-                for sign in [-1., 1.] {
-                    for i in 0..3 {
-                        let x = 0.26 - i as f32 * 0.32;
-                        let footx = x + 0.26 - i as f32 * 0.20;
-                        let knee = v(x - 0.04, 0.48, sign * (0.64 + i as f32 * 0.035));
-                        let foot = v(footx, 0.08, sign * (0.81 + i as f32 * 0.035));
-                        crawler = crawler
-                            .union(joint(v(x, 0.34, 0.32 * sign), knee, 0.105, 2, basalt))
-                            .union(joint(knee, foot, 0.075, 2, flint));
-                    }
-                    crawler = crawler.union(hit(
-                        (p - v(0.67, 0.42, 0.21 * sign)).length() - 0.063,
-                        6,
-                        [0.73, 1.41, 1.83],
-                        0.24,
-                    ));
-                }
-                crawler
-            }
-            _ => {
-                let d = p - v(0., 0.48, 0.);
-                let core = d.x.abs() * 0.64 + d.y.abs() + d.z.abs() - 0.34;
-                let horizontal = sd_ellipsoid(p, v(0., 0.48, 0.), v(0.64, 0.035, 0.04));
-                let vertical = sd_ellipsoid(p, v(0., 0.48, 0.), v(0.035, 0.42, 0.035));
-                hit(
-                    core.min(horizontal).min(vertical),
-                    6,
-                    [1.40, 1.07, 0.77],
-                    0.73,
-                )
-            }
         }
     }
 }
 
-fn calamity(key: StudioFrame) -> ImageRgba {
-    let (target, eye, span) = match key {
-        StudioFrame::Cindercoil => (Vec3::new(-0.18, 0.68, 0.), Vec3::new(0.60, 1.90, 5.0), 2.94),
-        StudioFrame::Flintskitter => (Vec3::new(-0.04, 0.38, 0.), Vec3::new(2.05, 2.15, 4.6), 2.47),
-        _ => (Vec3::new(0., 0.48, 0.), Vec3::new(0.6, 0.7, 4.5), 1.64),
-    };
-    frame(bake_ortho(&CalamityScene(key), &cfg(eye, target, span)).sprite)
+fn calamity_glint() -> ImageRgba {
+    let target = Vec3::new(0., 0.48, 0.);
+    let eye = Vec3::new(0.6, 0.7, 4.5);
+    frame(bake_ortho(&CalamityGlint, &cfg(eye, target, 1.64)).sprite)
 }
 
 struct SettlementScene(StudioFrame);

@@ -650,6 +650,7 @@ pub unsafe extern "C" fn ab_android_prepare_export(p: *mut Host, kind: u32) -> u
             10 => trade_winds::snapshot(&host.world),
             11 => Some(census::summary(&host.world).into_bytes()),
             12 => Some(host.pantheon.account(&host.world).into_bytes()),
+            13 => Some(host.pantheon.speakers(&host.world).into_bytes()),
             HISTORY_CSV => observatory::chronicle_csv(&host.world, CHRONICLE_BYTES)
                 .ok().map(String::into_bytes),
             LAST_OUTCOME_TEXT => host.ui.last_outcome().map(|o| {
@@ -2566,6 +2567,81 @@ mod tests {
             assert_eq!(host.journal.encode(),journal);
             assert_eq!(step_status(1,||false),STEP_REFUSED);
             assert_eq!(step_status(1,||true),1);
+            ab_android_destroy(owner);
+        }
+    }
+
+    /// Use the player's own founder placement and action interface. Outcomes
+    /// are observations, never required victories or scripted interventions.
+    #[test]
+    #[ignore = "multi-seed native Android player survey"]
+    fn unanswered_petitions_in_ordinary_living_worlds() {
+        for seed in [9181, 7433, 584, 42, 1003, 2106, 9182, 2201] {
+            let owner=ab_android_create_sized(seed,FRONTIER_FLAG|RULESET_V020_FLAG|0x200|9,false,64);
+            if owner.is_null() {
+                println!("seed {seed} could not establish a living world");
+                continue;
+            }
+            unsafe {
+                let step=|op,val| ab_android_action(owner,720,1440,op,0.,0.,val);
+                assert_eq!(step(17,1.),1);
+                let mut previous=0;
+                for _ in 0..640 {
+                    assert_eq!(step(0,1.),1);
+                    let host=own(owner).unwrap();
+                    let tick=host.world.tick();
+                    if tick%4!=0 {continue;}
+                    let report=host.pantheon.account(&host.world);
+                    for line in report.lines().filter(|l|l.starts_with(&format!("Tick {tick} ·"))) {
+                        println!("seed {seed} {line}");
+                        previous+=1;
+                    }
+                }
+                let host=own(owner).unwrap();
+                let data=host.journal.encode();
+                let snapshot=host.world.canonical_bytes().unwrap();
+                let count=host.world.civilizations().workers().len();
+                let towns=host.world.civilizations().towns().len();
+                ab_android_destroy(owner);
+                let recovered=ab_android_reopen(data.as_ptr(),data.len());
+                assert!(!recovered.is_null());
+                let reopened=own(recovered).unwrap();
+                assert_eq!(data,reopened.journal.encode());
+                assert!(snapshot==reopened.world.canonical_bytes().unwrap(),"seed {seed}");
+                ab_android_destroy(recovered);
+                println!("REPLAY OK seed {seed} residents {count} towns {towns} events {previous}");
+            }
+        }
+    }
+
+    #[test]
+    fn follow_circle_speaker_uses_the_real_camera_and_keeps_the_journal(){
+        let owner=ab_android_create_sized(9181,FRONTIER_FLAG|RULESET_V020_FLAG|0x200|9,false,64);
+        assert!(!owner.is_null());
+        unsafe {
+            assert_eq!(ab_android_prepare_export(owner,13),0);
+            let step=|op,val|ab_android_action(owner,720,1440,op,0.,0.,val);
+            assert_eq!(step(17,1.),1);
+            for _ in 0..40{assert_eq!(step(0,1.),1);}
+            let before=own(owner).unwrap().journal.encode();
+            let n=ab_android_prepare_export(owner,13);
+            assert!((1..=32768).contains(&n));
+            let mut data=vec![0;n];
+            assert_eq!(ab_android_take_export(owner,data.as_mut_ptr(),n),n);
+            let list=String::from_utf8(data).unwrap();
+            let names=list.lines().collect::<Vec<_>>();
+            assert!(!names.is_empty()&&names.len()<=48);
+            for line in names{
+                let parts=line.split('|').collect::<Vec<_>>();
+                assert_eq!(parts.len(),3);
+                let id=parts[0].parse::<u32>().unwrap();
+                assert!(!parts[1].is_empty()&&parts[2].contains("witness"));
+                assert_eq!(step(12,-(id as f32)),1);
+                let h=own(owner).unwrap();
+                assert!(matches!(h.following,Some(InspectionSubject::Worker(x)) if x==id));
+                assert!(h.follow_position(h.following.unwrap()).is_some());
+            }
+            assert_eq!(own(owner).unwrap().journal.encode(),before);
             ab_android_destroy(owner);
         }
     }
