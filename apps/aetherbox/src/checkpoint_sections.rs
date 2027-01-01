@@ -44,10 +44,11 @@ pub enum SectionTag {
     PopulationReport = 21,
     Tornado = 22,
     Footbridge = 23,
+    Ruleset = 24,
 }
 
 impl SectionTag {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::GroundCivicAge,
         Self::BiomeSubstrate,
         Self::AtlasOverrides,
@@ -71,6 +72,7 @@ impl SectionTag {
         Self::PopulationReport,
         Self::Tornado,
         Self::Footbridge,
+        Self::Ruleset,
     ];
     pub const REQUIRED: [Self; 3] = [
         Self::GroundCivicAge,
@@ -129,6 +131,7 @@ impl SectionTag {
                 crate::staged_population_report::REPORT_BYTES,
                 crate::staged_population_report::REPORT_BYTES,
             ),
+            Self::Ruleset => (1, 1),
         };
         (min..=max).contains(&len)
             && match self {

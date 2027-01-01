@@ -251,6 +251,9 @@ pub extern "C" fn ab_android_create_sized(
         let Ok(mut journal) = Journal::new_with_ruleset(seed, preset, side, ruleset) else {
             return ptr::null_mut();
         };
+        if ruleset == aetherbox::Ruleset::V020 {
+            journal.enable_durable_rollover();
+        }
         if ecology && !matches!(
             journal.commit(&mut world, Command::Populate { requested: 10_000 }),
             Ok(Receipt::Populated(admitted)) if admitted > 0
@@ -283,13 +286,16 @@ pub extern "C" fn ab_android_create_sized(
 #[no_mangle]
 pub unsafe extern "C" fn ab_android_reopen(data: *const u8, len: usize) -> *mut Host {
     boundary(ptr::null_mut(), || {
-        if data.is_null() || !(32..=aetherbox::journal::MAX_BYTES).contains(&len) {
+        if data.is_null() || !(32..=aetherbox::durable_world::MAX_BYTES).contains(&len) {
             return ptr::null_mut();
         }
         let bytes = unsafe { slice::from_raw_parts(data, len) };
-        let Ok((journal, world)) = Journal::reopen(bytes) else {
+        let Ok((mut journal, world)) = Journal::reopen(bytes) else {
             return ptr::null_mut();
         };
+        if world.ruleset() == aetherbox::Ruleset::V020 {
+            journal.enable_durable_rollover();
+        }
         let Ok(atlas) = StudioAtlas::bake(world.seed()) else {
             return ptr::null_mut();
         };
@@ -389,7 +395,7 @@ pub unsafe extern "C" fn ab_android_save(p: *mut Host, out: *mut u8, cap: usize)
             return 0;
         };
         let bytes = host.journal.encode();
-        if !(32..=aetherbox::journal::MAX_BYTES).contains(&bytes.len()) {
+        if !(32..=aetherbox::durable_world::MAX_BYTES).contains(&bytes.len()) {
             return 0;
         }
         if !out.is_null() {
@@ -3110,6 +3116,56 @@ mod tests {
             assert!(!ab_android_import_eth1(host, token, forged.as_ptr(), card_len));
             assert_eq!(save(host), before_forged);
 
+            ab_android_destroy(host);
+        }
+    }
+
+    #[test]
+    fn m6_android_host_saves_and_reopens_abd1_with_durable_rollover_enabled() {
+        let host = ab_android_create_sized(4507, 3 | RULESET_V020_FLAG, false, 128);
+        assert!(!host.is_null());
+        unsafe {
+            let inner = own(host).unwrap();
+            assert!(inner.journal.durable_rollover());
+            inner
+                .journal
+                .commit(
+                    &mut inner.world,
+                    Command::Terrain {
+                        x: 64,
+                        y: 64,
+                        tool: aetherbox::Tool::Raise,
+                    },
+                )
+                .unwrap();
+            inner.journal.advance(&mut inner.world).unwrap();
+            inner.journal.rollover_checkpoint(&inner.world).unwrap();
+            let expected_canon = inner.world.canonical_bytes().unwrap();
+            let expected_tick = inner.world.tick();
+
+            let n = ab_android_save(host, ptr::null_mut(), 0);
+            assert!((48..=aetherbox::durable_world::MAX_BYTES).contains(&n));
+            let mut saved = vec![0u8; n];
+            assert_eq!(ab_android_save(host, saved.as_mut_ptr(), n), n);
+            assert_eq!(&saved[..4], b"ABD1");
+
+            // Corrupt and truncated inputs are rejected cleanly.
+            assert!(ab_android_reopen(saved.as_ptr(), n - 1).is_null());
+            let mut corrupt = saved.clone();
+            corrupt[n - 1] ^= 0xFF;
+            assert!(ab_android_reopen(corrupt.as_ptr(), corrupt.len()).is_null());
+
+            // Valid ABD1 reopens identically with durable rollover still enabled.
+            let reopened = ab_android_reopen(saved.as_ptr(), saved.len());
+            assert!(!reopened.is_null());
+            let r = own(reopened).unwrap();
+            assert!(r.journal.durable_rollover());
+            assert!(r.journal.is_anchored());
+            assert_eq!(r.world.tick(), expected_tick);
+            assert_eq!(r.world.canonical_bytes().unwrap(), expected_canon);
+            assert_eq!(r.journal.encode(), saved);
+
+            ab_android_destroy(reopened);
             ab_android_destroy(host);
         }
     }

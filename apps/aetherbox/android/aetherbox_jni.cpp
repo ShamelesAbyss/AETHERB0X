@@ -45,6 +45,7 @@ namespace {
 constexpr int kMaxQuads=16384;
 constexpr size_t kCueFloats=360u*48u*2u;
 constexpr size_t kMaxJournal=28u+8192u*32u+4u;
+constexpr size_t kMaxDurableWorld=4u*1024u*1024u;
 constexpr size_t kMaxLocalCheckpoint=8u*1024u*1024u+12u+36u*24u;
 using Renderer=eidolith::lumen::DirectVulkanRenderer;
 struct Host {
@@ -86,7 +87,7 @@ bool initialWorldAssets(Renderer& renderer,AppWorld* world) {
 }
 std::vector<uint8_t> exactJournal(AppWorld* world) {
     size_t n=ab_android_save(world,nullptr,0);
-    if(n<32||n>kMaxJournal)return {};
+    if(n<32||n>kMaxDurableWorld)return {};
     std::vector<uint8_t> bytes(n);
     if(ab_android_save(world,bytes.data(),n)!=n)return {};
     return bytes;
@@ -190,7 +191,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL APP(snapshot)(JNIEnv* env,jclass,jlong k
     if (!h) return nullptr;
     try {
         const size_t size=ab_android_save(h->world,nullptr,0);
-        if (size<32 || size>kMaxJournal) return nullptr;
+        if (size<32 || size>kMaxDurableWorld) return nullptr;
         std::vector<uint8_t> bytes(size);
         if (ab_android_save(h->world,bytes.data(),size)!=size) return nullptr;
         auto out=env->NewByteArray(static_cast<jsize>(size));
@@ -221,7 +222,7 @@ extern "C" JNIEXPORT jboolean JNICALL APP(restore)(JNIEnv* env,jclass,jlong key,
     if (!h || h->gallery_pose>=0 || h->fallback_renderer || !source) return JNI_FALSE;
     try {
         const jsize size=env->GetArrayLength(source);
-        if (size<32 || static_cast<size_t>(size)>kMaxJournal) return JNI_FALSE;
+        if (size<32 || static_cast<size_t>(size)>kMaxDurableWorld) return JNI_FALSE;
         std::vector<uint8_t> bytes(static_cast<size_t>(size));
         env->GetByteArrayRegion(source,0,size,reinterpret_cast<jbyte*>(bytes.data()));
         if (env->ExceptionCheck()) return JNI_FALSE;
@@ -280,7 +281,7 @@ extern "C" JNIEXPORT jboolean JNICALL APP(prepareJournalRestore)(
     h->pending_local.reset();
     try {
         const auto n=env->GetArrayLength(journal);
-        if(n<32 || static_cast<size_t>(n)>kMaxJournal)return JNI_FALSE;
+        if(n<32 || static_cast<size_t>(n)>kMaxDurableWorld)return JNI_FALSE;
         std::vector<uint8_t> bytes(static_cast<size_t>(n));
         env->GetByteArrayRegion(journal,0,n,reinterpret_cast<jbyte*>(bytes.data()));
         if(env->ExceptionCheck())return JNI_FALSE;

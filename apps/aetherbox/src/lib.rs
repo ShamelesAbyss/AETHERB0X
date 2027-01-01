@@ -15,6 +15,7 @@ pub mod choir_stream;
 pub mod civilizations;
 mod crop_art;
 pub mod crop_plots;
+pub mod durable_world;
 pub mod era_checkpoint;
 pub mod exotics;
 pub mod field_specimens;

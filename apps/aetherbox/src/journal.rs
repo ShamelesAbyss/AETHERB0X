@@ -12,12 +12,12 @@ pub const MAX_COMMANDS: usize = 8192;
 pub const MAX_TICK: u64 = 65_536;
 pub const MAX_CELL_STEPS: u64 = 67_108_864;
 const HEADER: usize = 28;
-const RECORD: usize = 32;
+pub(crate) const RECORD: usize = 32;
 const CHECKSUM: usize = 4;
 // ABJ2 preserves each original 32-byte record verbatim. Only tag 18 has a
 // trailing fixed-size canonical ETH1 card; there are no caller-owned lengths.
-const CARD_BYTES: usize = crate::trait_cards::CARD_BYTES;
-const IMPORT_TAG: u8 = 18;
+pub(crate) const CARD_BYTES: usize = crate::trait_cards::CARD_BYTES;
+pub(crate) const IMPORT_TAG: u8 = 18;
 const _: () = assert!(CARD_BYTES == 228);
 pub const MAX_BYTES: usize = HEADER + MAX_COMMANDS * RECORD + CHECKSUM;
 
@@ -323,9 +323,9 @@ impl From<BestiaryError> for JournalError {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Entry {
-    tick: u64,
-    command: Command,
+pub(crate) struct Entry {
+    pub(crate) tick: u64,
+    pub(crate) command: Command,
 }
 
 #[derive(Debug)]
@@ -337,6 +337,8 @@ pub struct Journal {
     tick: u64,
     entries: Vec<Entry>,
     imports: usize,
+    anchor: Option<crate::durable_world::DurableAnchor>,
+    durable_rollover: bool,
 }
 
 /// Metadata from structural ABJ validation only. A successfully decoded
@@ -370,7 +372,83 @@ impl Journal {
             tick: 0,
             entries: Vec::new(),
             imports: 0,
+            anchor: None,
+            durable_rollover: false,
         })
+    }
+
+    pub fn enable_durable_rollover(&mut self) {
+        self.durable_rollover = true;
+    }
+
+    pub fn is_anchored(&self) -> bool {
+        self.anchor.is_some()
+    }
+
+    pub fn anchor_tick(&self) -> u64 {
+        self.anchor.as_ref().map_or(0, |a| a.tick)
+    }
+
+    pub fn durable_rollover(&self) -> bool {
+        self.durable_rollover
+    }
+
+    pub fn rollover_checkpoint(&mut self, world: &World) -> Result<(), JournalError> {
+        self.same_session(world)?;
+        let anchor = crate::durable_world::DurableAnchor::capture(world, self.preset, self.ruleset)?;
+        self.anchor = Some(anchor);
+        self.entries.clear();
+        self.imports = 0;
+        self.durable_rollover = true;
+        Ok(())
+    }
+
+    pub(crate) fn anchored_probe(
+        seed: u64,
+        preset: Preset,
+        side: u16,
+        ruleset: crate::Ruleset,
+        tick: u64,
+    ) -> Self {
+        Self {
+            seed,
+            preset,
+            side,
+            ruleset,
+            tick,
+            entries: Vec::new(),
+            imports: 0,
+            anchor: Some(crate::durable_world::DurableAnchor {
+                tick,
+                checkpoint: Vec::new(),
+                paid_receipts: Vec::new(),
+            }),
+            durable_rollover: true,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn from_abw1(
+        seed: u64,
+        preset: Preset,
+        side: u16,
+        ruleset: crate::Ruleset,
+        tick: u64,
+        anchor: crate::durable_world::DurableAnchor,
+        entries: Vec<Entry>,
+        imports: usize,
+    ) -> Self {
+        Self {
+            seed,
+            preset,
+            side,
+            ruleset,
+            tick,
+            entries,
+            imports,
+            anchor: Some(anchor),
+            durable_rollover: true,
+        }
     }
 
     pub fn ruleset(&self) -> crate::Ruleset {
@@ -406,8 +484,11 @@ impl Journal {
             .count() as u32
     }
 
-    /// Read-only explicit ceiling of this replay-only save envelope.
+    /// Read-only explicit ceiling of this save envelope.
     pub fn replay_ticks_remaining(&self) -> u64 {
+        if self.durable_rollover || self.anchor.is_some() {
+            return crate::durable_world::MAX_DURABLE_TICK.saturating_sub(self.tick);
+        }
         let cell_steps = u64::from(self.side).pow(2);
         MAX_TICK
             .min(MAX_CELL_STEPS / cell_steps)
@@ -434,8 +515,31 @@ impl Journal {
     pub fn commit(&mut self, world: &mut World, command: Command) -> Result<Receipt, JournalError> {
         self.same_session(world)?;
         let new_imports = self.imports + usize::from(matches!(&command, Command::Import { .. }));
-        if self.entries.len() == MAX_COMMANDS
-            || encoded_len(self.entries.len() + 1, new_imports) > MAX_BYTES
+        let command_limit = if self.durable_rollover || self.anchor.is_some() {
+            crate::durable_world::MAX_SUFFIX_COMMANDS
+        } else {
+            MAX_COMMANDS
+        };
+        if self.durable_rollover
+            && (self.entries.len() >= command_limit
+                || (self.anchor.is_some()
+                    && self
+                        .anchor
+                        .as_ref()
+                        .is_some_and(|a| {
+                            crate::durable_world::HEADER_BYTES
+                                + a.paid_receipts.len() * crate::industry::RECEIPT_BYTES
+                                + a.checkpoint.len()
+                                + (self.entries.len() + 1) * RECORD
+                                + new_imports * CARD_BYTES
+                                + CHECKSUM
+                                > crate::durable_world::MAX_BYTES
+                        })))
+        {
+            self.rollover_checkpoint(world)?;
+        }
+        if self.entries.len() >= command_limit
+            || (self.anchor.is_none() && encoded_len(self.entries.len() + 1, new_imports) > MAX_BYTES)
         {
             return Err(JournalError::Limit);
         }
@@ -449,23 +553,52 @@ impl Journal {
             .map_err(|_| JournalError::Limit)?;
         let result = apply(world, e)?;
         self.entries.push(e);
-        self.imports = new_imports;
+        self.imports = if self.entries.len() == 1 && matches!(&command, Command::Import { .. }) {
+            1
+        } else {
+            self.imports + usize::from(matches!(&command, Command::Import { .. }))
+        };
         Ok(result)
     }
 
     pub fn advance(&mut self, world: &mut World) -> Result<(), JournalError> {
         self.same_session(world)?;
-        check_budget(
-            self.side,
-            self.tick.checked_add(1).ok_or(JournalError::Limit)?,
-        )?;
+        let next = self.tick.checked_add(1).ok_or(JournalError::Limit)?;
+        if self.durable_rollover || self.anchor.is_some() {
+            if next > crate::durable_world::MAX_DURABLE_TICK {
+                return Err(JournalError::Limit);
+            }
+            if !crate::durable_world::suffix_budget_ok(self.side, self.anchor_tick(), next)
+                || self.entries.len() >= crate::durable_world::MAX_SUFFIX_COMMANDS
+            {
+                if !self.durable_rollover {
+                    return Err(JournalError::Limit);
+                }
+                self.rollover_checkpoint(world)?;
+            }
+        } else {
+            check_budget(self.side, next)?;
+        }
         world.advance()?;
-        self.tick += 1;
+        self.tick = next;
         debug_assert_eq!(world.tick(), self.tick);
         Ok(())
     }
 
     pub fn encode(&self) -> Vec<u8> {
+        if let Some(anchor) = &self.anchor {
+            return crate::durable_world::encode_abw1(
+                self.seed,
+                self.side,
+                self.preset,
+                self.ruleset,
+                anchor,
+                self.tick,
+                &self.entries,
+                self.imports,
+            )
+            .expect("anchored journal invariants maintained across commit and advance");
+        }
         let mut out = Vec::with_capacity(encoded_len(self.entries.len(), self.imports));
         out.extend_from_slice(journal_magic(self.ruleset, &self.entries, self.imports));
         out.extend_from_slice(&self.seed.to_le_bytes());
@@ -511,6 +644,9 @@ impl Journal {
     /// Parse first, then replay to a fresh World. An invalid/unsatisfiable
     /// input cannot alter the caller's current World or disk copy.
     pub fn reopen(bytes: &[u8]) -> Result<(Self, World), JournalError> {
+        if bytes.starts_with(crate::durable_world::MAGIC) {
+            return crate::durable_world::reopen_abw1(bytes);
+        }
         let journal = Self::decode(bytes)?;
         let mut world =
             World::new_with_ruleset(journal.seed, journal.preset, journal.side, journal.ruleset)?;
@@ -630,8 +766,50 @@ impl Journal {
             tick,
             entries,
             imports,
+            anchor: None,
+            durable_rollover: false,
         })
     }
+}
+
+pub(crate) fn encode_preset(preset: Preset) -> u8 {
+    encode_enum(&PRESETS, preset)
+}
+
+pub(crate) fn decode_preset(byte: u8) -> Result<Preset, JournalError> {
+    decode_enum(&PRESETS, byte)
+}
+
+pub(crate) fn encode_entry_bytes(e: Entry) -> [u8; RECORD] {
+    encode_entry(e)
+}
+
+pub(crate) fn decode_entry_bytes(bytes: &[u8]) -> Result<Entry, JournalError> {
+    decode_entry(bytes)
+}
+
+pub(crate) fn validate_command_for_ruleset(
+    command: Command,
+    side: u16,
+    ruleset: crate::Ruleset,
+) -> Result<(), JournalError> {
+    if ruleset == crate::Ruleset::V010 && matches!(command, Command::NavalSiege { .. }) {
+        return Err(JournalError::InvalidRecord);
+    }
+    check_command(command, side)?;
+    if ruleset == crate::Ruleset::V010
+        && matches!(
+            command,
+            Command::CalamityBurst { .. } | Command::MagmaVent { .. }
+        )
+    {
+        return Err(JournalError::Envelope);
+    }
+    Ok(())
+}
+
+pub(crate) fn apply_entry(world: &mut World, e: Entry) -> Result<Receipt, JournalError> {
+    apply(world, e)
 }
 
 // V020 always writes ABJ8, even for an empty realm. Legacy journals
@@ -1976,7 +2154,24 @@ mod tests {
         assert_eq!(empty[15], 1);
         assert_eq!(Journal::decode(&empty).unwrap().ruleset(), crate::Ruleset::V020);
         let (_, fresh) = Journal::reopen(&empty).unwrap();
-        assert!(crate::staged_world_checkpoint::capture_staged_world(&fresh).is_err());
+        let captured = crate::staged_world_checkpoint::capture_staged_world(&fresh).unwrap();
+        let binding = crate::checkpoint_sections::Binding {
+            side: fresh.side(),
+            seed: fresh.seed(),
+            tick: fresh.tick(),
+        };
+        let reopened = crate::staged_world_install::reopen_world(
+            &captured,
+            binding,
+            Preset::BoxWorld,
+            None,
+        )
+        .unwrap();
+        assert_eq!(reopened.ruleset(), crate::Ruleset::V020);
+        assert_eq!(
+            reopened.canonical_bytes().unwrap(),
+            fresh.canonical_bytes().unwrap()
+        );
         assert!(crate::local_checkpoint_payload::reopen_local_payload(&empty, &[0; 12], |_, _| true).is_err());
 
         j.entries.extend(commands.map(|command| Entry { tick: 0, command }));

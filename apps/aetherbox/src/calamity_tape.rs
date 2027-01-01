@@ -11,6 +11,7 @@ const MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_FRAMES: u32 = 4096;
 const MAX_OBSERVATIONS: usize = 2048;
 const HEADER: usize = 4 + 2 + 8 + 8 + 4;
+const HEADER_V2: usize = 4 + 1 + 2 + 8 + 8 + 4;
 const FOOTER: usize = 8 + 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,8 +94,11 @@ impl CalamityTape {
             frames: 0,
             log: Vec::new(),
             scene: Calamities::new_with_ruleset(side, ruleset),
-            valid: ruleset == crate::Ruleset::V010,
+            valid: true,
         })
+    }
+    pub fn ruleset(&self) -> crate::Ruleset {
+        self.ruleset
     }
     pub fn scene(&self) -> &Calamities {
         &self.scene
@@ -106,7 +110,12 @@ impl CalamityTape {
         self.valid
     }
     fn push(&mut self, frame: Vec<u8>) {
-        if self.frames == MAX_FRAMES || self.log.len() + frame.len() + HEADER + FOOTER > MAX_BYTES {
+        let header = if self.ruleset == crate::Ruleset::V010 {
+            HEADER
+        } else {
+            HEADER_V2
+        };
+        if self.frames == MAX_FRAMES || self.log.len() + frame.len() + header + FOOTER > MAX_BYTES {
             self.invalidate();
         }
         if self.valid {
@@ -170,9 +179,16 @@ impl CalamityTape {
     }
     pub fn burst(&mut self, id: u32, dx: i8, dy: i8) -> Result<u16, CalamityError> {
         let count = self.scene.burst(id, dx, dy)?;
-        // CAL1 does not define an aimed-burst frame opcode; fail closed rather
-        // than silently omitting a live projectile emission from tape replay.
-        self.invalidate();
+        if self.ruleset == crate::Ruleset::V010 {
+            // CAL1 does not define an aimed-burst frame opcode; fail closed rather
+            // than silently omitting a live projectile emission from tape replay.
+            self.invalidate();
+        } else if self.valid {
+            let mut f = vec![5, dx as u8, dy as u8];
+            num(&mut f, id.to_le_bytes());
+            num(&mut f, count.to_le_bytes());
+            self.push(f);
+        }
         Ok(count)
     }
     pub fn strike(&mut self, id: u32, x: u16, y: u16) -> Result<f32, CalamityError> {
@@ -252,10 +268,16 @@ impl CalamityTape {
         out
     }
     pub fn encode(&self) -> Result<Vec<u8>, TapeError> {
-        if !self.valid || self.ruleset != crate::Ruleset::V010 {
+        if !self.valid {
             return Err(TapeError::UnsupportedHistory);
         }
-        let mut bytes = b"CAL1".to_vec();
+        let mut bytes = if self.ruleset == crate::Ruleset::V010 {
+            b"CAL1".to_vec()
+        } else {
+            let mut h = b"CAL2".to_vec();
+            h.push(self.ruleset as u8);
+            h
+        };
         num(&mut bytes, self.side.to_le_bytes());
         num(&mut bytes, self.baseline.to_le_bytes());
         num(&mut bytes, self.tick.to_le_bytes());
@@ -276,7 +298,21 @@ impl CalamityTape {
             return Err(TapeError::Invalid);
         }
         let mut r = Reader(body);
-        if r.take(4)? != b"CAL1" || r.u16()? != side {
+        let (is_v2, ruleset) = match r.take(4)? {
+            b"CAL1" => (false, crate::Ruleset::V010),
+            b"CAL2" => {
+                if bytes.len() < HEADER_V2 + FOOTER {
+                    return Err(TapeError::Invalid);
+                }
+                let ruleset = crate::Ruleset::from_byte(r.u8()?).ok_or(TapeError::Invalid)?;
+                if ruleset == crate::Ruleset::V010 {
+                    return Err(TapeError::Invalid);
+                }
+                (true, ruleset)
+            }
+            _ => return Err(TapeError::Invalid),
+        };
+        if r.u16()? != side {
             return Err(TapeError::Invalid);
         }
         let baseline = r.u64()?;
@@ -287,7 +323,7 @@ impl CalamityTape {
         if frame_count > MAX_FRAMES {
             return Err(TapeError::UnsupportedHistory);
         }
-        let mut tape = Self::new(side)?;
+        let mut tape = Self::new_with_ruleset(side, ruleset)?;
         tape.step(baseline, |_, _| None);
         let orig = r.0;
         for index in 0..frame_count {
@@ -339,6 +375,16 @@ impl CalamityTape {
                     tape.scene.step(t, |x, y| q.answer(x, y));
                     q.finish()?;
                     tape.tick = t;
+                }
+                5 if is_v2 => {
+                    let (dx, dy, id, count) = (r.u8()? as i8, r.u8()? as i8, r.u32()?, r.u16()?);
+                    let res = tape
+                        .scene
+                        .burst(id, dx, dy)
+                        .map_err(|_| TapeError::Diverged)?;
+                    if res != count {
+                        return Err(TapeError::Diverged);
+                    }
                 }
                 _ => return Err(TapeError::Invalid),
             }
