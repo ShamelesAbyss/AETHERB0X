@@ -11,6 +11,40 @@ use crate::{
 use std::collections::{BTreeMap, BTreeSet};
 
 type Tile = (u16, u16);
+
+/// A reduced version of the town standard for densely populated overviews.
+/// Even the one-quad style retains the actual court's color.
+pub(super) fn map_flag(
+    [x, y]: [f32; 2],
+    p: f32,
+    [r, g, b]: [f32; 3],
+    trim: Option<[f32; 3]>,
+    slots: usize,
+    rect: &mut impl FnMut([f32; 4], [f32; 4]),
+) {
+    let ink = [0.13, 0.11, 0.20, 0.96];
+    if slots >= 2 {
+        rect([x - p * 0.5, y - p * 0.5, x + p * 6.5, y + p * 4.], ink);
+    }
+    rect([x, y, x + p * 6., y + p * 3.4], [r, g, b, 1.]);
+    if slots >= 3 {
+        if let Some([a, b, c]) = trim {
+            rect(
+                [x - p * 2., y + p * 3.6, x + p * 2., y + p * 5.8],
+                [a, b, c, 1.],
+            );
+        }
+    }
+    if slots >= 4 {
+        rect([x - p, y - p, x, y + p * 8.], ink);
+    }
+    if slots >= 5 {
+        rect(
+            [x - p * 1.2, y - p * 1.2, x + p * 0.2, y + p * 0.2],
+            [1., 0.85, 0.52, 1.],
+        );
+    }
+}
 pub(super) fn colors(culture: Culture) -> [f32; 3] {
     match culture {
         Culture::Dawnfolk => [0.94, 0.66, 0.29],
@@ -379,6 +413,29 @@ impl Streets {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reduced_standards_fit_near_capacity_even_if_every_town_needs_trim() {
+        for count in [22, 40, 64, 67, 91, 158, 220, 320] {
+            let mut packets = 0;
+            for id in 0..count {
+                let mut seen = false;
+                let colors = heraldry(id as u32);
+                map_flag(
+                    [0., 0.],
+                    1.,
+                    colors,
+                    Some([1.; 3]),
+                    320 / count,
+                    &mut |_, tint| {
+                        packets += 1;
+                        seen |= tint[..3] == colors;
+                    },
+                );
+                assert!(seen);
+            }
+            assert!(packets <= 320);
+        }
+    }
     #[test]
     fn weapon_is_bound_to_the_marching_actor_and_only_commanders_carry_the_standard() {
         let actor = StudioOverlay {
