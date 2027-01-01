@@ -13,6 +13,9 @@ use eidolith::{
 };
 use std::collections::VecDeque;
 
+/// Working state for app-private rolling checkpoints only. No journal format changes.
+pub(crate) mod freezer;
+
 #[path = "civilizations_frontier.rs"]
 mod frontier;
 pub use frontier::{CivicAddress, CivicSupply};
@@ -730,8 +733,8 @@ impl SlotHistory {
 }
 
 pub struct Civilizations {
-    // Replayed player history only. Excluded from all authoritative hashes
-    // and checkpoint codecs, like the parent World's Chronicle.
+    // Observational history, outside authoritative hashes and legacy
+    // checkpoints. Private Frontier checkpoints retain the entire book.
     pub(crate) households: Option<crate::kinship::Households>,
     seed: u64,
     side: u16,

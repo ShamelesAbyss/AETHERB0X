@@ -11,6 +11,16 @@ use crate::{
 };
 use std::collections::{BTreeMap, VecDeque};
 
+use crate::civilizations::freezer::{fields, variants};
+
+variants!(FamilyChange {
+    0=>Leadership {previous, next}, 1=>Founded {resident, from},
+    2=>Landed {resident, from}, 3=>Birth {resident, guardian}, 4=>Loss {resident}
+});
+fields!(FamilyEvent {tick, town, change});
+fields!(Households {people, overflow, events, omitted});
+fields!(Entry {origin, entered, born, guardian, wards, lost});
+
 const MATURITY: u64 = 16 * TICKS_PER_YEAR;
 // There are at most 12 towns, 3 original founders per town and one
 // possible paid birth per town every 8 ticks. Never evict an ancestor.
