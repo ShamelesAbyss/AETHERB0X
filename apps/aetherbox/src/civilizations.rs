@@ -627,7 +627,7 @@ pub struct Voyage {
     blocked: u8,
 }
 
-fn navigable(c: &EntropyCell) -> bool {
+pub(crate) fn navigable(c: &EntropyCell) -> bool {
     c.water_mu >= 160 && c.ice_mu < 64 && c.lava_mu == 0 && !c.burning
 }
 fn sea_route(
@@ -1940,6 +1940,7 @@ impl Civilizations {
             .iter()
             .position(|w| {
                 w.town == origin_town
+                    && (!self.is_frontier() || !self.leader(w.town).is_some_and(|l|l.worker_id==w.id))
                     && distance((w.x, w.y), start) <= embark_reach
                     && w.hp >= 70
                     && !self.is_hauling(w.id)
@@ -2203,6 +2204,7 @@ impl Civilizations {
     }
 
     fn step_voyages(&mut self, terrain: &impl Fn(u16, u16) -> Option<EntropyCell>) {
+        let pantry=if self.is_frontier(){frontier::PANTRY}else{MAX_STOCK};
         for mut v in std::mem::take(&mut self.voyages) {
             let Some(worker) = self
                 .workers
@@ -2240,7 +2242,7 @@ impl Civilizations {
             }
             let refund_fits = v.cargo_food == 0
                 || (self.towns[from].residents > 0
-                    && self.towns[from].food <= MAX_STOCK - v.cargo_food);
+                    && self.towns[from].food <= pantry - v.cargo_food);
             let next = match v.phase {
                 VoyagePhase::Outbound => v.cursor + 1,
                 VoyagePhase::Returning if v.cursor > 0 => v.cursor - 1,
@@ -2289,7 +2291,7 @@ impl Civilizations {
                     live_partner && self.relations[from][to] == Relation::War
                 }
                 VoyagePurpose::Supply => {
-                    live_partner && alliance && self.towns[to].food <= MAX_STOCK - v.cargo_food
+                    live_partner && alliance && self.towns[to].food <= pantry - v.cargo_food
                 }
             };
             if !compatible(v.cursor)
@@ -3086,7 +3088,9 @@ impl Civilizations {
                     self.grievances[a][b] = self.grievances[a][b].saturating_sub(1);
                     self.grievances[b][a] = self.grievances[b][a].saturating_sub(1);
                 }
-                if self.land_caravans.pair_active(l.id, r.id) {
+                // Frontier exchanges require the paid carrier to reach the
+                // receiver. Legacy journals retain the original local barter.
+                if frontier || self.land_caravans.pair_active(l.id, r.id) {
                     continue;
                 }
                 if accord == Accord::Alliance {
@@ -4056,6 +4060,45 @@ mod tests {
                 (MaritimeKind::Returned, 0)
             ]
         );
+    }
+
+    #[test]
+    fn frontier_hundred_ship_capacity_moves_one_paid_crew_per_real_harbor_and_back() {
+        // Constructed capacity test. Keep it separate from hands-off observations.
+        let terrain=|x:u16,y:u16| {
+            let mut c=meadow(x,y)?;
+            if (5..=11).contains(&(x%20)) && y%12==4 {c.water_mu=256;}
+            Some(c)
+        };
+        let mut c=Civilizations::new_with_frontier(87,256,crate::Ruleset::V020,true);
+        let mut crews=std::collections::BTreeSet::new();
+        for y in (4..124).step_by(12) {
+            for x in (4..204).step_by(20) {
+                let a=c.found(Culture::Verdant,x,y,terrain).unwrap();
+                let b=c.found(Culture::Stonekin,x+8,y,terrain).unwrap();
+                let source=&mut c.towns[a as usize-1];
+                source.food=100;
+                source.wood=12;
+                c.decree(a,b,Decree::Alliance).unwrap();
+                c.launch_supply(a,b,terrain).unwrap();
+                let crew=c.voyages().last().unwrap().passenger;
+                assert!(crews.insert(crew) && c.worker_away(crew));
+                assert_ne!(c.leader(a).unwrap().worker_id,crew);
+                assert_eq!(c.towns[a as usize-1].wood,12-VOYAGE_WOOD);
+                assert_eq!(c.towns[a as usize-1].food,100-VOYAGE_FOOD-SUPPLY_FOOD);
+            }
+        }
+        assert_eq!((c.towns.len(),c.workers.len(),c.voyages.len()),(200,1000,100));
+        for _ in 0..8 {c.step_voyages(&terrain);}
+        assert!(c.towns.iter().skip(1).step_by(2).all(|t|t.food==18+SUPPLY_FOOD));
+        assert!(c.voyages().iter().all(|ship|ship.cargo_food==0 && ship.phase==VoyagePhase::Returning));
+        for _ in 0..8 {c.step_voyages(&terrain);}
+        assert!(c.voyages().is_empty());
+        for w in c.workers().iter().filter(|w|crews.contains(&w.id)){
+            let t=c.towns[w.town as usize-1];
+            assert_eq!((w.x,w.y),(t.x,t.y));
+            assert!(!c.worker_away(w.id));
+        }
     }
 
     #[test]

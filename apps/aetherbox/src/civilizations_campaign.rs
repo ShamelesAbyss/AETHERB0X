@@ -64,6 +64,9 @@ impl Civilizations {
     pub fn known_pairs(&self) -> usize {
         self.councils.contacts.len()
     }
+    pub(super) fn report_founding(&mut self,origin:u32,child:u32){
+        self.councils.contacts.insert(pair(origin,child));
+    }
     pub(crate) fn live_totals(&self)->(usize,usize,usize,usize,usize){
         let [births,losses,trades,wars]=self.councils.totals;
         (births,losses,self.known_pairs(),trades,wars)

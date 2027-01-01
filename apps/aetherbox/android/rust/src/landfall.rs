@@ -53,8 +53,8 @@ pub(super) fn settle(world: &mut World, journal: &mut Journal) -> bool {
             let start = (world.seed() as u32).wrapping_add(863*k as u32+677*n) % area;
             // Odd stride visits every tile on these power-of-two maps.
             for off in 0..area {
-                let index = ((start+off*103) % area) as u16;
-                let (x,y) = (index%side,index/side);
+                let index = (start+off*103) % area;
+                let (x,y) = ((index%u32::from(side)) as u16,(index/u32::from(side)) as u16);
                 if occupied.contains(&(x,y)) || !world.cell(x,y).is_some_and(|c|kind.suitable(c)) {continue;}
                 if matches!(journal.commit(world, Command::Spawn{x,y,kind}),Ok(Receipt::Spawn(_))) {
                     occupied.push((x,y));

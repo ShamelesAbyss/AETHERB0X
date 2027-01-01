@@ -1024,8 +1024,10 @@ impl World {
                 }
                 let non_axial = dx != 0 && dy != 0;
                 let poor = self.is_frontier() && cell.soil_moisture_mu<12 && cell.vegetation_mu<5;
+                let inland=self.is_frontier() && !self.has_harbor(x,y);
                 sites.push((
                     poor,
+                    inland,
                     span,
                     non_axial,
                     std::cmp::Reverse(cell.soil_moisture_mu),
@@ -1035,7 +1037,7 @@ impl World {
             }
         }
         sites.sort_unstable();
-        for (_, _, _, _, x, y) in sites.into_iter().take(previews) {
+        for (_, _, _, _, _, x, y) in sites.into_iter().take(previews) {
             if self.can_launch_migration(sponsor.id, worker, x, y).is_ok() {
                 // Same owner and unchanged terrain, no side effects until
                 // the existing exact paid admission succeeds.
