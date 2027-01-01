@@ -328,16 +328,29 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         if (resumed && hasSurface && nativeHost!=0) action(nativeHost,5,0,0,0);
         updatePlay();
     }
-    private void announce(String text) {baseNote=text;publishStatus();}
+    // Written only on the game thread. A focus is local to one world revision.
+    private int trailResident;
+    private long trailRevision;
+    private void announce(String text) {
+        if(!text.startsWith("Following "))trailResident=0;
+        baseNote=text;
+        publishStatus();
+    }
     private void publishStatus() {
         final String presentation=proof?" · Vulkan queue accepted":hasSurface&&resumed
                 ? retries==0?" · Vulkan unproven":" · Waiting for Vulkan":"";
         final String line=baseNote, detail=baseNote+presentation;
+        final int resident=trailRevision==worldRevision?trailResident:0;
+        final long revision=worldRevision;
         ui.post(()->{
             if(destroyed)return;
             statusDetail=detail;
             status.setText(line);
-            status.setContentDescription(detail+". Tap for details.");
+            status.setContentDescription(detail+(resident>0?". Tap for relatives or drag the map to release.":". Tap for details."));
+            status.setOnClickListener(v->{
+                if(resident>0)openTrail(resident,revision,detail);
+                else showReport("World status",detail);
+            });
         });
     }
 
@@ -546,6 +559,8 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             if(!active()||studioOpen||generation!=requestedGeneration)return;
             if(contextBound&&(inputEpoch!=storageEpoch.get()||inputRevision!=worldRevision||storagePending))return;
             int response=action(nativeHost,op,x,y,value);
+            if(trailResident!=0&&!observing&&(op==1||op==3||op==4||op==BRUSH_BEGIN))
+                announce("Free camera · Menu → Find & follow");
             if(op==POLITICS_LENS){
                 if(response==1){
                     announce("Politics lens · "+POLITICS_MODES[(int)value]);
@@ -744,12 +759,33 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             }).setNegativeButton("Close",null).show();
     }
 
+    private void openTrail(int id,long revision,String detail){
+        work.post(()->{
+            if(!active()||studioOpen||storagePending||revision!=worldRevision||id!=trailResident)return;
+            FamilyTrail trail=FamilyTrail.from(FamilyBook.read(prepareExport(nativeHost,9)),id);
+            ui.post(()->{
+                if(!foreground||destroyed||storagePending||revision!=worldRevision)return;
+                Runnable report=()->showReport("World status",detail);
+                if(trail==null){report.run();return;}
+                new TrailDialog(this,trail).show((next,name)->navigate(-next,name,revision,true),
+                        ()->showFamilies(revision),report);
+            });
+        });
+    }
+
     private void navigate(int key,String name,long revision){
+        navigate(key,name,revision,false);
+    }
+
+    private void navigate(int key,String name,long revision,boolean fromFamily){
         stopDrift();
         work.post(()->{
-            if(!active()||studioOpen||revision!=worldRevision)return;
+            if(!active()||studioOpen||storagePending||revision!=worldRevision)return;
             if(action(nativeHost,NAVIGATE,0,0,key)==1){
-                announce(key>0?name:"Following "+name+" · drag to release");
+                trailResident=key<0&&(fromFamily||FamilyTrail.from(
+                        FamilyBook.read(prepareExport(nativeHost,9)),-key)!=null)?-key:0;
+                trailRevision=revision;
+                announce(key>0?name:"Following "+name+(trailResident>0?" · Family trail ›":" · drag to release"));
                 changed();
             }else announce("No single living subject here · try Find & follow");
         });
@@ -831,7 +867,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             }
             ui.post(()->{
                 if(!foreground||destroyed||revision!=worldRevision||storagePending)return;
-                new FamilyReader(this,book,pinned,(id,name)->navigate(-id,name,revision)).show();
+                new FamilyReader(this,book,pinned,(id,name)->navigate(-id,name,revision,true)).show();
             });
         });
     }
