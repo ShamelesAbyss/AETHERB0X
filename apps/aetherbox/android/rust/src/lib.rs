@@ -22,6 +22,7 @@ use std::{
 };
 
 mod landfall;
+mod kinship;
 #[cfg(test)]
 mod omnigenesis_tests;
 #[cfg(test)]
@@ -576,6 +577,7 @@ pub unsafe extern "C" fn ab_android_prepare_export(p: *mut Host, kind: u32) -> u
             }
             7 => Some(host.world.chronicle_for_journal(&host.journal).into_bytes()),
             8 => Some(host.directory().into_bytes()),
+            9 => kinship::snapshot(host),
             HISTORY_CSV => observatory::chronicle_csv(&host.world, CHRONICLE_BYTES)
                 .ok().map(String::into_bytes),
             LAST_OUTCOME_TEXT => host.ui.last_outcome().map(|o| {

@@ -10,6 +10,14 @@ In **World → New world**, shuffle a seed or enter 9181 and choose Watershed at
 
 **Menu → Chronicle** opens the annals, town records and people. Use **Log** for the detailed event stream. For a sample journal, extract its `.abj`, choose **World → Import world backup as new slot**, then **World → Load saved world**. Several experiments share a seed. Open each after importing so you can tell them apart. Keep original backups. Older releases cannot open the new Watershed preset.
 
+## Explore adoptive families on the kinship branch
+
+In a modern Watershed world, try **Menu → Chronicle → People → Explore families**. Open a founder’s record, choose an adopted child and use **Follow** to find a living relative on the map. The list keeps a favorite at the top even after a loss. Each record shows the resident’s original name, permanent number, town of origin and current home or year of loss. The register includes later generations, even when the first birth has disappeared from the event log.
+
+When the town pays for a birth, one living resident in the same town may welcome the child. Founders qualify immediately. Residents born in the town system qualify after 16 civic years. Anyone away on a journey is ineligible. The town prefers the resident with the fewest past adoptions, then the one nearest its center, then the lowest resident number. With no eligible guardian, the birth stands alone. Names carry no evidence of kinship.
+
+These links describe adoption. Residents have no simulated biological parentage or inherited traits. Reopening a Watershed journal reconstructs the same households from its founding, birth and loss events, including for older recordings of these worlds. Looking at a family spends no resources and adds no save records. See the [three-generation replay and checks](docs/kinship.md).
+
 ## Three experiments you can replay
 
 | World | Intervention | Observed result on the host |

@@ -793,7 +793,29 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             String history=new String(data,StandardCharsets.UTF_8);
             ui.post(()->{
                 if(!foreground||destroyed||revision!=worldRevision||storagePending)return;
-                new ChronicleReader(this,history).show(this::showDirectory,()->worldChronicle(false));
+                new ChronicleReader(this,history).show(this::showDirectory,()->worldChronicle(false),
+                        ()->showFamilies(revision));
+            });
+        });
+    }
+
+    private void showFamilies(long revision){
+        work.post(()->{
+            if(!active()||studioOpen||revision!=worldRevision||storagePending)return;
+            FamilyBook book=FamilyBook.read(prepareExport(nativeHost,9));
+            if(book==null){announce("Family records are available in First Light worlds");return;}
+            if(book.people.isEmpty()){announce("Found a town to begin a family register");return;}
+            final int pinned=-favorite;
+            // Keep a lost favorite visible too. The rest stay in registration order.
+            if(pinned>0){
+                for(int i=0;i<book.people.size();i++)if(book.people.get(i).id==pinned){
+                    book.people.add(0,book.people.remove(i));
+                    break;
+                }
+            }
+            ui.post(()->{
+                if(!foreground||destroyed||revision!=worldRevision||storagePending)return;
+                new FamilyReader(this,book,pinned,(id,name)->navigate(-id,name,revision)).show();
             });
         });
     }
