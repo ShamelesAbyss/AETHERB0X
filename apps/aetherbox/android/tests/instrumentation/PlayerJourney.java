@@ -53,8 +53,8 @@ public final class PlayerJourney extends Instrumentation {
             check(APP.equals(getTargetContext().getPackageName()), "Unexpected target");
             android.content.pm.PackageInfo info = getTargetContext().getPackageManager().getPackageInfo(APP, 0);
             boolean prior = "baseline".equals(phase);
-            check(info.versionCode == (prior ? 7 : 8)
-                    && (prior ? "0.6.0" : "0.7.0").equals(info.versionName),
+            check(info.versionCode == (prior ? 8 : 9)
+                    && (prior ? "0.7.0" : "0.8.0").equals(info.versionName),
                     "Wrong build " + info.versionName + " (" + info.versionCode + ")");
             ui = getUiAutomation();
             if (Build.VERSION.SDK_INT == 35 && ("baseline".equals(phase) || "checkpoint-save".equals(phase))) {

@@ -18,6 +18,7 @@ PACKAGE = "com.shamelessabyss.aetherbox"
 CERT = "9ee383c63fb2899c3a729d010e4c3fc52e844f572e655a4c276198e74d91f077"
 FIRST = "cefec50717fcb167025de9c95b9efec8e8c12a44"
 RISE = "2c354cc86b1c4199a9fa33df327e1789129d5b76"
+PANDAEMONIUM = "862c8f57848772b2709945793cc519f623bc3754"
 FIRST_APK = "49b588ede19dec449563c889ddf6889f8ca9152ab1f8b549700d40b1a14af96a"
 APP = Path(__file__).resolve().parents[1]
 SHA = r"[a-f0-9]{40}"
@@ -148,8 +149,9 @@ def check_guest(z, revision, previous, old_code, code):
     check(old == receipt("upgrade", "legacy") and new == receipt("unfolded", "watershed"),
           "Journal or tick changed after replacement or wide reopen")
     result = {"legacyTick": old[1], "watershedTick": new[1]}
-    if code == 8:
-        check((previous, old_code) == (RISE, 7), "Expected the published Rise of Empires baseline")
+    if code in (8, 9):
+        expected = (RISE, 7) if code == 8 else (PANDAEMONIUM, 8)
+        check((previous, old_code) == expected, "Wrong production baseline for the Frontier upgrade")
         for phase in ("baseline", "upgrade"):
             check(z.getinfo(f"upgrade/{phase}-frontier.png").file_size > 0, "Missing Frontier screenshot")
         original = receipt("baseline", "frontier")

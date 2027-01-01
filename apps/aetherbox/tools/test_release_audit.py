@@ -22,10 +22,13 @@ ENV = dict(GITHUB_SHA=REV, GITHUB_REPOSITORY=audit.REPO, GITHUB_REF="refs/heads/
            RELEASE_ID="8", CHECKSUMS_SHA256=PIN)
 
 
-def guest(changed=False, baseline=audit.FIRST, wrong_code=False, rise=False, defect=None):
-    previous, code = (7, 8) if rise else (5, 6)
-    if rise:
-        baseline = audit.RISE
+def guest(changed=False, baseline=audit.FIRST, wrong_code=False, rise=False, defect=None, dominion=False):
+    previous, code = (8, 9) if dominion else (7, 8) if rise else (5, 6)
+    if dominion or rise:
+        baseline = audit.PANDAEMONIUM if dominion else audit.RISE
+    expected = baseline if dominion or rise else audit.FIRST
+    if defect == "prior":
+        baseline = expected = audit.RISE
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
         z.writestr("source.txt", f"{REV} tree\n{baseline} prior\n")
@@ -40,7 +43,7 @@ def guest(changed=False, baseline=audit.FIRST, wrong_code=False, rise=False, def
             key = "legacy" if folder == "upgrade" else "watershed"
             h = "c" * 64 if phase == "unfolded" and changed else PIN
             extra = ""
-            if rise and folder == "upgrade":
+            if (rise or dominion) and folder == "upgrade":
                 z.writestr(f"upgrade/{phase}-frontier.png", "test-only placeholder")
                 digest = "d" * 64
                 census = ("tick=8 people=20 homes=4 sites=0 towns=4 realms=4 food=75 fields=3 "
@@ -63,7 +66,7 @@ def guest(changed=False, baseline=audit.FIRST, wrong_code=False, rise=False, def
                        f"INSTRUMENTATION_RESULT: {key}={h}\n"
                        "INSTRUMENTATION_RESULT: saved_tick=12\nINSTRUMENTATION_CODE: -1\n")
     with zipfile.ZipFile(buf) as z:
-        return audit.check_guest(z, REV, audit.RISE if rise else audit.FIRST, previous, code)
+        return audit.check_guest(z, REV, expected, previous, code)
 
 
 class ReleaseAuditTest(unittest.TestCase):
@@ -133,6 +136,14 @@ class ReleaseAuditTest(unittest.TestCase):
         for defect in ("bytes", "census", "missing", "reused"):
             with self.subTest(defect=defect), self.assertRaises(ValueError):
                 guest(rise=True, defect=defect)
+
+    def test_dominion_requires_pandaemonium_and_unchanged_original_frontier(self):
+        proof = guest(dominion=True)
+        self.assertEqual(proof["frontierTick"], 8)
+        self.assertEqual(proof["frontierSha256"], "d" * 64)
+        for defect in ("bytes", "census", "missing", "reused", "prior"):
+            with self.subTest(defect=defect), self.assertRaises(ValueError):
+                guest(dominion=True, defect=defect)
 
     def test_android_identity(self):
         info = (f"package: name='{audit.PACKAGE}' versionCode='6' versionName='0.5.0'\n"
