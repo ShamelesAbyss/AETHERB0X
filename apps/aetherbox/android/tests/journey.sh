@@ -85,7 +85,8 @@ device shell wm dismiss-keyguard
 sleep 10
 device shell wm size 864x1728
 device shell wm density 320
-sleep 2
+# Give the stock launcher time to finish relayout before the first launch.
+sleep 12
 timeout 360s bash "$instr/run-upgrade.sh" "$tests" "$out/upgrade" | tee "$out/upgrade.log"
 device shell dumpsys package "$package" >"$out/installed.txt"
 grep -Eq 'versionCode=5([[:space:]]|$)' "$out/installed.txt"
