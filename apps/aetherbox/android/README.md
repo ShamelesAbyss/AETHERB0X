@@ -27,7 +27,7 @@ and relative zoom within the new screen's limits.
 Tap **Watch** or hold **World** for observation. The map powers fold away.
 Double tap a village to focus, tap **Fit** to see the world again, and tap
 once on the map to restore the tools. The time strip shows the current tick
-and selected speed. Tap **»** to cycle speeds, hold it to choose a speed,
+and highlights the selected speed in amber. Tap **»** to cycle speeds, hold it to choose a speed,
 or tap **1×** for normal time. **Play** and **Pause** work here too.
 The display stays awake while the simulation runs in observation.
 **World** contains save/load and new-world actions. **Menu** contains time
