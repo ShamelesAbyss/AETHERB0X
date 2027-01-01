@@ -13,7 +13,7 @@ import java.util.Map;
 /** A map observation. It is never written to a world or used to advance it. */
 final class DominionChart {
     static final int DISPUTED=1<<24, OCCUPIED=1<<25, MARITIME=1<<26, ID=0xffffff;
-    static final String[] KIN={"Human","Elf","Dwarf","Orc","Lantern Kin"};
+    static final String[] KIN={"Human","Elf","Dwarf","Orc","Lantern Kin","Goblin"};
     static final String[] TIES={"Unknown","Allied","At war","Trading","Neutral","Truce","Protectorate","Home"};
     final int side, seat;
     final long tick;
@@ -45,12 +45,20 @@ final class DominionChart {
         }
     }
     static final class Column {
-        int origin,target,x,y,count;
+        static final String[] STAGE={"Mustering","Marching","Holding ground","Returning home"};
+        static final String[] CAUSE={"","Supply shortage","Contested border","Retaliation for a raid"};
+        int origin,target,x,y,count,phase,goalX,goalY,food,cause;
         boolean contact;
+        boolean returning(){return phase==3;}
+        String state(){return contact?"Fighting":STAGE[phase];}
         Column(ByteBuffer b,int side){
             origin=b.getInt();target=b.getInt();x=b.getInt();y=b.getInt();
-            count=b.getInt();contact=b.getInt()!=0;
-            require(inside(x,y,side)&&count>0);
+            count=b.getInt();int strike=b.getInt();
+            phase=b.getInt();goalX=b.getInt();goalY=b.getInt();food=b.getInt();cause=b.getInt();
+            require(inside(x,y,side)&&count>0&&inside(goalX,goalY,side));
+            require(phase>=0&&phase<STAGE.length&&food>=0&&cause>0&&cause<CAUSE.length);
+            require(strike==0||(strike==1&&!returning()));
+            contact=strike==1;
         }
     }
     static final class Route {
@@ -73,7 +81,7 @@ final class DominionChart {
     DominionChart(byte[] packet){
         require(packet!=null&&packet.length<=2097152);
         ByteBuffer b=ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN);
-        require(b.getInt()==0x444f4d31);
+        require(b.getInt()==0x444f4d32);
         side=b.getInt();
         int n=b.getInt();
         require(side>=1&&side<=256&&n>=0&&n<=side*side);
@@ -96,7 +104,7 @@ final class DominionChart {
             if((f&DISPUTED)!=0)t.disputed++;
             if((f&OCCUPIED)!=0)t.occupied++;
         }
-        int armies=b.getInt();require(armies>=0&&armies<=b.remaining()/24);
+        int armies=b.getInt();require(armies>=0&&armies<=b.remaining()/44);
         for(int i=0;i<armies;i++){
             Column a=new Column(b,side);
             Town city=cities.get(a.origin),capital=realm(city);

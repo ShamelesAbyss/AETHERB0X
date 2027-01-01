@@ -57,6 +57,12 @@ pub(super) fn colors(culture: Culture) -> [f32; 3] {
     }
 }
 
+/// Use the political map's actual sRGB livery for every Dominion standard.
+pub(super) fn livery(state: &World, capital: u32) -> [f32; 3] {
+    let tint = crate::dominion::heraldry(state.seed(), capital).primary;
+    [16, 8, 0].map(|shift| ((tint >> shift) & 255u32) as f32 / 255.)
+}
+
 pub(super) fn heraldry(capital: u32) -> [f32; 3] {
     [
         [0.99, 0.25, 0.32],

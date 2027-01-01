@@ -75,7 +75,10 @@ pub(super) fn marshal(
         };
         let realm = state.capital_of(home.id);
         let tier = state.industry().tier(home.id);
-        let colors = if state.realm_size(home.id) > 1 {
+        let colors = if civ.dominion_law().is_some() {
+            let lord = state.protector_of(home.id).unwrap_or(home.id);
+            super::settlement::livery(state, state.capital_of(lord))
+        } else if state.realm_size(home.id) > 1 {
             heraldry(realm)
         } else {
             colors(home.culture)

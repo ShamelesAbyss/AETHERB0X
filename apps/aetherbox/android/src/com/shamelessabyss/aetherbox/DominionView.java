@@ -32,7 +32,7 @@ final class DominionView extends View {
         "Darker gold · larger towns","Amber · hunger    Mint · food","Cargo in transit"};
     private static final int[] TIES={0xffa5adbb,0xff48cf81,0xfff25350,0xff50acff,0xffffd554,0xffff9040,0xffb391ff,0xfffcfaf0};
     private static final int[] SAFE={0xff57bdee,0xffed9729,0xff009e73,0xffe18dc1,0xfff4dc50,0xff8679ee,0xffff6245,0xff46e6cf};
-    private static final int[] KIN={0xffefb753,0xff49d69f,0xff9dbbff,0xffff7356,0xffce87f2,0xff9fabb5};
+    private static final int[] KIN={0xffefb753,0xff49d69f,0xff9dbbff,0xffff7356,0xffce87f2,0xff1ed6c7,0xff9fabb5};
     private static final int INK=0xf215222a, PAPER=0xfffff3d8, GOLD=0xfff4bf61;
     private static final String[] OPT={"Names","Borders","Population","Rulers","Armies","Diplomatic ties",
         "High contrast","Colorblind palette","March destinations"};
@@ -268,16 +268,24 @@ final class DominionView extends View {
         }
         if(has(ARMIES)||mode==MILITARY){
             for(Column a:map.troops){
-                Town t=map.cities.get(a.origin),target=map.cities.get(a.target);
+                Town t=map.cities.get(a.origin);
                 if(t==null)continue;
-                if(target!=null&&has(DEST)){
-                    line(c,a.x,a.y,target.x,target.y,0xc3111520,2.8f);
-                    line(c,a.x,a.y,target.x,target.y,ink(t),1.4f);
-                    paint.setStyle(Paint.Style.STROKE);paint.setColor(0xffffb05c);
-                    c.drawCircle(sx(target.x+.5f),sy(target.y+.5f),5*d,paint);
+                if(has(DEST)){
+                    line(c,a.x,a.y,a.goalX,a.goalY,0xc3111520,2.8f);
+                    line(c,a.x,a.y,a.goalX,a.goalY,ink(t),1.4f);
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setColor(a.returning()?0xff65e6bf:0xffffb05c);
+                    c.drawCircle(sx(a.goalX+.5f),sy(a.goalY+.5f),5*d,paint);
                     paint.setStyle(Paint.Style.FILL);
                 }
-                flag(c,sx(a.x+.5f),sy(a.y+.5f),t,5*d);
+                float x=sx(a.x+.5f),y=sy(a.y+.5f);
+                if(a.contact){
+                    paint.setColor(0x80ee472b);c.drawCircle(x,y,13*d,paint);
+                    paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(1.6f*d);
+                    paint.setColor(0xffffdf86);c.drawCircle(x,y,11*d,paint);
+                    paint.setStyle(Paint.Style.FILL);
+                }
+                flag(c,x,y,t,5*d);
             }
         }
         for(Town t:order){
@@ -293,7 +301,11 @@ final class DominionView extends View {
         if(has(ARMIES)||mode==MILITARY)for(Column a:map.troops){
             if(tags.size()>=max/2)break;
             Town t=map.cities.get(a.origin);
-            if(t!=null)tag(c,t,a,(a.contact?"⚔ ":"⚑ ")+a.count,sx(a.x+.5f),sy(a.y+.5f),false);
+            if(t==null)continue;
+            String shortName=(a.contact?"⚔ ":a.returning()?"↩ ":"⚑ ")+a.count;
+            float x=sx(a.x+.5f),y=sy(a.y+.5f);
+            if(mode!=MILITARY||!tag(c,t,a,shortName+" · "+t.name,x,y,false))
+                tag(c,t,a,shortName,x,y,false);
         }
         // Base detail on the visible tile span even on a wide tablet.
         boolean close=Math.min(1f/dx,1f/dy)<32;
@@ -382,8 +394,9 @@ final class DominionView extends View {
         p.addView(nameRow);
         if(army!=null){
             Town target=map.cities.get(army.target);
-            p.addView(paragraph(army.count+" in formation · "+(target==null?"On campaign":"March on "+target.name)
-                +(army.contact?"\nBattle contact recorded":""),GOLD,16));
+            String rival=target==null?"":"\nOpposing town · "+target.name;
+            p.addView(paragraph(army.state()+" · "+army.count+" in formation"+rival,GOLD,16));
+            p.addView(paragraph(Column.CAUSE[army.cause]+"\nProvisions · "+army.food,PAPER,15));
         }
         if(king!=null){
             p.addView(paragraph(king.subjects+" people · "+king.towns+(king.towns==1?" settlement":" settlements")
@@ -404,7 +417,8 @@ final class DominionView extends View {
         for(Column a:map.troops){
             Town home=map.cities.get(a.origin),target=map.cities.get(a.target);
             if(target!=null&&home!=null&&(target.capital==t.capital||home.capital==t.capital))
-                wars.append(home.name).append(" → ").append(target.name).append(" · ").append(a.count).append("\n");
+                wars.append(home.name).append(a.returning()?" ← ":" → ").append(target.name)
+                    .append(" · ").append(a.count).append(" · ").append(a.state()).append("\n");
             if(wars.length()>250)break;
         }
         if(wars.length()>0)p.addView(paragraph(wars.toString().trim(),0xffffae92,14));

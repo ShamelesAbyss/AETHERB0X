@@ -2502,6 +2502,61 @@ mod tests {
     }
 
     #[test]
+    fn dominion_chart_tracks_a_real_campaign_between_human_kingdoms() {
+        let mut j = Journal::new_dominion(9181, Preset::Watershed, 64, false, true).unwrap();
+        let mut w = World::new_dominion(9181, Preset::Watershed, 64, false, true).unwrap();
+        for (x,y) in [(31,33),(34,29),(28,29),(33,23)] {
+            j.commit(&mut w, Command::Found {
+                x, y, culture: aetherbox::civilizations::Culture::Dawnfolk,
+            }).unwrap();
+        }
+        for _ in 0..320 {
+            j.advance(&mut w).unwrap();
+            if !w.civilizations().campaigns().is_empty() { break; }
+        }
+        let order = &w.civilizations().campaigns()[0];
+        let bytes = j.encode();
+        unsafe {
+            let raw = ab_android_reopen(bytes.as_ptr(), bytes.len());
+            let h = own(raw).unwrap();
+            let packet = chart::snapshot(h).unwrap();
+            if let Ok(dir) = std::env::var("AETHERBOX_MAP_TEST_OUTPUT") {
+                let folder = std::path::Path::new(&dir);
+                std::fs::write(folder.join("campaign.bin"), packet).unwrap();
+                let expected = format!("{} {} {} {} {} {} {}", order.origin, order.target,
+                    order.roster.len(), order.objective.0, order.objective.1, order.food,
+                    order.cause as u8);
+                std::fs::write(folder.join("campaign.txt"), expected).unwrap();
+            }
+            assert_eq!(h.journal.encode(), bytes);
+            ab_android_destroy(raw);
+        }
+    }
+
+    #[test]
+    fn dominion_chart_includes_goblin_families() {
+        let raw = ab_android_create_sized(9181, 0x2f09, false, 64);
+        assert!(!raw.is_null());
+        unsafe {
+            let h = own(raw).unwrap();
+            let found = Command::Found {
+                culture: aetherbox::civilizations::Culture::Rivetkin,
+                x: 31,
+                y: 33,
+            };
+            h.journal.commit(&mut h.world, found).unwrap();
+            let journal = h.journal.encode();
+            let packet = chart::snapshot(h).unwrap();
+            assert_eq!(&packet[8..12], &5u32.to_le_bytes());
+            if let Ok(dir) = std::env::var("AETHERBOX_MAP_TEST_OUTPUT") {
+                std::fs::write(std::path::Path::new(&dir).join("goblin.bin"), packet).unwrap();
+            }
+            assert_eq!(h.journal.encode(), journal);
+            ab_android_destroy(raw);
+        }
+    }
+
+    #[test]
     fn dominion_picker_maps_real_towns_and_preserves_both_laws() {
         for (bits, code, independent) in [(0x2709, 0xa1, true),(0x6709, 0xb1, false),
             (0x2f09,0xe1,true),(0x6f09,0xf1,false),(0x3d09,0xe1,true)] {
@@ -2524,7 +2579,7 @@ mod tests {
                 let (_,replay)=Journal::reopen(&encoded).unwrap();
                 assert_eq!(w.canonical_bytes().unwrap(),replay.canonical_bytes().unwrap());
                 let packet=chart::snapshot(h).unwrap();
-                assert_eq!(&packet[..4],&0x444f4d31u32.to_le_bytes());
+                assert_eq!(&packet[..4],&0x444f4d32u32.to_le_bytes());
                 assert_eq!(&packet[8..12],&4u32.to_le_bytes());
                 if let Ok(dir)=std::env::var("AETHERBOX_MAP_TEST_OUTPUT"){
                     std::fs::write(std::path::Path::new(&dir).join(format!("map-{bits:x}.bin")),packet).unwrap();

@@ -10,6 +10,26 @@ import java.util.Set;
 /** Cross-check the Android decoder against real dominion_picker Rust exports. */
 public final class DominionChartTest {
     public static void main(String[] args) throws Exception {
+        DominionChart orders=new DominionChart(Files.readAllBytes(Paths.get(args[0],"campaign.bin")));
+        DominionChart.Column first=orders.troops.get(0);
+        String observed=first.origin+" "+first.target+" "+first.count+" "+first.goalX+" "+first.goalY
+            +" "+first.food+" "+first.cause;
+        assert observed.equals(Files.readAllLines(Paths.get(args[0],"campaign.txt")).get(0));
+        assert !first.contact && !first.returning();
+        for(int id:new int[]{first.origin,first.target})assert orders.cities.get(id).species().equals("Human");
+        System.out.println("PASS human rivals, actual strength, destination, cause and provisions");
+        byte[] charter=Files.readAllBytes(Paths.get(args[0],"goblin.bin"));
+        DominionChart fifth=new DominionChart(charter);
+        assert fifth.courts.size()==5;
+        DominionChart.Town goblin=fifth.owner(fifth.tiles[33*fifth.side+31]);
+        assert goblin!=null && goblin.court() && goblin.species().equals("Goblin");
+        assert goblin.census[5]==5 && goblin.subjects==5;
+        charter[0]=0x31;
+        try{
+            new DominionChart(charter);
+            throw new AssertionError("Accepted obsolete census width");
+        }catch(IllegalArgumentException expected){}
+        System.out.println("PASS Goblin court, census and old packet rejection");
         for(String flags : new String[]{"2709","6709","2f09","6f09","3d09"}) {
             byte[] packet=Files.readAllBytes(Paths.get(args[0],"map-"+flags+".bin"));
             DominionChart map=new DominionChart(packet);

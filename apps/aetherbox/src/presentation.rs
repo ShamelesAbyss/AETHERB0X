@@ -753,7 +753,9 @@ fn append_banners(
     }
     let allowance=if frontier {320/visible.len().max(1)}else{usize::MAX};
     for (town,capital,held,united) in visible {
-        let [r, g, b] = if united || held {
+        let [r, g, b] = if civ.dominion_law().is_some() {
+            settlement::livery(state, capital)
+        } else if united || held {
             // Shared heraldry crosses culture boundaries without repainting
             // houses or residents. Only the actual capital carries the crown.
             settlement::heraldry(capital)

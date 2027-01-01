@@ -3,7 +3,7 @@
 //! space. The lens is cheap enough to send independently on moving frames.
 use super::{Camera, Host, World};
 use aetherbox::{
-    civilizations::{worker_name, Accord, Relation},
+    civilizations::{worker_name, Accord, CampaignPhase, EventKind, Relation},
     dominion,
 };
 
@@ -85,7 +85,7 @@ pub(super) fn snapshot(host: &Host) -> Option<Vec<u8>> {
     let mut buf = Vec::with_capacity(32 + grid.len() * 4 + active * 120);
     words(
         &mut buf,
-        &[0x444f4d31, w.side().into(), active as u32, host.chart.seat],
+        &[0x444f4d32, w.side().into(), active as u32, host.chart.seat],
     );
     buf.extend(w.tick().to_le_bytes());
     for k in grid {
@@ -100,7 +100,7 @@ pub(super) fn snapshot(host: &Host) -> Option<Vec<u8>> {
                 | ((k.maritime as u32) << 26)],
         );
     }
-    let mut census = vec![[0u32; 5]; towns.len()];
+    let mut census = vec![[0u32; aetherbox::lineage::Lineage::ALL.len()]; towns.len()];
     for a in c.workers().iter().filter(|a| a.hp > 0) {
         if let (Some(item), Some(kind)) = (
             census.get_mut(a.town.saturating_sub(1) as usize),
@@ -153,6 +153,11 @@ pub(super) fn snapshot(host: &Host) -> Option<Vec<u8>> {
     let count_pos = buf.len();
     words(&mut buf, &[0]);
     let mut count = 0u32;
+    let strikes: std::collections::BTreeSet<_> = c.events().rev()
+        .take_while(|e| e.tick == w.tick())
+        .filter(|e| e.kind == EventKind::Strike && e.value > 0)
+        .map(|e| (e.town, e.other))
+        .collect();
     for army in c.campaigns() {
         let mut ranks = army.roster.iter().filter_map(|id| {
             let i = c.workers().binary_search_by_key(id, |a| a.id).ok()?;
@@ -162,6 +167,20 @@ pub(super) fn snapshot(host: &Host) -> Option<Vec<u8>> {
         let Some(a) = ranks.next() else {
             continue;
         };
+        let phase = match army.phase {
+            CampaignPhase::Muster => 0,
+            CampaignPhase::March => 1,
+            CampaignPhase::Hold => 2,
+            CampaignPhase::Return => 3,
+        };
+        let goal = if army.phase == CampaignPhase::Return {
+            let Some(home) = towns.get(army.origin.saturating_sub(1) as usize) else { continue; };
+            (home.x, home.y)
+        } else {
+            army.objective
+        };
+        let fighting = phase != 3 && (strikes.contains(&(army.origin, army.target))
+            || strikes.contains(&(army.target, army.origin)));
         words(
             &mut buf,
             &[
@@ -170,7 +189,12 @@ pub(super) fn snapshot(host: &Host) -> Option<Vec<u8>> {
                 a.x.into(),
                 a.y.into(),
                 1 + ranks.count() as u32,
-                army.first_contact.is_some() as u32,
+                fighting as u32,
+                phase,
+                goal.0.into(),
+                goal.1.into(),
+                army.food.into(),
+                army.cause as u32,
             ],
         );
         count += 1;
