@@ -232,6 +232,7 @@ pub enum Action {
     Rune(Rule, Stamp),
     ClearRune,
     ShepherdPull,
+    GuideWildlife,
     RuneOfChance,
     Aethermire,
     TideCall,
@@ -943,6 +944,7 @@ fn entries(category: Category, paused: bool, scene_page_ready: bool) -> Vec<Entr
                 .filter(move |_| scene_page_ready)
                 .map(|choice| (Select(Action::DeployField(choice)), choice.label())),
         )
+        .chain([(Select(Action::GuideWildlife), "Guide wildlife")])
         .collect(),
         Category::Towns => Culture::ALL
             .into_iter()
@@ -1186,6 +1188,12 @@ pub fn tool_info(action: Action) -> ToolInfo {
             name: "Shepherd Pull",
             category: Category::Life,
             effect: "Gently draws nearby wildlife toward the tapped tile.",
+            brushable: false,
+        },
+        Action::GuideWildlife => ToolInfo {
+            name: "Guide Wildlife",
+            category: Category::Life,
+            effect: "Choose one standard creature, then guide it through suitable adjacent tiles.",
             brushable: false,
         },
         Action::Afflict(_) => ToolInfo {
@@ -2346,6 +2354,7 @@ impl Hud {
             Rune(Rule::Parity, _) => "Rune parity",
             ClearRune => "Clear rune",
             ShepherdPull => "Shepherd pull",
+            GuideWildlife => "Guide wildlife",
             RuneOfChance => "Rune of chance",
             Aethermire => "Aethermire",
             TideCall => "Tide call",
@@ -2501,6 +2510,7 @@ impl Hud {
             Diplomacy(_) if self.diplomacy_origin.is_some() => "Tap second town",
             Diplomacy(_) => "Tap first town",
             Afflict(_) => "Tap a live creature",
+            GuideWildlife => "Pick wildlife, tap neighbors, tap it again to stop",
             DeployField(choice) => choice.hint(),
             Ward | ReleaseControl => "Tap boss part",
             Drive => "Tap calamity to steer",
@@ -3008,6 +3018,7 @@ impl Hud {
             }
             Action::ClearRune => ActionResult::RunesCleared(world.clear_runes()),
             Action::ShepherdPull => ActionResult::Pulled(godcraft::shepherd_pull(world, x, y)?),
+            Action::GuideWildlife => ActionResult::Rejected, // Live WorldUi owns the ID and journal.
             Action::RuneOfChance => ActionResult::Chance(godcraft::rune_of_chance(world, x, y)?),
             Action::Aethermire => ActionResult::Aethermire(world.cast_mire(x, y)?),
             Action::TideCall => ActionResult::Tide(world.cast_tide(self.tide_spec(x, y))?),

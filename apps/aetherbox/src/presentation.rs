@@ -1191,6 +1191,7 @@ pub struct WorldUi {
     layer: crate::political::PoliticalLayer,
     selected_town: Option<u32>,
     selected_boss: Option<u32>,
+    guided_wildlife: Option<u64>, // Transient touch selection, never part of a save.
     scene_page_ready: bool,
     frame_cpu_us: Option<u64>,
     start: std::time::Instant,
@@ -1209,6 +1210,7 @@ impl Default for WorldUi {
             layer: crate::political::PoliticalLayer::Off,
             selected_town: None,
             selected_boss: None,
+            guided_wildlife: None,
             scene_page_ready: false,
             frame_cpu_us: None,
             start: std::time::Instant::now(),
@@ -1589,6 +1591,69 @@ impl WorldUi {
         quads
     }
 
+    fn guide_wildlife(
+        &mut self,
+        state: &mut World,
+        journal: &mut crate::journal::Journal,
+        x: u16,
+        y: u16,
+    ) -> Tap {
+        use crate::{
+            bestiary::BestiaryError,
+            journal::{Command, JournalError},
+            WorldError,
+        };
+        if let Some(id) = self.guided_wildlife {
+            // Rebind the live position on every tap: autonomous motion or
+            // natural loss never lets the old tile move another creature.
+            if let Some(actor) = state.bestiary().get(id).filter(|actor| actor.health > 0) {
+                if (actor.x, actor.y) == (x, y) {
+                    self.guided_wildlife = None;
+                    self.record_outcome(true, "Wildlife guide released");
+                    return Tap::Consumed;
+                }
+                if u32::from(actor.x.abs_diff(x)) + u32::from(actor.y.abs_diff(y)) != 1 {
+                    self.record_outcome(false, "Tap a tile directly next to the guided creature");
+                    return Tap::Consumed;
+                }
+                let name = actor.kind.label();
+                return match journal.commit(state, Command::Relocate { id, x, y }) {
+                    Ok(receipt) => {
+                        self.record_outcome(true, format!("Guided {name} #{id} one tile"));
+                        Tap::Action(receipt)
+                    }
+                    Err(error) => {
+                        let why = match error {
+                            JournalError::World(WorldError::TraitRejected(BestiaryError::Unsuitable)) =>
+                                "That tile is not suitable for the guided creature",
+                            JournalError::World(WorldError::TraitRejected(BestiaryError::Occupied)) =>
+                                "The destination is full or occupied",
+                            JournalError::Limit => "This world's save cannot record another action",
+                            _ => "The creature could not move there",
+                        };
+                        self.record_outcome(false, why);
+                        Tap::Consumed
+                    }
+                };
+            }
+            self.guided_wildlife = None;
+            self.record_outcome(false, "That creature is no longer here · tap another standard creature");
+            return Tap::Consumed;
+        }
+        if let Some(id) = crate::hud::creature_target(state, x, y) {
+            if let Some(actor) = state.bestiary().get(id) {
+                self.guided_wildlife = Some(id);
+                self.record_outcome(
+                    true,
+                    format!("Guiding {} #{id} · tap an adjacent tile", actor.kind.label()),
+                );
+                return Tap::Consumed;
+            }
+        }
+        self.record_outcome(false, "Tap a live standard wildlife creature to guide it");
+        Tap::Consumed
+    }
+
     const LEGACY_POWER_GUIDANCE: &'static str =
         "This world uses legacy rules. Start a new world or Three Hearths to use this power.";
 
@@ -1612,7 +1677,11 @@ impl WorldUi {
         {
             self.last_outcome = None;
         }
-        match self.hud.tap(pane, point[0], point[1]) {
+        let hit = self.hud.tap(pane, point[0], point[1]);
+        if self.hud.selected() != Action::GuideWildlife {
+            self.guided_wildlife = None;
+        }
+        match hit {
             HudHit::Consumed => return Ok(Tap::Consumed),
             HudHit::Command(HudCommand::NextMigrant) => {
                 self.hud.choose_migrant(state, true);
@@ -1839,6 +1908,7 @@ impl WorldUi {
             }
             Action::Aethermire => Command::Aethermire { x, y },
             Action::ShepherdPull => Command::ShepherdPull { x, y },
+            Action::GuideWildlife => return Ok(self.guide_wildlife(state, journal, x, y)),
             Action::RuneOfChance => Command::RuneOfChance { x, y },
             Action::Diplomacy(_) => {
                 use crate::hud::DiplomacyTap;
@@ -2180,6 +2250,94 @@ mod citizen_projection_tests {
         ui.append_skyfront_aim(south, 64, camera, pane, 20, &mut out);
         assert!(!out.is_empty() && out.len() < 14);
         assert!(out.iter().all(|q| q.y1 <= ui.hud.backing_top(pane)));
+    }
+
+    #[test]
+    fn guide_wildlife_uses_exact_live_id_adjacent_habitat_and_cold_replay() {
+        use crate::{
+            bestiary::Kind,
+            hud::{Action, Category},
+            journal::{Command, Journal, Receipt},
+            Preset, Ruleset, Tool,
+        };
+        const PANE: [u16; 2] = [540, 720];
+        for ruleset in [Ruleset::V010, Ruleset::V020] {
+            let mut w = World::new_with_ruleset(4507, Preset::BoxWorld, 64, ruleset).unwrap();
+            let mut j = Journal::new_with_ruleset(4507, Preset::BoxWorld, 64, ruleset).unwrap();
+            let (col, row) = (12..28)
+                .flat_map(|y| (7..33).map(move |x| (x, y)))
+                .find(|&(x, y)| {
+                    (x - 1..=x + 2).all(|xx| {
+                        w.cell(xx, y).is_some_and(|c| Kind::VerdantStag.suitable(c))
+                    })
+                })
+                .expect("real contiguous native stag habitat");
+            let mut spawn = |x| {
+                let Receipt::Spawn(id) = j.commit(&mut w, Command::Spawn {
+                    x, y: row, kind: Kind::VerdantStag,
+                }).unwrap() else {
+                    panic!("expected a real wildlife individual");
+                };
+                id
+            };
+            let untouched = spawn(col - 1);
+            let guide = spawn(col);
+            j.commit(&mut w, Command::Terrain { x: col + 2, y: row, tool: Tool::Rain })
+                .unwrap();
+
+            let camera = Camera::fit(w.side(), PANE);
+            let origin = camera.origin(PANE);
+            let pitch = camera.pitch();
+            let tile = |x: u16, y: u16| [
+                origin[0] + (f32::from(x) + 0.5) * pitch,
+                origin[1] + (f32::from(y) + 0.5) * pitch,
+            ];
+            let mut ui = WorldUi::compact();
+            let life = ui.hud.category_center(PANE, Category::Life).unwrap();
+            assert_eq!(ui.tap(&mut w, &mut j, camera, PANE, life).unwrap(), Tap::Consumed);
+            for _ in 0..8 {
+                if let Some(button) = ui.hud.action_center(PANE, Action::GuideWildlife) {
+                    assert_eq!(ui.tap(&mut w, &mut j, camera, PANE, button).unwrap(), Tap::Consumed);
+                    break;
+                }
+                let next = ui.hud.next_page_center(PANE).unwrap();
+                assert_eq!(ui.tap(&mut w, &mut j, camera, PANE, next).unwrap(), Tap::Consumed);
+            }
+            assert_eq!(ui.hud.selected(), Action::GuideWildlife);
+
+            let saved = j.encode();
+            let initial = w.canonical_bytes().unwrap();
+            assert_eq!(ui.tap(&mut w, &mut j, camera, PANE, tile(col, row)).unwrap(), Tap::Consumed);
+            assert_eq!(ui.guided_wildlife, Some(guide));
+            assert!(ui.last_outcome().is_some_and(|o| o.accepted));
+            assert_eq!(ui.tap(&mut w, &mut j, camera, PANE, tile(col + 1, row + 1)).unwrap(), Tap::Consumed);
+            assert!(ui.last_outcome().is_some_and(|o| !o.accepted));
+            assert_eq!(j.encode(), saved);
+            assert_eq!(w.canonical_bytes().unwrap(), initial);
+
+            // Use the original active touch route and native accepted receipt.
+            assert_eq!(ui.tap(&mut w, &mut j, camera, PANE, tile(col + 1, row)).unwrap(),
+                Tap::Action(Receipt::Relocated));
+            assert_eq!(w.bestiary().get(guide).unwrap().x, col + 1);
+            assert_eq!(w.bestiary().get(untouched).unwrap().x, col - 1);
+            assert_eq!(w.bestiary().individuals().count(), 2);
+            assert_eq!(j.encode().len(), saved.len() + 32);
+            let moved = j.encode();
+            let moved_world = w.canonical_bytes().unwrap();
+
+            assert_eq!(ui.tap(&mut w, &mut j, camera, PANE, tile(col + 2, row)).unwrap(), Tap::Consumed);
+            assert!(ui.last_outcome().is_some_and(|o| !o.accepted && o.summary.contains("not suitable")));
+            assert_eq!(ui.tap(&mut w, &mut j, camera, PANE, tile(col + 1, row)).unwrap(), Tap::Consumed);
+            assert_eq!(ui.guided_wildlife, None);
+            assert_eq!(j.encode(), moved);
+            assert_eq!(w.canonical_bytes().unwrap(), moved_world);
+
+            let (cj, cw) = Journal::reopen(&moved).unwrap();
+            assert_eq!(cj.encode(), moved);
+            assert_eq!(cw.canonical_bytes().unwrap(), moved_world);
+            assert_eq!(cw.bestiary().get(guide).unwrap().x, col + 1);
+            assert_eq!(WorldUi::compact().guided_wildlife, None);
+        }
     }
 
     #[test]
