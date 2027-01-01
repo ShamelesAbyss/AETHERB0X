@@ -67,6 +67,20 @@ impl Civilizations {
     pub fn known_pairs(&self) -> usize {
         self.councils.contacts.len()
     }
+    // A clear water line alone is insufficient. Both harbors need a
+    // living watch at the hall or one step away to exchange signals.
+    pub(crate) fn exchange_signals(&mut self, a: Town, b: Town) {
+        if [a, b].into_iter().all(|town| {
+            self.workers.iter().any(|w| {
+                w.town == town.id
+                    && w.hp > 0
+                    && distance((w.x, w.y), (town.x, town.y)) <= 1
+                    && !self.worker_away(w.id)
+            })
+        }) {
+            self.councils.contacts.insert(pair(a.id, b.id));
+        }
+    }
     pub(super) fn report_founding(&mut self,origin:u32,child:u32){
         self.councils.contacts.insert(pair(origin,child));
     }

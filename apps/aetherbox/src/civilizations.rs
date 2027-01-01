@@ -667,7 +667,7 @@ pub struct Voyage {
 pub(crate) fn navigable(c: &EntropyCell) -> bool {
     c.water_mu >= 160 && c.ice_mu < 64 && c.lava_mu == 0 && !c.burning
 }
-fn sea_route(
+pub(crate) fn sea_route(
     side: u16,
     from: Tile,
     to: Tile,

@@ -200,7 +200,8 @@ impl World {
         self.realms.capitals = seats;
     }
 
-    pub(super) fn has_harbor(&self, x: u16, y: u16) -> bool {
+    /// A shoreline site touches at least one cell a ship can actually enter.
+    pub fn has_harbor(&self, x: u16, y: u16) -> bool {
         [(1i16, 0i16), (0, 1), (-1, 0), (0, -1)]
             .into_iter()
             .any(|(dx, dy)| {
@@ -214,6 +215,39 @@ impl World {
                         .cell(i, j)
                         .is_some_and(|c| super::civilizations::navigable(&c))
             })
+    }
+
+    /// Can two shores see each other's signal fires across open water?
+    /// Signals can cross shoals but cannot pass through a headland. A
+    /// captain must independently find a navigable route around shallows.
+    pub fn harbor_sight(&self, a: (u16, u16), b: (u16, u16)) -> bool {
+        let ((x, y), (u, v)) = (a.min(b), a.max(b));
+        if u >= self.side() || y.max(v) >= self.side() {
+            return false;
+        }
+        let dx = u - x;
+        let span = dx + y.abs_diff(v);
+        if !(2..=20).contains(&span)
+            || ![a, b].into_iter().all(|(x, y)| {
+                self.cell(x, y).is_some_and(|c| {
+                    c.material.is_solid()
+                        && c.water_mu <= 32
+                        && c.lava_mu == 0
+                        && c.ice_mu == 0
+                        && !c.burning
+                })
+            })
+        {
+            return false;
+        }
+        (1..span).all(|step| {
+            let east = (step * dx + span / 2) / span;
+            let lat = step - east;
+            let row = if y > v { y - lat } else { y + lat };
+            self.cell(x + east, row)
+                .is_some_and(|c| c.water_mu > 32 && c.ice_mu < 64 && !c.burning && c.lava_mu == 0)
+        }) && super::civilizations::sea_route(self.side(), (x, y), (u, v), &|i, j| self.cell(i, j))
+            .is_some()
     }
 
     // Survey short crossings on the line of a blocked trade route. Building
@@ -283,6 +317,16 @@ impl World {
 
     fn council_dispatch(&mut self, tick: u64, a: Town, towns: &[Town]) {
         let turn = ((tick / 8 - 1) / 4) as usize;
+        if self.preset.is_forged() && self.has_harbor(a.x, a.y) {
+            for &b in towns {
+                if b.id != a.id
+                    && !self.civilizations.knows(a.id, b.id)
+                    && self.harbor_sight((a.x, a.y), (b.x, b.y))
+                {
+                    self.civilizations.exchange_signals(a, b);
+                }
+            }
+        }
         let mut others: Vec<_> = towns
             .iter()
             .copied()
@@ -302,6 +346,19 @@ impl World {
                 .collect();
             ports.sort_by_key(|p| p.food / u16::from(p.residents));
             for p in ports.into_iter().take(4) {
+                // A surplus port and an established trading partner can
+                // agree to supply by sea without first completing two land
+                // caravans. A signal does not create a treaty at first sight.
+                if self.preset.is_forged()
+                    && self.civilizations.accord(a.id, p.id) == Some(Accord::None)
+                    && self.civilizations.relation(a.id, p.id) == Some(Relation::Trade)
+                    && self.protector_of(a.id).is_none()
+                    && self.protector_of(p.id).is_none()
+                    && a.food / u16::from(a.residents) > p.food / u16::from(p.residents) + 1
+                    && self.harbor_sight((a.x, a.y), (p.x, p.y))
+                {
+                    let _ = self.decree(a.id, p.id, Decree::Alliance);
+                }
                 if self.civilizations.accord(a.id, p.id) == Some(Accord::Alliance)
                     && a.food / u16::from(a.residents) > p.food / u16::from(p.residents) + 1
                     && self.launch_supply(a.id, p.id).is_ok()
@@ -386,4 +443,109 @@ impl World {
     }
 }
 
-crate::civilizations::freezer::fields!(Realms { capitals, pressure, protectorates });
+crate::civilizations::freezer::fields!(Realms {
+    capitals,
+    pressure,
+    protectorates
+});
+
+#[cfg(test)]
+mod beacons {
+    use super::*;
+    use crate::{civilizations::Culture, Preset};
+    use eidolith::entropy::{EntropyCell, EntropyMaterial};
+
+    fn harbor(preset: Preset) -> World {
+        let mut w = World::new_dominion(42, preset, 64, false, true).unwrap();
+        for x in 12..=31 {
+            w.surface
+                .set_cell(
+                    x,
+                    20,
+                    EntropyCell {
+                        material: EntropyMaterial::Soil,
+                        water_mu: if matches!(x, 12 | 24 | 31) { 0 } else { 320 },
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        }
+        w.found(Culture::Dawnfolk, 12, 20).unwrap();
+        w.found(Culture::Verdant, 24, 20).unwrap();
+        w
+    }
+
+    #[test]
+    fn occupied_ports_require_open_water_and_do_not_rewrite_historical_laws() {
+        let mut w = harbor(Preset::BlankCanvas);
+        let mut old = harbor(Preset::Watershed);
+        for world in [&w, &old] {
+            assert!(world.harbor_sight((12, 20), (24, 20)));
+            assert!(world.harbor_sight((24, 20), (12, 20)));
+            assert!(!world.harbor_sight((12, 20), (31, 20)));
+            assert!(!world.harbor_sight((12, 20), (33, 20)));
+            assert!(!world.harbor_sight((12, 20), (64, 20)));
+            assert!(!world.civilizations().knows(1, 2));
+        }
+        old.advance_realms(8);
+        assert!(!old.civilizations().knows(1, 2));
+        let clear = w.cell(18, 20).unwrap();
+        for obstruction in [
+            EntropyCell {
+                water_mu: 0,
+                ..clear
+            },
+            EntropyCell {
+                water_mu: 159,
+                ..clear
+            },
+            EntropyCell {
+                ice_mu: 64,
+                ..clear
+            },
+            EntropyCell {
+                burning: true,
+                ..clear
+            },
+            EntropyCell {
+                lava_mu: 1,
+                ..clear
+            },
+        ] {
+            w.surface.set_cell(18, 20, obstruction).unwrap();
+            assert!(!w.harbor_sight((12, 20), (24, 20)));
+            w.advance_realms(8);
+            assert!(!w.civilizations().knows(1, 2));
+        }
+        for x in 17..=19 {
+            w.surface.set_cell(x, 19, clear).unwrap();
+        }
+        // A land spit blocks signals, even when a boat can go around it.
+        w.surface
+            .set_cell(
+                18,
+                20,
+                EntropyCell {
+                    water_mu: 0,
+                    ..clear
+                },
+            )
+            .unwrap();
+        assert!(!w.harbor_sight((12, 20), (24, 20)));
+        w.surface
+            .set_cell(
+                18,
+                20,
+                EntropyCell {
+                    water_mu: 159,
+                    ..clear
+                },
+            )
+            .unwrap();
+        assert!(w.harbor_sight((12, 20), (24, 20)));
+        w.advance_realms(8);
+        assert!(w.civilizations().knows(1, 2));
+        assert_eq!(w.civilizations().accord(1, 2), Some(Accord::None));
+        assert!(w.civilizations().voyages().is_empty());
+    }
+}

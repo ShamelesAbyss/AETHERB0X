@@ -53,13 +53,14 @@ fn components(land: &[bool], n: usize) -> (Vec<usize>, Vec<usize>) {
 }
 struct Site {
     i: usize,
+    port: bool,
     base: i32,
     grove: i32,
     ridge: i32,
     water: i32,
     heat: i16,
 }
-fn settle(w: &mut World, j: &mut Journal) -> Option<()> {
+fn settle(w: &mut World, j: &mut Journal, family: Preset) -> Option<()> {
     let n = w.side() as usize;
     let key = mix(w.seed() ^ SITES);
     let cells: Vec<_> = (0..n * n)
@@ -83,7 +84,14 @@ fn settle(w: &mut World, j: &mut Journal) -> Option<()> {
     let mut sites = Vec::new();
     let mut local = Vec::with_capacity(25);
     for (i, c) in cells.iter().enumerate() {
-        if !dry[i] || areas[basin[i]] < 20 || c.vegetation_mu < 65 {
+        if !dry[i] || areas[basin[i]] < 20 {
+            continue;
+        }
+        // A dry beach can support a hall if there is real food and wood
+        // on foot behind it. Shallow water alone does not qualify as a port.
+        let (x, y) = at(i, n);
+        let port = w.has_harbor(x, y);
+        if !port && c.vegetation_mu < 65 {
             continue;
         }
         // Count resources on foot. A grove across the inlet is out of reach.
@@ -134,12 +142,37 @@ fn settle(w: &mut World, j: &mut Journal) -> Option<()> {
             + (mix(key ^ i as u64) % 32) as i32;
         sites.push(Site {
             i,
+            port,
             base,
             grove,
             ridge,
             water,
             heat: c.temp_d10,
         });
+    }
+    // A visible, habitable shore makes a better landing than an isolated
+    // beach. Survey nearby sites only. This confers no knowledge or pact.
+    let mut ports = vec![false; n * n];
+    for s in &sites {
+        ports[s.i] = s.port;
+    }
+    let mut straits = std::collections::BTreeMap::<usize, Vec<usize>>::new();
+    for s in sites.iter().filter(|s| s.port) {
+        let (x, y) = at(s.i, n);
+        let last = n as u16 - 1;
+        for v in y..=(y + 20).min(last) {
+            let radius = 20 - (v - y);
+            for u in x.saturating_sub(radius)..=(x + radius).min(last) {
+                let k = v as usize * n + u as usize;
+                if k <= s.i || !ports[k] || basin[k] == basin[s.i] || x.abs_diff(u) + v - y < 7 {
+                    continue;
+                }
+                if w.harbor_sight((x, y), (u, v)) {
+                    straits.entry(s.i).or_default().push(k);
+                    straits.entry(k).or_default().push(s.i);
+                }
+            }
+        }
     }
     let mut peoples = Culture::ALL.to_vec();
     if key % 3 != 0 || n > 64 {
@@ -185,7 +218,23 @@ fn settle(w: &mut World, j: &mut Journal) -> Option<()> {
                 0
             };
             let spread = d.map_or(0, |k| (k.min(14) * 6) - (k - 25).max(0));
-            let score = s.base + affinity + contact + spread + (mix(salt ^ s.i as u64) % 34) as i32;
+            let shore = if s.port {
+                let coast = match family {
+                    Preset::ShatteredSeas | Preset::RiftCoast => 17,
+                    Preset::WanderingContinents | Preset::DrownedCrown => 9,
+                    _ => 3,
+                };
+                coast
+                    + match straits.get(&s.i) {
+                        Some(peers) if peers.iter().any(|&k| occupied[k]) => 89,
+                        Some(_) => 55,
+                        None => 0,
+                    }
+            } else {
+                0
+            };
+            let score =
+                s.base + affinity + contact + shore + spread + (mix(salt ^ s.i as u64) % 34) as i32;
             choices.push((score, s.i));
         }
         // Only command acceptance can found a realm. The live territorial
@@ -318,7 +367,7 @@ pub(super) fn prepare(seed: u64, flags: u32, side: u32) -> Option<(World, Journa
     let mut journal =
         Journal::new_dominion(seed, preset, side as u16, peaceful, independent).ok()?;
     if populated {
-        settle(&mut world, &mut journal)?;
+        settle(&mut world, &mut journal, preset)?;
     }
     let _ = world.take_sound_events();
     Some((world, journal))

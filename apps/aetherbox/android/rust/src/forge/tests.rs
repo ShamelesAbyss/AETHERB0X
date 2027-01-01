@@ -121,6 +121,56 @@ fn animals_and_families_share_a_live_checkpoint() {
     w.take_sound_events();
     resume(&w, &j);
 }
+
+#[test]
+fn island_trade_moves_real_cargo_and_returns_the_sailor() {
+    use aetherbox::civilizations::{MaritimeKind, VoyagePurpose};
+    let (mut w, mut j) = prepare(HIGH, 0x270a, 64).unwrap();
+    assert_eq!(w.civilizations().known_pairs(), 0);
+    let mut trip = None;
+    let mut delivered = false;
+    for tick in 1..=192 {
+        j.advance(&mut w).unwrap();
+        let civ = w.civilizations();
+        for e in civ.maritime_events().rev().take_while(|e| e.tick == tick) {
+            if e.purpose != VoyagePurpose::Supply {
+                continue;
+            }
+            let identity = (e.origin, e.destination, e.passenger);
+            if trip.is_none() && e.kind == MaritimeKind::Launched {
+                let tile = |id| {
+                    let t = civ.towns().iter().find(|t| t.id == id).unwrap();
+                    t.y as usize * 64 + t.x as usize
+                };
+                // Even granting every dry tile as walkable, no path joins these halls.
+                let land: Vec<_> = (0..64 * 64)
+                    .map(|i| {
+                        let (x, y) = at(i, 64);
+                        w.cell(x, y).unwrap().water_mu <= 32
+                    })
+                    .collect();
+                let (labels, _) = components(&land, 64);
+                let (a, b) = (tile(e.origin), tile(e.destination));
+                if land[a] && land[b] && labels[a] != labels[b] {
+                    assert!(civ.knows(e.origin, e.destination));
+                    assert!(e.cargo_food > 0);
+                    trip = Some(identity);
+                }
+            }
+            if trip == Some(identity) {
+                match e.kind {
+                    MaritimeKind::Delivered => {
+                        assert!(e.cargo_food > 0);
+                        delivered = true;
+                    }
+                    MaritimeKind::Returned if delivered => return,
+                    _ => {}
+                }
+            }
+        }
+    }
+    panic!("missing completed inter-island supply run, trip={trip:?}, delivered={delivered}");
+}
 #[test]
 #[ignore = "local multi-scale gameplay qualification"]
 fn survey_installed_atlas() {
@@ -181,5 +231,68 @@ fn survey_installed_atlas() {
             w.take_sound_events();
             resume(&w, &j);
         }
+    }
+}
+
+// Run with --ignored --nocapture --test-threads=1. Use the actual installer,
+// then advance the journal without player orders. Keep quiet harbors in the log.
+#[test]
+#[ignore = "serial survey of autonomous maritime contact"]
+fn survey_forged_harbors() {
+    use aetherbox::civilizations::{MaritimeKind, VoyagePurpose};
+    for (flags, seed) in [
+        (0x270a, 0),
+        (0x270a, 3),
+        (0x270a, 14),
+        (0x270a, HIGH),
+        (0x270e, 7),
+        (0x270c, 1),
+        (0x270b, 4),
+        (0x270d, 9181),
+    ] {
+        let (mut w, mut j) = prepare(seed, flags, 64).unwrap();
+        let ports = |w: &World| {
+            w.civilizations()
+                .towns()
+                .iter()
+                .filter(|t| t.residents > 0 && w.has_harbor(t.x, t.y))
+                .count()
+        };
+        let opening = ports(&w);
+        let (mut launched, mut delivered, mut returned, mut food) = (0, 0, 0, 0u32);
+        let mut migrants = 0;
+        let mut first = None;
+        for tick in 1..=768 {
+            j.advance(&mut w).unwrap();
+            for e in w
+                .civilizations()
+                .maritime_events()
+                .rev()
+                .take_while(|e| e.tick == tick)
+            {
+                match e.kind {
+                    MaritimeKind::Launched => {
+                        launched += 1;
+                        migrants += usize::from(e.purpose == VoyagePurpose::Migration);
+                        first.get_or_insert((tick, e.origin, e.destination, e.purpose));
+                    }
+                    MaritimeKind::Delivered => {
+                        assert_eq!(e.purpose, VoyagePurpose::Supply);
+                        delivered += 1;
+                        food += u32::from(e.cargo_food);
+                    }
+                    MaritimeKind::Returned => returned += 1,
+                    _ => {}
+                }
+            }
+            if first.is_some_and(|(t, ..)| tick == t) {
+                w.take_sound_events();
+                resume(&w, &j);
+            }
+        }
+        eprintln!(
+            "WFA maritime flags={flags:x} seed={seed} side=64 ticks={} ports={opening}->{} contacts={} launches={launched} migrations={migrants} deliveries={delivered} food={food} returns={returned} first={first:?}",
+            w.tick(), ports(&w), w.civilizations().known_pairs()
+        );
     }
 }
