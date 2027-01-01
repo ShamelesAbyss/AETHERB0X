@@ -1,6 +1,6 @@
 # Worldforge field observations
 
-These observations describe development revision `3abe76da2185a258221569ecbbcf6dc5ae4b3fca`. They predate the later ecology lens and harbor work. All six terrains use the ordinary inhabited setup. None of the counts include ambient sprites or the separate mass-population stress fixture.
+The initial observations describe development revision `3abe76da2185a258221569ecbbcf6dc5ae4b3fca`. They predate the later ecology lens and harbor work. All six terrains use the ordinary inhabited setup. None of the counts include ambient sprites or the separate mass-population stress fixture.
 
 ## Twenty turns of the atlas
 
@@ -42,3 +42,19 @@ In a second Shattered Seas trial, 49 ordinary Sunbarrow edits changed one inhabi
 A separate host test checked six recipes at each of 64, 96, 128 and 256 tiles per side. It ran 240, 24, 24 and 8 ticks respectively. On the largest maps the final Bestiary held 912–1,681 individuals. Checkpoint restores took 228–257 ms on this host. The short 256-tile trials cannot establish sustained play, battery life or long-world recovery times.
 
 The 10,000-actor exercise used the separate mass scheduler. It does not describe the normal wildlife density, the number of citizens or Android performance.
+
+## Through the canopy
+
+<p><img width="49%" src="wildlife.png" alt="High contrast map with wildlife in white and two low-energy rings in amber"><img width="49%" src="dense.png" alt="The same archipelago with only the densest vegetation highlighted"></p>
+
+On Android 15 with SwiftShader, revision f80cbbb opened Caeurth with 37 creatures. Map → Ecology showed 43 by tick 61. Two Abyss Shoal individuals had less than 200 energy. Changing the viewport from 864 × 1728 to 1024 × 1000 kept the census and all five habitat totals identical. The Dense filter isolated 570 of 4,096 tiles. Show all restored the complete palette. By tick 107 there were 45 living creatures and five losses. The two most recent observations were two ticks apart, and 13 surviving individuals had changed tiles.
+
+The map follows Bestiary identities only. Hollow circles mark previous observations without guessing the route. At this revision a paused contrast change cleared the movement summary. The subsequent fix reuses the sample when the census, energy, positions and losses agree. The JVM regression covers both an identical refresh and an edited sample.
+
+## A sailor comes home
+
+A later Windows host experiment on e3db767 changed how a staffed port can make contact across water. In Shattered Seas with seed 13762283057876645407, the Stonekin court at (32, 5) sent a sailor to the Dawnfolk at (26, 3). The voyage began at tick 56, twelve units of food arrived at tick 66 and the sailor returned at tick 76. The two shores had no connecting dry route.
+
+With the same player settings and no orders after creation, eight 64 × 64 trials of 768 ticks each had previously produced no voyages. After the change the survey counted 95 launches including five migrations, 88 deliveries of 1,056 food in total, and 85 returns. Some ships were still away at the end. Shattered Seas seeds 3, 14 and 13762283057876645407 and Wandering Continents seed 1 saw departures. Shattered Seas 0, Rift Coast 7, Drowned Crown 4 and River Kingdoms 9181 stayed quiet.
+
+The survey is available as the ignored Android host test `forge::tests::survey_forged_harbors`. It checks both full replay and local checkpoint continuation at the first launch in each active world. Earlier temporary Worldforge checkpoints use different council rules. A portable history can replay its recorded commands without using those cached frames. Private anchors have their own format.
