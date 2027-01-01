@@ -631,7 +631,7 @@ mod tests {
         for y in 23..=29 {
             for x in 22..=28 {
                 if x % 2 == 0 {
-                    streets.ground.insert((x, y), (F::Barley, 1.));
+                    streets.ground.insert((x, y), (F::Barley, 1., None));
                 } else {
                     streets.roofs.insert((x, y));
                 }

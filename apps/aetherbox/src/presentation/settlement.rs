@@ -166,14 +166,14 @@ pub(super) fn townscape(
     let towns: BTreeMap<_, _> = civ
         .towns()
         .iter()
-        .map(|t| (t.id, (t.culture, civ.is_fortified(t.id))))
+        .map(|t| (t.id, (t.culture, civ.is_fortified(t.id), architecture::style(state.seed(), t.x, t.y))))
         .collect();
     let pitch = window.map_or(32., |w| w.pitch);
     for &site in civ.buildings() {
         if window.is_some_and(|w| !w.sees(site.x, site.y)) {
             continue;
         }
-        let Some(&(culture, fort)) = towns.get(&site.town) else {
+        let Some(&(culture, fort, origin)) = towns.get(&site.town) else {
             continue;
         };
         let occupied = civ.population(site.town) > 0;
@@ -204,7 +204,12 @@ pub(super) fn townscape(
             feet: [f32::from(site.x) + 0.5, f32::from(site.y) + 0.88],
             size_tiles: size,
             facing_left: false,
-            tint: architecture::climate(cell, h, lit && occupied),
+            tint: {
+                let tint = architecture::climate(cell, h, lit && occupied);
+                if occupied && site.stage.is_none() && !cell.is_some_and(|c| c.burning) {
+                    architecture::regional(tint, origin)
+                } else { tint }
+            },
             stable_id: id,
         });
         // Chimney positions correspond to the roof variant. A cold hearth
@@ -263,14 +268,22 @@ pub(super) fn townscape(
 pub(crate) struct Streets {
     pub plots: Vec<eidolith::lumen_aion::LumenQuadInstance>,
     pub surface_phase: f32,
-    pub ground: BTreeMap<Tile, (F, f32)>,
+    pub ground: BTreeMap<Tile, (F, f32, Option<Culture>)>,
     pub roofs: BTreeSet<Tile>,
     pub architecture: BTreeMap<u64, architecture::Detail>,
     pub gear: BTreeMap<u64, Gear>,
     pub uniforms: BTreeMap<u64, super::figures::Look>,
 }
 
-fn join(lanes: &mut BTreeMap<Tile, (usize, u16)>, a: Tile, b: Tile, passes: u16) {
+#[derive(Default)]
+struct Junction {
+    mask: usize,
+    load: u16,
+    // Greatest civic use wins a shared junction, smaller town ID breaks ties.
+    works: Option<(u16, std::cmp::Reverse<u32>)>,
+}
+
+fn join(lanes: &mut BTreeMap<Tile, Junction>, a: Tile, b: Tile, passes: u16, town: Option<u32>) {
     if passes == 0 || u32::from(a.0.abs_diff(b.0)) + u32::from(a.1.abs_diff(b.1)) != 1 {
         return;
     }
@@ -284,9 +297,12 @@ fn join(lanes: &mut BTreeMap<Tile, (usize, u16)>, a: Tile, b: Tile, passes: u16)
         (1, 4)
     };
     for (p, bit) in [(a, ab), (b, ba)] {
-        let (mask, load) = lanes.entry(p).or_default();
-        *mask |= bit;
-        *load = (*load).max(passes);
+        let j = lanes.entry(p).or_default();
+        j.mask |= bit;
+        j.load = j.load.max(passes);
+        if let Some(id) = town {
+            j.works = j.works.max(Some((passes, std::cmp::Reverse(id))));
+        }
     }
 }
 
@@ -354,7 +370,7 @@ impl Streets {
             return streets;
         }
         let mut lanes = BTreeMap::new();
-        let mut add = |a: Tile, b: Tile, n: u16| {
+        let mut add = |a: Tile, b: Tile, n: u16, town: Option<u32>| {
             if !window.sees(a.0, a.1) && !window.sees(b.0, b.1) {
                 return;
             }
@@ -370,26 +386,30 @@ impl Streets {
             };
             if let (Some(from), Some(to)) = (land(a), land(b)) {
                 if from.elevation_cm.abs_diff(to.elevation_cm) <= 145 {
-                    join(&mut lanes, a, b, n);
+                    join(&mut lanes, a, b, n, town);
                 }
             }
         };
         for lane in civ.lanes() {
-            add(lane.from, lane.to, lane.passes);
+            add(lane.from, lane.to, lane.passes, Some(lane.town));
         }
         if let Some(traffic) = state.road_trails() {
             for edge in traffic
                 .edges()
                 .filter(|e| e.passes >= crate::road_art::MIN_TRAFFIC)
             {
-                add(edge.from, edge.to, edge.passes);
+                add(edge.from, edge.to, edge.passes, None);
             }
         }
-        for (tile, (mask, n)) in lanes {
-            let wear = 0.17 + f32::from(n.min(12)) * 0.068;
-            streets
-                .ground
-                .insert(tile, (F::ALL[F::Lane1 as usize + mask - 1], wear));
+        for (tile, junction) in lanes {
+            let wear = 0.17 + f32::from(junction.load.min(12)) * 0.068;
+            let stone = junction.works.and_then(|(_, std::cmp::Reverse(id))| {
+                civ.towns().get(id.checked_sub(1)? as usize)
+                    .filter(|town| town.id == id && town.residents > 0)
+                    .map(|town| town.culture)
+            });
+            let frame = F::ALL[F::Lane1 as usize + junction.mask - 1];
+            streets.ground.insert(tile, (frame, wear, stone));
         }
         for f in civ.fields().iter().filter(|s| window.sees(s.x, s.y)) {
             let Some(c) = state.cell(f.x, f.y) else {
@@ -404,7 +424,7 @@ impl Streets {
                 9..=68 => F::Sprouts,
                 _ => F::Barley,
             };
-            streets.ground.insert((f.x, f.y), (crop, 1.));
+            streets.ground.insert((f.x, f.y), (crop, 1., None));
         }
         streets
     }
@@ -540,17 +560,24 @@ mod tests {
     fn lanes_join_real_passages_only_and_reversals_do_not_double_draw() {
         let mut map = BTreeMap::new();
         let a = (32, 20);
-        join(&mut map, a, (30, 20), 2);
-        join(&mut map, a, (33, 21), 4);
-        join(&mut map, a, (33, 20), 0);
+        join(&mut map, a, (30, 20), 2, Some(1));
+        join(&mut map, a, (33, 21), 4, Some(1));
+        join(&mut map, a, (33, 20), 0, Some(1));
         assert!(map.is_empty());
         for b in [(32, 19), (32, 21), (33, 20)] {
-            join(&mut map, a, b, 1);
-            join(&mut map, b, a, 7);
+            join(&mut map, a, b, 1, Some(5));
+            join(&mut map, b, a, 7, Some(3));
         }
         assert_eq!(map.len(), 4);
-        assert_eq!(map[&a], (7, 7));
-        assert_eq!(map[&(33, 20)], (8, 7));
+        assert_eq!((map[&a].mask, map[&a].load), (7, 7));
+        let east = (33, 20);
+        assert_eq!((map[&east].mask, map[&east].load), (8, 7));
+        join(&mut map, a, east, 7, Some(2));
+        join(&mut map, a, east, 7, Some(4));
+        join(&mut map, east, a, 12, None);
+        assert_eq!(map[&a].works, Some((7, std::cmp::Reverse(2))));
+        assert_eq!(map[&east].works, map[&a].works);
+        assert_eq!(map[&a].load, 12);
     }
     #[test]
     fn distinct_site_stages_occupancy_and_fortification() {

@@ -678,14 +678,14 @@ pub(crate) fn build_studio_frame_with_relief(
     if let Some(streets) = detail.streets {
         // Civic and player-tended plots are both below living actors.
         ground.extend(streets.plots.iter().copied().take(10_750usize.saturating_sub(ground.len())));
-        for (&(x,y), &(key,alpha)) in &streets.ground {
+        for (&(x,y), &(key,alpha,stone)) in &streets.ground {
             if ground.len() >= 10_750 { break; }
             let l=origin[0]+f32::from(x)*pitch;
             let t=origin[1]+f32::from(y)*pitch;
             if let Some(q) = (Drawing {
                 bounds:[l,t,l+pitch,t+pitch],
                 uv:atlas.uv(key),
-                color:architecture::paving(key, alpha, grid.get(x, y)),
+                color:architecture::paving(key, alpha, grid.get(x, y), stone),
             }).clipped(pane) { ground.push(q); }
         }
     }
