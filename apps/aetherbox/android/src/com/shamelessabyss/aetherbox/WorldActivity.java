@@ -426,14 +426,15 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private void showWorldControls() {
         if(storagePending||studioOpen||destroyed||!foreground)return;
         new AlertDialog.Builder(this).setTitle("World")
-                .setItems(new String[]{"New world or starter scenario","Save current world","Load saved world","Fit whole map","Export world backup…","Import world backup as new slot…"},
+                .setItems(new String[]{"New world","Starter worlds…","Save current world","Load saved world","Fit whole map","Export world backup…","Import world backup as new slot…"},
                         (d,index)->{
                             if(index==0)showNewWorld();
-                            else if(index==1)requestStorage(null);
-                            else if(index==2)showWorldShelf();
-                            else if(index==3)postInput(4,0,0,1);
-                            else if(index==4)exportWorldBackup();
-                            else if(index==5)chooseWorldBackup();
+                            else if(index==1)showStarterWorlds();
+                            else if(index==2)requestStorage(null);
+                            else if(index==3)showWorldShelf();
+                            else if(index==4)postInput(4,0,0,1);
+                            else if(index==5)exportWorldBackup();
+                            else if(index==6)chooseWorldBackup();
                         }).setNegativeButton("Close",null).show();
     }
 

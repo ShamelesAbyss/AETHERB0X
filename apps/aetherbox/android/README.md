@@ -224,7 +224,7 @@ that copy. The current world and existing slots are not overwritten. Larger
 or older worlds may take longer to validate; private checkpoint data is not
 accepted, and the existing replay limits still apply.
 
-### Waterline brush (post-v0.2.0 development)
+### Waterline brush (post-v0.2.1 development)
 
 With **Brush drag** on, select **Rain** or **Dryspell** in Weather and drag
 one finger to affect individual tiles along the stroke at the selected
@@ -233,3 +233,12 @@ affects at most 24 distinct tiles and applies on release. Pinching, a
 surface change, or dragging into the power drawer cancels the pending
 stroke. The result distinguishes tiles actually changed from accepted
 commands recorded in the journal. No new save format is required.
+
+### World creation bridge regression
+
+Run `python3 apps/aetherbox/android/tests/test_jni_new_world.py` from the
+repository root with a C++17 compiler. This compiles the production JNI
+new-world entry with owner/renderer doubles. It checks that flagged regular
+worlds and Three Hearths reach the Rust owner unchanged, and refuses invalid
+requests and failed atlas uploads without replacing the active world. Rust
+host tests exercise actual creation; this check is not an Android device run.
