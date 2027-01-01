@@ -689,6 +689,37 @@ fn append_worker(
             "\nWorker #{} · Town #{}\nHealth: {}  ·  Actual job: {:?}\n",
             worker.id, worker.town, worker.hp, worker.job);
     }
+    if civ.is_frontier() {
+        use aetherbox::civilizations::{CivicRole,Job};
+        if let Some((target,commander))=civ.campaign_role(worker.id) {
+            if let Some(army)=civ.campaigns().iter().find(|a|a.roster.contains(&worker.id)){
+                let role=if commander{"Standard bearer"}else{"Soldier"};
+                let _=writeln!(out,"{role} · {:?} · Town #{target} ({}, {})\n{} · ordered by #{}\n{} of {} mustered · {} provisions",army.phase,
+                    army.objective.0,army.objective.1,army.cause.label(),army.ruler,army.roster.len(),army.mustered,army.food);
+            }
+        } else if let Some(task)=civ.task(worker.id){
+            let reason=match task.role{
+                CivicRole::Deliver=>"Returning supplies to storage",
+                CivicRole::Build=>"Completing a paid building",
+                CivicRole::Tend=>"Tending the town’s fields",
+                CivicRole::Rest=>"Resting",
+                CivicRole::Gather=>match task.job{
+                    Job::Fell=>"Cutting timber",
+                    Job::Quarry=>"Quarrying stone",
+                    Job::Forage=>"Gathering food",
+                    Job::Patrol=>"Watching the border",
+                    Job::Rest=>"Resting",
+                }
+            };
+            let _=writeln!(out,"{reason} · heading to {}, {}",task.target.0,task.target.1);
+            if let Some((wood,stone))=civ.build_load(worker.id){
+                let _=writeln!(out,"Carrying {wood} timber and {stone} stone");
+            }else if task.units>0 {
+                let cargo=match task.job{Job::Fell=>"timber",Job::Quarry=>"stone",_=>"food"};
+                let _=writeln!(out,"Carrying {} {cargo}",task.units);
+            }
+        }
+    }
     if let Some(intent) = intent {
         let _ = writeln!(out, "CORTEX proposed intent: {intent:?}");
     } else {
@@ -849,6 +880,11 @@ fn inspection_subject(world:&World, anchor_x:u16, anchor_y:u16, watched:Option<I
                 }
                 if let Some(lord)=world.protector_of(town.id){
                     let _=writeln!(out,"Hall held by town #{lord}");
+                }
+                for army in civ.campaigns().iter().filter(|a|a.origin==town.id || a.target==town.id) {
+                    let _=writeln!(out,"#{from} → #{to} · {reason} · {phase:?}\nOrdered by #{ruler} · {n} soldiers · {food} provisions",
+                        from=army.origin,to=army.target,reason=army.cause.label(),phase=army.phase,
+                        ruler=army.ruler,n=army.roster.len(),food=army.food);
                 }
             }
             if let Some(leader) = civ.leader(town.id) {
