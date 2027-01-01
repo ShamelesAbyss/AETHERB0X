@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 
 #[path = "civilizations_frontier.rs"]
 mod frontier;
-pub use frontier::CivicSupply;
+pub use frontier::{CivicAddress, CivicSupply};
 pub use frontier::{CivicBuilding, CivicBuildingKind, CivicField, CivicFreight, CivicLane, CivicRole, CivicTask};
 #[path = "civilizations_campaign.rs"]
 mod campaign;
@@ -1143,7 +1143,7 @@ impl Civilizations {
             radius: 3,
             hungry_ticks: 0,
         });
-        self.register_hall();
+        self.register_hall(None);
         if let Some(book) = &mut self.households {
             for worker in &self.workers[first..] {
                 book.founder(worker.id, id, self.tick);
@@ -2440,6 +2440,10 @@ impl Civilizations {
                     self.workers[worker].town = v.destination;
                     self.change_population(from,false);
                     self.change_population(to,true);
+                    if let Some(f) = &mut self.frontier {
+                        let place = f.open_home(to).expect("migration requires an open bed");
+                        f.move_in(v.passenger, place, self.tick, false);
+                    }
                     if let Some(book) = &mut self.households {
                         book.remember(self.tick, v.destination, crate::kinship::FamilyChange::Landed {
                             resident: v.passenger,

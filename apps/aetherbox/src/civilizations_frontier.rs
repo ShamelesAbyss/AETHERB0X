@@ -278,7 +278,7 @@ impl Civilizations {
                         .unwrap();
                     jobs[idx] = Some(Duty::at(job, goal));
                 } else {
-                    let b = f.buildings[d.homes[w.id as usize % d.homes.len()]];
+                    let b = f.buildings[f.beds.get(&w.id).map_or(d.homes[0], |bed| bed.building)];
                     jobs[idx] = Some(Duty::at(Job::Rest, (b.x, b.y)));
                 }
             }
@@ -303,6 +303,27 @@ pub struct CivicBuilding {
     pub ordinal: u32,
 }
 
+/// The home still belongs to a traveller while they are away on duty.
+/// Only residents born here have a known birth date. For a founder,
+/// entered is the first tick they appear in this world's population.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CivicAddress {
+    pub town: u32,
+    pub ordinal: u32,
+    pub tile: Tile,
+    pub entered: u64,
+    pub born: bool,
+    pub moved_in: u64,
+}
+
+#[derive(Clone, Copy)]
+struct HouseholdBed {
+    building: usize,
+    entered: u64,
+    born: bool,
+    moved_in: u64,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CivicField {
     pub town: u32,
@@ -322,6 +343,8 @@ pub struct CivicLane {
 
 #[derive(Default)]
 pub(super) struct Frontier {
+    beds: BTreeMap<u32, HouseholdBed>,
+    occupancy: Vec<u8>,
     tasks: BTreeMap<u32, CivicTask>,
     freight: [CivicFreight; 3],
     buildings: Vec<CivicBuilding>,
@@ -369,6 +392,31 @@ impl Civilizations {
 
     pub fn task(&self, worker: u32) -> Option<CivicTask> {
         self.frontier.as_ref()?.tasks.get(&worker).copied()
+    }
+
+    pub fn address(&self, worker: u32) -> Option<CivicAddress> {
+        let f = self.frontier.as_ref()?;
+        let bed = f.beds.get(&worker)?;
+        let home = f.buildings[bed.building];
+        Some(CivicAddress {
+            town: home.town,
+            ordinal: home.ordinal,
+            tile: (home.x, home.y),
+            entered: bed.entered,
+            born: bed.born,
+            moved_in: bed.moved_in,
+        })
+    }
+
+    /// Residents and capacity of the completed building at this town ordinal.
+    pub fn occupancy(&self, town: u32, ordinal: u32) -> Option<(u8, u8)> {
+        let f = self.frontier.as_ref()?;
+        let d = f.districts.get(town.checked_sub(1)? as usize)?;
+        let &idx = d.homes.get(ordinal as usize)?;
+        Some((
+            f.occupancy[idx],
+            if ordinal == 0 { d.hall_beds as u8 } else { 4 },
+        ))
     }
 
     pub fn is_hauling(&self, worker: u32) -> bool {
@@ -446,7 +494,7 @@ impl Civilizations {
             .map_or(self.towns.len() < MAX_TOWNS, |f| !f.claimed.contains(&tile))
     }
 
-    pub(super) fn register_hall(&mut self) {
+    pub(super) fn register_hall(&mut self, migrant: Option<u32>) {
         let Some(f) = self.frontier.as_mut() else {
             return;
         };
@@ -475,6 +523,16 @@ impl Civilizations {
             stage: None,
             ordinal: 0,
         });
+        let hall = f.buildings.len() - 1;
+        f.occupancy.push(0);
+        if let Some(resident) = migrant {
+            f.move_in(resident, hall, self.tick, false);
+        } else {
+            let first = self.workers.len() - t.residents as usize;
+            for w in &self.workers[first..] {
+                f.move_in(w.id, hall, self.tick, false);
+            }
+        }
     }
 }
 
@@ -496,6 +554,36 @@ fn neighbors((x, y): Tile, side: u16) -> impl Iterator<Item = Tile> {
 }
 
 impl Frontier {
+    pub(super) fn open_home(&self, district: usize) -> Option<usize> {
+        let d = &self.districts[district];
+        d.homes.iter().copied().find(|&idx| {
+            let cap = if self.buildings[idx].ordinal == 0 {
+                d.hall_beds as u8
+            } else {
+                4
+            };
+            self.occupancy[idx] < cap
+        })
+    }
+
+    pub(super) fn move_in(&mut self, id: u32, building: usize, tick: u64, born: bool) {
+        let mut bed = self.beds.remove(&id).map_or(
+            HouseholdBed {
+                building,
+                entered: tick,
+                born,
+                moved_in: tick,
+            },
+            |prior| {
+                self.occupancy[prior.building] -= 1;
+                prior
+            },
+        );
+        bed.building = building;
+        bed.moved_in = tick;
+        self.occupancy[building] += 1;
+        self.beds.insert(id, bed);
+    }
     fn drop_site(
         &self,
         t: Town,
@@ -595,6 +683,9 @@ impl Frontier {
 
     pub(super) fn lost(&mut self, w: Worker) {
         let id = w.id;
+        if let Some(bed) = self.beds.remove(&id) {
+            self.occupancy[bed.building] -= 1;
+        }
         let d = &mut self.districts[w.town as usize - 1];
         if d.supply == Some(CivicSupply::Carried { worker: id }) {
             d.supply = Some(CivicSupply::Lost);
@@ -676,6 +767,14 @@ impl Frontier {
 
     pub(super) fn hash(&self, mut mix: impl FnMut(u64)) {
         mix(0x46524f4e54494552);
+        mix(self.beds.len() as u64);
+        for (&id, bed) in &self.beds {
+            mix(id.into());
+            mix(bed.building as u64);
+            mix(bed.entered);
+            mix(u64::from(bed.born));
+            mix(bed.moved_in);
+        }
         for count in &self.freight {
             mix(count.collected);
             mix(count.delivered);
@@ -797,6 +896,7 @@ impl Civilizations {
                     if existing.is_none() {
                         f.claimed.insert((x, y));
                         f.districts[i].project = Some(f.buildings.len());
+                        f.occupancy.push(0);
                         f.buildings.push(CivicBuilding {
                             town: t.id,
                             x,
@@ -822,13 +922,18 @@ impl Civilizations {
             return;
         }
         let f = self.frontier.as_ref().unwrap();
-        let d = &f.districts[i];
-        let home = n.checked_sub(d.hall_beds).map_or(0, |extra| 1 + extra / 4);
-        let b = f.buildings[d.homes[home]];
+        let Some(home) = f.open_home(i) else {
+            return;
+        };
+        let b = f.buildings[home];
         if !terrain(b.x, b.y).is_some_and(|cell| ground(&cell, t.culture.traits())) {
             return;
         }
         if let Some(id) = self.add_worker(t.id, t.culture, (b.x, b.y)) {
+            self.frontier
+                .as_mut()
+                .unwrap()
+                .move_in(id, home, self.tick, true);
             self.towns[i].food -= 8;
             self.change_population(i, true);
             if let Some(mut book) = self.households.take() {

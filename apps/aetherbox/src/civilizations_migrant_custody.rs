@@ -543,7 +543,7 @@ impl MigrationCustody {
                     radius: 3,
                     hungry_ticks: 0,
                 });
-                civ.register_hall();
+                civ.register_hall(Some(w.id));
                 civ.remember(id, home.id, EventKind::Founded, 1);
                 if let Some(book) = &mut civ.households {
                     book.remember(civ.tick, id, crate::kinship::FamilyChange::Founded {
