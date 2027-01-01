@@ -259,8 +259,20 @@ public final class PlayerJourney extends Instrumentation {
     }
     private void load(String name) {
         press("World");press("Load saved world");click(node("+"+name));
-        expect("Load this checkpoint?");press("Load");expect("Saved world reopened");
-        ready();
+        expect("Load this checkpoint?");
+        AccessibilityNodeInfo confirm=node("=Load");
+        // Measured up to the first observed status, including input and poll
+        // latency. This is an upper bound, not native decode or render time.
+        long started=now();
+        click(confirm);
+        AccessibilityNodeInfo status=node("+Saved world reopened");
+        results.putLong("load_to_status_ms",now()-started);
+        boolean cached=s(status.getContentDescription()).contains(" · checkpoint · paused");
+        results.putString("restore_path",cached?"checkpoint":"replay");
+        expect("Vulkan queue accepted");
+        results.putLong("load_to_vulkan_ms",now()-started);
+        map();
+        waitMs(600);
     }
 
     private byte[] saveBytes(long seed) throws Exception {
