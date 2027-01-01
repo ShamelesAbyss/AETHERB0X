@@ -1,7 +1,8 @@
 <h1 align="center">AETHERB0X</h1>
-<p align="center"><b>Rise of Empires · Android · Vulkan</b><br>Shape a river. Watch cities rise along its banks.</p>
+<p align="center"><b>Pandæmonium · Android · Vulkan</b><br>Follow a courier. Witness a forbidden rite. Watch old enemies come to each other’s aid.</p>
 <p align="center">
   <a href="https://github.com/ShamelesAbyss/AETHERB0X/releases/latest"><b>Download the latest stable Android build</b></a> &nbsp; · &nbsp;
+  <a href="apps/aetherbox/RELEASE_NOTES_v0.7.0.md">Pandæmonium notes</a> &nbsp; · &nbsp;
   <a href="apps/aetherbox/RELEASE_NOTES_v0.5.0.md">Living History notes</a> &nbsp; · &nbsp;
   <a href="apps/aetherbox/RELEASE_NOTES_v0.6.0.md">Rise of Empires notes</a>
 </p>
@@ -11,6 +12,21 @@
 | [First Light](https://github.com/ShamelesAbyss/AETHERB0X/releases/tag/v0.4.0) | 5 | Published |
 | [Living History](apps/aetherbox/RELEASE_NOTES_v0.5.0.md) | 6 | [Published](https://github.com/ShamelesAbyss/AETHERB0X/releases/tag/v0.5.0) · [ARM64 APK](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.5.0/AETHERB0X-v0.5.0-arm64.apk) |
 | [Rise of Empires](apps/aetherbox/RELEASE_NOTES_v0.6.0.md) | 7 | [Published](https://github.com/ShamelesAbyss/AETHERB0X/releases/tag/v0.6.0) · [ARM64 APK](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.6.0/AETHERB0X-v0.6.0-arm64.apk) · [Player guide](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.6.0/AETHERB0X-v0.6.0-Player-Guide.html) |
+| [Pandæmonium](apps/aetherbox/RELEASE_NOTES_v0.7.0.md) | 8 | [Release and verification status](https://github.com/ShamelesAbyss/AETHERB0X/releases) · [World tour](apps/aetherbox/docs/world-tour.md) |
+
+## Pandæmonium · v0.7.0
+
+<table>
+<tr><td width="28%"><img src="apps/aetherbox/docs/cairnhold-110.png" alt="Flintskitter winds between Cairnhold’s farms on an Android emulator"></td>
+<td width="44%"><b>Four witnesses, one warning</b><br><br>Thorn Irondelve discovered a forbidden name beneath a prayer. Orin warned the ruler. Sixteen ticks after Thorn gathered four followers, Flintskitter emerged between the houses of Cairnhold.<br><br>Other towns had time to respond. In another world, two former enemies made an alliance while a ship carried supplies to a threatened port.<br><br><a href="apps/aetherbox/docs/cairnhold.md">The warning</a> · <a href="apps/aetherbox/docs/common-defense.md">The response</a> · <a href="apps/aetherbox/docs/world-tour.md">World tour</a></td>
+<td width="28%"><img src="apps/aetherbox/docs/dawnfolk-ship.png" alt="Broken reflections beneath a striped sail on desktop Vulkan"></td></tr>
+</table>
+
+The creature came from an ordinary Android 15 emulator game. The Dawnfolk crossing is a controlled desktop Vulkan scene. Both show development work after v0.6.0.
+
+**Look for the first warning.** Create a Living World on Watershed 584, side 64 with ordinary councils. Choose **Menu → The Pantheon → Awaken** before pressing Play. Follow a speaker, ease the shortage or let the ruler decide. For a quieter game choose **Menu → World tour → Gardens & wildlife**.
+
+**Watch a truce take shape.** In a different Android 15 emulator game on Watershed 2106, Sunfall sent food by ship at tick 228. Sunwick and Cairnford formed an alliance at 340. The journal at tick 375 recorded 752 residents in 44 towns. The [view after reopening](apps/aetherbox/docs/harbor-375.png) shows the injured creature between three districts. These results came from development builds a0c0fcb and 500793d. Worlds can take different paths.
 
 ## Rise of Empires · v0.6.0
 
@@ -27,16 +43,6 @@ The river view, building site and keep come from the desktop Vulkan player. In t
 **A different fate for Sunford.** In a separate Android 15 emulator game, Garrin Millwright began copying the signs of Aelanis at tick 16. Caelen Briar asked for help four ticks later. Silence. At tick 32 Garrin’s petition brought a Seed Blessing to Sunford. The exported world recorded the blessing on the town’s founding tile. By tick 63, six circles had formed among 41 residents in seven towns.
 
 To try this, open a Frontier world with ordinary councils. Scroll down in **Menu**, choose **The Pantheon → Awaken** and press **Play**. Revisit the panel to see who comes forward. **Quiet the gods** stops new answers. The world keeps the effects of interventions after loading. The list of petitions starts afresh.
-
-## Pandæmonium · In development
-
-<table>
-<tr><td width="28%"><img src="apps/aetherbox/docs/cairnhold-110.png" alt="Flintskitter winds between Cairnhold’s farms on an Android emulator"></td>
-<td width="44%"><b>Four witnesses, one warning</b><br><br>Thorn Irondelve discovered a forbidden name beneath a prayer. Orin warned the ruler. Sixteen ticks after Thorn gathered four followers, Flintskitter emerged between the houses of Cairnhold.<br><br>Other towns had time to respond. In another world, two former enemies made an alliance while a ship carried supplies to a threatened port.<br><br><a href="apps/aetherbox/docs/cairnhold.md">The warning</a> · <a href="apps/aetherbox/docs/common-defense.md">The response</a> · <a href="apps/aetherbox/docs/world-tour.md">World tour</a></td>
-<td width="28%"><img src="apps/aetherbox/docs/dawnfolk-ship.png" alt="Broken reflections beneath a striped sail on desktop Vulkan"></td></tr>
-</table>
-
-The creature came from an ordinary Android 15 emulator game. The Dawnfolk crossing is a controlled desktop Vulkan scene. Both show development work after v0.6.0.
 
 ## From four halls to a border war
 

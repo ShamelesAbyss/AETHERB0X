@@ -2,6 +2,10 @@
 
 A standalone, original god-sandbox prototype on EIDOLITH v0.8.0 ETHELIA. This checkout adds only the opt-in app. No existing engine workspaces, native targets, save codecs or release tags are changed.
 
+## Pandæmonium · Android 0.7.0
+
+Start with [World tour](docs/world-tour.md). The first chapter brings forbidden rites, visible monster injuries, defensive alliances, paid recovery and earned titles into the Android player. [Read the full notes and upgrade guidance](RELEASE_NOTES_v0.7.0.md).
+
 ## Rise of Empires · Android 0.6.0
 
 Shameless Abyss builds AETHERB0X on EIDOLITH. Start with Watershed 9181 at 64 × 64. Zoom in on the river and press Play in Watch mode. Follow a carrier to the storehouse, find a new colony or track an army to its destination. See the [release notes](RELEASE_NOTES_v0.6.0.md) for the save limits and upgrade instructions.

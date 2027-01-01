@@ -1,5 +1,20 @@
 # AETHERB0X changelog
 
+## 0.7.0 · Pandæmonium · Android build 8
+
+- Follow a resident from an unanswered petition to a public hearing or a breach. Towns can answer with a truce, a relief ship or a paid fort.
+- Inspect recent deeds, plant again after a creature falls and watch the returning courier who can persuade an army to turn around.
+- Five guided camera routes, animated creatures, reflected sails and cultural equipment. [Features, demonstrations, compatibility and limitations](apps/aetherbox/RELEASE_NOTES_v0.7.0.md)
+
+## 0.6.0 · Rise of Empires · Android build 7
+
+- Growing settlements, thousands of workers, autonomous expansion, territorial conflict, moving formations and naval trade.
+- Local checkpoints, private rolling worlds and the opt-in Pantheon. [Detailed notes](apps/aetherbox/RELEASE_NOTES_v0.6.0.md) · [Release](https://github.com/ShamelesAbyss/AETHERB0X/releases/tag/v0.6.0)
+
+## 0.5.0 · Living History · Android build 6
+
+- Follow residents, review family history and reopen a favorite across sessions. [Detailed notes](apps/aetherbox/RELEASE_NOTES_v0.5.0.md) · [Release](https://github.com/ShamelesAbyss/AETHERB0X/releases/tag/v0.5.0)
+
 ## 0.4.0 · First Light · Android build 5
 
 - Watershed and a three-settlement start with autonomous farming, ecological placement, animated coastal water and a replay-derived Chronicle.
