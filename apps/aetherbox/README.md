@@ -2,13 +2,21 @@
 
 A standalone, original god-sandbox prototype on EIDOLITH v0.8.0 ETHELIA. This checkout adds only the opt-in app. No existing engine workspaces, native targets, save codecs or release tags are changed.
 
-## Android v0.1.0
+## Android v0.2.0: Living Kingdoms
 
-Download the signed ARM64 APK from this repository's Releases page when available. The official app uses a different package from Preview 1 and will not overwrite its saves. Android 8.0 (API 26) or newer and Vulkan support are required.
+The next signed ARM64 build requires Android 8.0 (API 26) or newer and
+Vulkan. It uses the same package as v0.1.0; Preview 1 remains separate.
 
-Start with **World → New → Starter worlds → Wildsong**, then tap **Play**. Use **World → Fit whole map** for the overview, and pinch close to inspect details. The power drawer stays collapsed until you tap a category. World management lives under **World**; simulation and audio options are under **Menu**.
+Try **World → New world or starter scenario → Starter worlds → Three Hearths**
+for the new civilization and god-power rules. Start paused, fit the whole
+map from **World**, then pinch in to inspect a settlement. Existing v0.1.0
+worlds keep their legacy rules. **World** also offers portable world backup
+export and import into a separate slot. Import never opens or replaces the
+current world.
 
-This release includes the playable Android systems documented below. It does not claim full parity with the six-milestone roadmap, durable 256×256 worlds, or validated performance on a physical foldable. The 10,000-creature scenario is a capacity exercise, not a mobile frame-rate benchmark.
+See [the release notes](RELEASE_NOTES_v0.2.0.md) for changes and limits.
+Full six-milestone parity, long-running 256×256 worlds, and physical foldable
+performance remain unqualified.
 
 ## Run the internal qualification checkpoint
 
