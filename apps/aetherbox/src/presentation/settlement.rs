@@ -261,6 +261,7 @@ pub(crate) struct Streets {
     pub ground: BTreeMap<Tile, (F, f32)>,
     pub roofs: BTreeSet<Tile>,
     pub gear: BTreeMap<u64, Gear>,
+    pub uniforms: BTreeMap<u64, super::figures::Look>,
 }
 
 fn join(lanes: &mut BTreeMap<Tile, (usize, u16)>, a: Tile, b: Tile, passes: u16) {
@@ -320,11 +321,19 @@ impl Streets {
         // Crop the carried good from its existing atlas art. A worker with an
         // assigned gathering trip has no payload until delivery actually starts.
         if window.pitch >= 16. {
+            let cultures: BTreeMap<_, _> = civ.towns().iter()
+                .filter(|_| window.pitch >= 42.)
+                .map(|t| (t.id, t.culture)).collect();
             for w in civ
                 .workers()
                 .iter()
                 .filter(|w| w.hp > 0 && window.sees(w.x, w.y))
             {
+                if let Some(&culture) = cultures.get(&w.town) {
+                    let key = (3u64 << 60) | u64::from(w.id);
+                    let marching = streets.gear.contains_key(&key);
+                    streets.uniforms.insert(key, super::figures::Look::new(state, w, culture, marching));
+                }
                 let Some(task) = civ.task(w.id) else { continue };
                 let cargo = match task.role {
                     CivicRole::Deliver if task.units > 0 => task.job,

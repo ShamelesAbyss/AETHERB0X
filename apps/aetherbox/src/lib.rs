@@ -31,6 +31,7 @@ pub mod hud;
 pub mod industry;
 pub mod journal;
 pub mod kinship;
+pub mod lineage;
 pub mod living_ambience;
 mod frontier_checkpoint;
 pub mod local_checkpoint_payload;

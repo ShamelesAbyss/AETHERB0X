@@ -4,6 +4,8 @@
 //! rasterization, draw-time randomness or additional texture bindings.
 use crate::studio::{StudioFrame as F, INNER};
 use eidolith_prometheus::png::ImageRgba;
+mod folk;
+mod hedgerow;
 
 type Color = u32;
 const INK: Color = 0x252037;
@@ -15,7 +17,6 @@ const CREAM: Color = 0xffe6ab;
 const LIGHT: Color = 0xfff6cd;
 const STONE: Color = 0x807884;
 const SHALE: Color = 0x4c5066;
-const HAIR: Color = 0x462437;
 
 // Culture order is Dawnfolk, Stonekin, Verdant, Emberborn and Lantern Kin.
 const ROOFS: [[Color; 4]; 5] = [
@@ -273,81 +274,6 @@ impl Pen {
         }
     }
 
-    fn person(&mut self, c: usize, step: bool) {
-        let [dark, middle, bright, trim] = ROOFS[c];
-        let skin = [0xf3b071, 0xcca07b, 0xffcf94, 0x9fbd63, 0xdfb3ff][c];
-        let v = i32::from(step);
-        let y = 8 + v + i32::from(c == 1);
-        for d in [-1, 1] {
-            let boot = 16 + d * (2 + v * 3);
-            self.line(16 + 2 * d, 21, boot, 26, INK);
-            self.line(15 + 2 * d, 21, boot - 1, 26, DARK);
-            self.rect(boot - 2, 25, boot + 2, 26, INK);
-            self.dot(boot - 1, 25, WOOD);
-        }
-        self.rect(11, y + 6, 20, 22, INK);
-        self.rect(12, y + 7, 19, 21, dark);
-        self.rect(13, y + 7, 17, 20, bright);
-        self.line(13, 18, 19, 18, DARK);
-        self.dot(16, 18, HONEY);
-        self.line(11, 21, 20, 21, trim);
-        for d in [-1, 1] {
-            let hand = 16 + d * (6 - v * 3);
-            let x = 16 + d * 4;
-            self.line(x, 16, hand, 20, INK);
-            self.rect(hand - 1, 19, hand + 1, 21, BEAM);
-            self.line(hand - 1, 19, hand, 20, skin);
-            self.rect(x - 1, 15, x + 1, 17, middle);
-            self.line(x - 2, 15, x + 1, 15, trim);
-        }
-        self.oval(16, y, 6, 6, INK);
-        self.rect(11, y - 3, 21, y + 4, HAIR);
-        self.rect(13, y - 2, 21, y + 3, skin);
-        self.line(13, y + 4, 20, y + 4, BEAM);
-        self.rect(11, y - 3, 13, y + 1, HAIR);
-        self.line(13, y + 5, 20, y + 5, trim);
-        self.dot(21, y + 1, skin);
-        self.line(16, y, 16, y + 1, INK);
-        self.line(20, y, 20, y + 1, INK);
-        self.dot(15, y + 2, 0xe97856);
-        self.dot(18, y + 3, DARK);
-        match c {
-            0 => {
-                self.rect(12, y - 5, 20, y - 3, HONEY);
-                self.line(12, y - 5, 19, y - 5, LIGHT);
-                self.line(9, y - 2, 23, y - 2, WOOD);
-                self.line(9, y - 3, 23, y - 3, trim);
-                self.line(12, y - 4, 20, y - 4, middle);
-            }
-            1 => {
-                self.oval(16, y - 3, 6, 3, middle);
-                self.rect(10, y - 3, 22, y - 2, trim);
-                self.line(19, y - 5, 19, y - 1, LIGHT);
-                self.oval(17, y + 5, 4, 2, HAIR);
-                self.line(16, y + 5, 17, y + 6, WOOD);
-            }
-            2 => {
-                self.line(13, y + 1, 8, y - 2, skin);
-                self.oval(15, y - 4, 6, 2, bright);
-                self.line(11, y - 4, 7, y - 6, trim);
-                self.line(9, y - 2, 20, y - 4, trim);
-            }
-            3 => {
-                self.rect(14, y - 6, 19, y - 4, middle);
-                self.line(10, y - 2, 21, y - 2, bright);
-                for x in [14, 20] {
-                    self.line(x, y + 4, x, y + 2, LIGHT);
-                }
-            }
-            _ => {
-                self.oval(16, y - 3, 8, 4, middle);
-                self.oval(14, y - 4, 5, 2, bright);
-                self.line(9, y - 2, 23, y - 2, trim);
-                self.dot(14, y - 5, LIGHT);
-                self.dot(19, y - 4, LIGHT);
-            }
-        }
-    }
     fn sail(&mut self) {
         self.rect(14, 3, 15, 23, DARK);
         self.line(15, 3, 25, 4, 0xd43a3e);
@@ -850,26 +776,14 @@ impl Pen {
                     self.line(x, y, x + w, y, 0xe4ffff)
                 }
             }
+            F::Tuft => self.wings(),
+            F::Bloom => self.clusters(),
             _ => {
-                let (stem, high) = if k == F::DuneGrass {
-                    (0xae7a40, 0xffdc83)
-                } else {
-                    (0x386431, 0xd5ea5f)
-                };
+                let (stem, high) = (0xae7a40, 0xffdc83);
                 for x in [5i32, 9, 12, 15, 18, 22, 25] {
                     let y = 20 + (x * 11) % 7;
                     self.line(x + 1, 26, x - 2, y, stem);
                     self.line(x, 25, x + 2, y - 2, high);
-                    if k == F::Bloom {
-                        self.oval(
-                            x + 1,
-                            y - 3,
-                            2,
-                            2,
-                            if x % 2 == 0 { LIGHT } else { 0xff7380 },
-                        );
-                        self.dot(x + 1, y - 3, HONEY);
-                    }
                 }
             }
         }

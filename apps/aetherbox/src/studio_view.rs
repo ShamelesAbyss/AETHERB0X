@@ -7,7 +7,7 @@ use eidolith::entropy::EntropyCell;
 use eidolith::lumen_aion::LumenQuadInstance;
 
 mod ocean;
-use crate::presentation::countryside;
+use crate::presentation::{countryside, figures};
 pub(crate) use ocean::Tide;
 
 pub const STUDIO_TEXTURE_SELECTOR: u32 = 2;
@@ -34,15 +34,15 @@ pub struct StudioOverlay {
 }
 
 #[derive(Clone, Copy)]
-struct Drawing {
-    bounds: [f32; 4],
-    uv: [f32; 4],
-    color: [f32; 4],
+pub(crate) struct Drawing {
+    pub bounds: [f32; 4],
+    pub uv: [f32; 4],
+    pub color: [f32; 4],
 }
 impl Drawing {
     /// Clip positions and UVs together. Reversing U correctly reflects a
     /// sprite and a clipped texture remains a crop, never a stretch.
-    fn clipped(self, pane: [u16; 2]) -> Option<LumenQuadInstance> {
+    pub(crate) fn clipped(self, pane: [u16; 2]) -> Option<LumenQuadInstance> {
         let [l, t, r, b] = self.bounds;
         let [ul, vt, ur, vb] = self.uv;
         let x0 = l.max(0.);
@@ -102,6 +102,11 @@ fn world_sprite(
         overlay.frame
     };
     let mut uv = atlas.uv(key);
+    // The first eight columns of a resident frame contain separate garments.
+    let resident = figures::body(key);
+    if resident {
+        uv[0] += 0.25 * (uv[2] - uv[0]);
+    }
     let [mut px, py] = atlas.pivot(key).map(|v| v / INNER as f32);
     if overlay.facing_left {
         uv.swap(0, 2);
@@ -111,9 +116,10 @@ fn world_sprite(
     let sx = origin[0] + wx * pitch;
     let sy = origin[1] + wy * pitch;
     let size = overlay.size_tiles * pitch;
-    let (x, y) = (sx - px * size, sy - py * size);
+    let width = if resident { size * 0.75 } else { size };
+    let (x, y) = (sx - px * width, sy - py * size);
     let q = Drawing {
-        bounds: [x, y, x + size, y + size],
+        bounds: [x, y, x + width, y + size],
         uv,
         color: overlay.tint,
     }
@@ -416,6 +422,7 @@ pub fn build_studio_frame(
         studio,
         GroundDetail {
             streets: None,
+            garden: None,
             tide: None,
             relief: true,
             paths: None,
@@ -428,6 +435,7 @@ pub fn build_studio_frame(
 
 pub(crate) struct GroundDetail<'a> {
     pub streets: Option<&'a crate::presentation::settlement::Streets>,
+    pub garden: Option<crate::presentation::bloom::Garden<'a>>,
     pub tide: Option<Tide>,
     pub relief: bool,
     pub paths: Option<&'a crate::road_traffic::RoadTraffic>,
@@ -663,11 +671,15 @@ pub(crate) fn build_studio_frame_with_relief(
     let quota = if frontier { 12_550usize.saturating_sub(ground.len()).min(3600) } else { OVERLAY_QUOTA };
     let mut sprites = Vec::new();
     let mut equipped = std::collections::BTreeMap::new();
+    let mut dressed = std::collections::BTreeMap::new();
     let scan_limit = if frontier { usize::MAX } else { OVERLAY_SCAN };
     for o in overlays.into_iter().take(scan_limit) {
         if let Some(q) = world_sprite(atlas, origin, pitch, pane, side, o) {
             if let Some(gear) = detail.streets.and_then(|s| s.gear.get(&o.stable_id)) {
                 equipped.insert(o.stable_id, (o,*gear));
+            }
+            if let Some(&look) = detail.streets.and_then(|s| s.uniforms.get(&o.stable_id)) {
+                dressed.insert(o.stable_id, (o, look));
             }
             sprites.push(q);
         }
@@ -685,15 +697,20 @@ pub(crate) fn build_studio_frame_with_relief(
         });
         sprites.truncate(quota);
     }
-    let left = quota - sprites.len();
-    flora.truncate(left);
+    let remaining = quota - sprites.len();
+    flora.truncate(remaining);
     flora.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    sprites.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    // Front courtyards overlap the rear pair of five founders. Raise their
+    // draw priority without moving the contact points or the cast shadows.
+    let depth = |feet: f32, id: u64| {
+        if frontier && id >> 60 == 3 { feet + 0.3 * pitch } else { feet }
+    };
+    sprites.sort_by(|a, b| depth(a.0, a.1).total_cmp(&depth(b.0, b.1)).then(a.1.cmp(&b.1)));
     // Flatten the actual atlas silhouette about its foot, retaining the
     // clipped UV span. Shadows only consume spare sprite slots. In particular
     // a crowded settlement can never discard a person to admit a shadow.
     if detail.relief && detail.tide.is_some() && pitch >= 15.0 {
-        let mut budget = (left - flora.len()).min(if frontier { 512 } else { 160 });
+        let mut budget = (remaining - flora.len()).min(if frontier { 512 } else { 160 });
         let mut feet_in_shadow = std::collections::BTreeSet::new();
         for &(feet, id, q) in sprites.iter().chain(&flora) {
             if budget == 0 {
@@ -723,8 +740,18 @@ pub(crate) fn build_studio_frame_with_relief(
             }
         }
     }
-    // Keep the interactive inhabitants readable even at the foot of a canopy.
+    // Fund both layers only from spare slots, after people and their shadows.
+    let garden = match (detail.garden, detail.streets) {
+        (Some(garden), Some(streets)) if stride == 1 && detail.relief => {
+            let spare = 12_550usize.saturating_sub(ground.len() + flora.len() + sprites.len());
+            garden.draw(streets, [left, top, right, bottom], spare, |x, y| grid.get(x, y))
+        }
+        _ => Default::default(),
+    };
+    ground.extend(garden.rooted);
     ground.extend(flora.into_iter().map(|(_, _, q)| q));
+    // Keep the interactive inhabitants readable even at the foot of a canopy.
+    ground.extend(garden.airborne);
     let mut fittings = 700;
     let mut standards = Vec::new();
     // Soldiers cross roads and courtyards. At city scale they should stay
@@ -738,8 +765,16 @@ pub(crate) fn build_studio_frame_with_relief(
             }else{true}
         });
     }
+    let stage = figures::Stage { atlas, pane, pitch, origin };
     for (_, id, q) in sprites.into_iter().chain(ranks) {
-        ground.push(q);
+        // Keep 500 slots for actual parcels and campaign equipment.
+        if let Some(&(actor, look)) = dressed.get(&id).filter(|_| fittings >= 507) {
+            let start = ground.len();
+            stage.draw(actor, look, &mut ground);
+            fittings -= ground.len().saturating_sub(start + 1);
+        } else {
+            ground.push(q);
+        }
         if let Some(&(actor,gear))=equipped.get(&id) {
             if let crate::presentation::settlement::Gear::Parcel{goods,crop:[l,t,r,b]}=gear{
                 if fittings<=320 {continue}
@@ -922,6 +957,7 @@ mod native_silt_bank_tests {
                 Some(&atlas),
                 GroundDetail {
                     streets: None,
+                    garden: None,
                     tide: None,
                     relief: enabled,
                     paths: None,
