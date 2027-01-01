@@ -490,6 +490,7 @@ pub(crate) fn build_studio_frame_with_relief(
     let grid = TerrainGrid::new(side, stride, [left, top, right, bottom], &mut get);
     let mut ground = Vec::new();
     let mut flora = Vec::new();
+    let mut crowns = Vec::new();
     let mut silt = Vec::new();
     let mut marine = Vec::new();
     let mut banks = ocean::Shoreline::default();
@@ -589,8 +590,14 @@ pub(crate) fn build_studio_frame_with_relief(
                 if (detail.relief || key == StudioFrame::Woodland) && flora.len() < flora_limit && !streets.roofs.contains(&(x,y))
                     && !streets.ground.contains_key(&(x,y)) {
                     let breeze = detail.tide.map_or(0., |t| t.wind(x,y));
-                    if let Some(o) = countryside::detail([x,y], c, pitch, tree_odds, breeze) {
+                    if let Some(mut o) = countryside::detail([x,y], c, pitch, tree_odds, breeze) {
+                        let crown = detail.garden.as_ref()
+                            .filter(|_| stride == 1 && detail.relief)
+                            .and_then(|g| g.blossom(flora.len(), [x,y], c, &mut o));
                         if let Some(q) = world_sprite(atlas, origin, pitch, pane, side, o) {
+                            if let Some(crown) = crown {
+                                crowns.push(crown);
+                            }
                             flora.push(q);
                         }
                     }
@@ -724,6 +731,8 @@ pub(crate) fn build_studio_frame_with_relief(
     }
     let remaining = quota - sprites.len();
     flora.truncate(remaining);
+    // Drop emitters whose trees lost their slots to residents.
+    crowns.truncate(crowns.partition_point(|c| c.index < flora.len()));
     flora.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     // Front courtyards overlap the rear pair of five founders. Raise their
     // draw priority without moving the contact points or the cast shadows.
@@ -778,7 +787,7 @@ pub(crate) fn build_studio_frame_with_relief(
     let garden = match (detail.garden, detail.streets) {
         (Some(garden), Some(streets)) if stride == 1 && detail.relief => {
             let spare = 12_550usize.saturating_sub(ground.len() + flora.len() + sprites.len());
-            garden.draw(streets, [left, top, right, bottom], spare, |x, y| grid.get(x, y))
+            garden.draw(streets, [left, top, right, bottom], spare, &mut crowns, |x, y| grid.get(x, y))
         }
         _ => Default::default(),
     };

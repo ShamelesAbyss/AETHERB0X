@@ -12,6 +12,9 @@ use crate::{
 use eidolith::{entropy::EntropyCell, lumen_aion::LumenQuadInstance as Quad};
 use std::f32::consts::TAU;
 
+mod everbloom;
+use everbloom::Crown;
+
 const LIMIT: usize = 360;
 const MAX_ANCHORS: usize = 108;
 
@@ -241,6 +244,7 @@ impl<'a> Garden<'a> {
         streets: &Streets,
         [l, t, r, b]: [u16; 4],
         spare: usize,
+        crowns: &mut [Crown],
         at: impl Fn(u16, u16) -> Option<EntropyCell>,
     ) -> Layers {
         let mut out = Layers::default();
@@ -248,6 +252,7 @@ impl<'a> Garden<'a> {
         if limit < 12 {
             return out;
         }
+        self.orchard(crowns, (limit - 12).min(72), &mut out);
         let mut sites = Vec::new();
         // The cached terrain grid includes two guard cells on each side. An
         // offscreen stem can therefore carry a butterfly into view.
@@ -293,6 +298,16 @@ impl<'a> Garden<'a> {
         out
     }
 
+    fn raining(&self, x: u16, y: u16) -> bool {
+        self.world.age() == Age::Veilrain
+            || self.world.skyfronts().is_some_and(|s| {
+                s.fronts().iter().any(|f| {
+                    let range = u16::from(f.half_width) + 1;
+                    x.abs_diff(f.center.0) <= range && y.abs_diff(f.center.1) <= range
+                })
+            })
+    }
+
     fn paint(&self, site: Site, out: &mut Layers) {
         let Site {
             h,
@@ -308,13 +323,7 @@ impl<'a> Garden<'a> {
         let px = f32::from(x) + 0.29 + (h % 23) as f32 * 0.019 + f32::from(wet_edge[0]) * 0.14;
         let py = f32::from(y) + 0.4 + (h >> 9 & 15) as f32 * 0.026 + f32::from(wet_edge[1]) * 0.14;
         let center = [px, py];
-        let rain = self.world.age() == Age::Veilrain
-            || self.world.skyfronts().is_some_and(|s| {
-                s.fronts().iter().any(|f| {
-                    let range = u16::from(f.half_width) + 1;
-                    x.abs_diff(f.center.0) <= range && y.abs_diff(f.center.1) <= range
-                })
-            });
+        let rain = self.raining(x, y);
         if kind == Kind::Flowers {
             // Neighboring flowers share their valley's main pigment, with
             // smaller patches of a second species at close range.
@@ -608,7 +617,9 @@ mod tests {
         let sample = |streets: &Streets, progress| {
             Garden::new(&world, &atlas, camera, pane, progress, 0)
                 .unwrap()
-                .draw(streets, [23, 24, 28, 29], LIMIT, |x, y| world.cell(x, y))
+                .draw(streets, [23, 24, 28, 29], LIMIT, &mut [], |x, y| {
+                    world.cell(x, y)
+                })
         };
         let bytes = world.canonical_bytes().unwrap();
         let mut streets = Streets::default();
@@ -641,9 +652,13 @@ mod tests {
         let draw = |world: &World, spare| {
             Garden::new(world, &atlas, camera, pane, 0.5, 0)
                 .unwrap()
-                .draw(&Streets::default(), [18, 18, 45, 45], spare, |x, y| {
-                    world.cell(x, y)
-                })
+                .draw(
+                    &Streets::default(),
+                    [18, 18, 45, 45],
+                    spare,
+                    &mut [],
+                    |x, y| world.cell(x, y),
+                )
         };
         journal
             .commit(&mut world, Command::Age(Age::Veilrain))
