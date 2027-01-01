@@ -59,6 +59,31 @@ impl Piece {
         Self::Satchel,
     ];
 
+    fn garment(self) -> (F, [f32; 4]) {
+        let (frame, mut rect) = self.region();
+        if matches!(
+            self,
+            Self::Hood | Self::Cap | Self::Helm | Self::Sallet | Self::Wrap
+        ) {
+            rect[1] += 7.;
+        }
+        (frame, rect)
+    }
+
+    fn crest(self) -> (F, [f32; 4]) {
+        let slot = match self {
+            Self::Dawn => Self::Hood,
+            Self::Slate => Self::Cap,
+            Self::Leaf => Self::Helm,
+            Self::Ember => Self::Sallet,
+            Self::Lantern => Self::Wrap,
+            _ => unreachable!("culture insignia"),
+        };
+        let (frame, mut rect) = slot.region();
+        rect[3] = rect[1] + 7.;
+        (frame, rect)
+    }
+
     fn region(self) -> (F, [f32; 4]) {
         let n = self as usize;
         let y = (16 * (n % 2)) as f32;
@@ -90,6 +115,8 @@ pub(crate) struct Look {
     tool: Option<Piece>,
     armor: Option<(Piece, Piece)>,
     hurt: bool,
+    leader: bool,
+    commander: bool,
     style: usize,
     complexion: usize,
 }
@@ -120,6 +147,10 @@ fn kit(tier: WorkshopTier) -> (Piece, Piece) {
 }
 
 impl Look {
+    pub(crate) fn distinguished(self) -> bool {
+        self.leader || self.commander || self.armor.is_some()
+    }
+
     pub(super) fn new(state: &World, w: &Worker, culture: Culture, marching: bool) -> Self {
         let civ = state.civilizations();
         let task = civ.task(w.id);
@@ -141,6 +172,8 @@ impl Look {
             tool,
             armor: armored.then(|| kit(state.industry().tier(w.town))),
             hurt: w.hp < 100,
+            leader: civ.leader(w.town).is_some_and(|l| l.worker_id == w.id),
+            commander: marching && civ.campaign_role(w.id).is_some_and(|(_, command)| command),
             style: (w.id as usize ^ state.seed() as usize) & 3,
             complexion: ((w.id.wrapping_mul(0x9e37_79b9) >> 29) as usize) % 5,
         }
@@ -268,18 +301,23 @@ impl Stage<'_> {
             );
         }
         let mut dress = |p: Piece, a: f32, b: f32, w: f32, h: f32| {
-            let (frame, crop) = p.region();
+            let (frame, crop) = p.garment();
             layer(frame, crop, [a, b - lift, a + w, b + h - lift], actor.tint);
         };
         if let Some((armor, helm)) = look.armor {
-            dress(armor, 19. - width, shoulder, 2. * width + 3., 9.);
+            dress(armor, 17. - width, shoulder - 1., 2. * width + 6., 11.);
             let top = if body == 1 { 4. } else { 0. };
-            dress(helm, 12., top, 17., 9.);
-        } else if index % 2 == 1 {
+            dress(helm, 9.5, top - 2., 21., 11.);
+        } else if index % 2 == 1 && !look.leader {
             dress(Piece::Satchel, 16., shoulder - 2., 9., 10.);
         }
         // The town badge is always visible, even on a soldier's shoulder.
-        dress(look.badge, 18. - width, shoulder - 1., 6., 9.);
+        let officer = look.leader || look.commander;
+        if officer {
+            dress(look.badge, 15. - width, shoulder - 3., 10., 13.);
+        } else {
+            dress(look.badge, 18. - width, shoulder - 1., 6., 9.);
+        }
         if let Some(tool) = look.tool {
             let x = 19. + width;
             let dy = if body == 3 { 2. } else { 0. };
@@ -290,7 +328,20 @@ impl Stage<'_> {
             }
         }
         if look.hurt {
-            dress(Piece::Wrap, 20. + width - 2., shoulder + 1., 5., 6.);
+            dress(Piece::Wrap, 20. + width - 2., shoulder + 1., 6., 6.);
+        }
+        if look.distinguished() {
+            // The living town leader wears the full crest even when off duty.
+            // On patrol a shorter brush leaves the commander easy to spot.
+            let (frame, crop) = look.badge.crest();
+            let (radius, height) = if officer { (9., 11.) } else { (7., 7.) };
+            let seat = brow - 2. - lift;
+            layer(
+                frame,
+                crop,
+                [20. - radius, seat - height, 20. + radius, seat],
+                [1.; 4],
+            );
         }
     }
 }
@@ -333,6 +384,32 @@ mod tests {
             }
         }
         assert_eq!(bodies.len(), 10);
+    }
+
+    #[test]
+    fn five_distinct_crest_shapes_are_isolated_from_headgear() {
+        let mut shapes = std::collections::BTreeSet::new();
+        for badge in [
+            Piece::Dawn,
+            Piece::Slate,
+            Piece::Leaf,
+            Piece::Ember,
+            Piece::Lantern,
+        ] {
+            let (frame, [_, top, _, bottom]) = badge.crest();
+            let art = woodcut::paint(frame);
+            let mut mask = Vec::new();
+            for y in top as usize..bottom as usize {
+                for x in 0..8 {
+                    mask.push(art.get(x, y)[3]);
+                }
+            }
+            for x in 0..8 {
+                assert_eq!(art.get(x, bottom as usize)[3], 0);
+            }
+            assert!(mask.iter().filter(|&&a| a > 0).count() >= 12);
+            assert!(shapes.insert(mask));
+        }
     }
 
     #[test]
@@ -386,13 +463,53 @@ mod tests {
             .collect();
         assert_eq!(people.len(), 20);
         assert_eq!(streets.uniforms.len(), 20);
+        let atlas = StudioAtlas::bake(9181).unwrap();
+        let stage = Stage {
+            atlas: &atlas,
+            pane,
+            pitch: 120.,
+            origin: [0.; 2],
+        };
         let mut shapes = std::collections::BTreeSet::new();
+        let mut rulers = Vec::new();
         for person in &people {
+            let look = streets.uniforms[&person.stable_id];
+            if look.leader {
+                rulers.push(person.stable_id as u32);
+            }
+            assert!(!look.commander);
+            // Exercise the fullest possible walking kit from both sides.
+            for armed in [true, false] {
+                for back in [true, false] {
+                    let mut out = Vec::new();
+                    stage.draw(
+                        StudioOverlay {
+                            frame: frame(world.lineage(person.stable_id as u32), back),
+                            feet: [4., 4.],
+                            moving: true,
+                            facing_left: back,
+                            phase: 63,
+                            ..*person
+                        },
+                        Look {
+                            leader: true,
+                            hurt: true,
+                            commander: armed,
+                            armor: armed.then(|| kit(WorkshopTier::Kilnworks)),
+                            tool: (!armed).then_some(Piece::Hammer),
+                            ..look
+                        },
+                        &mut out,
+                    );
+                    assert_eq!(out.len(), 8);
+                }
+            }
             let body = world.lineage(person.stable_id as u32).unwrap();
             assert_eq!(person.frame, frame(Some(body), false));
             shapes.insert(body);
             assert!(!person.moving);
         }
+        assert_eq!(rulers, [1, 6, 11, 16]);
         assert_eq!(shapes.len(), 4);
         let mark = |n| streets.uniforms[&people[n as usize].stable_id].badge;
         let hair: std::collections::BTreeSet<_> = people[..4]

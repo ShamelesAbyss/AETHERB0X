@@ -332,36 +332,8 @@ impl Pen {
                     }
                 }
             }
-            Hide | Leather | Scale | Plate | Hood | Cap | Helm | Sallet => {
-                let (shade, base, rim) = [
-                    (0x562d37, 0x995236, FLAX),
-                    (0x532641, COPPER, HONEY),
-                    (0x37415c, STEEL, EDGE),
-                    (0x293647, 0x587e8e, 0xffd971),
-                ][(item as usize - Hide as usize) % 4];
-                if (item as usize) < Hood as usize {
-                    self.rect(1, y + 1, 6, y + 13, INK);
-                    self.rect(1, y + 2, 5, y + 11, shade);
-                    self.rect(2, y + 2, 5, y + 9, base);
-                    for j in [3, 6, 9] {
-                        self.line(2, y + j, 5, y + j, shade);
-                        self.line(2, y + j - 1, 4, y + j - 1, rim);
-                        if item == Scale {
-                            self.dot(2 + j % 2, y + j, EDGE);
-                        }
-                    }
-                    self.dot(3, y + 11, HONEY);
-                } else {
-                    self.rect(1, y + 5, 6, y + 13, INK);
-                    self.rect(2, y + 2, 5, y + 10, shade);
-                    self.rect(2, y + 4, 4, y + 8, base);
-                    self.line(2, y + 3, 4, y + 3, rim);
-                    self.line(1, y + 11, 6, y + 11, rim);
-                    if item == Sallet || item == Helm {
-                        self.line(3, y + 2, 3, y + 10, rim);
-                        self.dot(3, y + 10, LIGHT);
-                    }
-                }
+            Hide | Leather | Scale | Plate | Hood | Cap | Helm | Sallet | Wrap => {
+                self.protection(item, y);
             }
             Satchel => {
                 self.rect(1, y + 2, 6, y + 13, INK);
@@ -370,13 +342,6 @@ impl Pen {
                 self.line(1, y + 3, 5, y + 3, FLAX);
                 self.line(3, y + 6, 3, y + 8, HONEY);
                 self.dot(3, y + 6, CREAM);
-            }
-            Wrap => {
-                self.rect(1, y + 1, 6, y + 13, DARK);
-                self.rect(1, y + 2, 5, y + 12, FLAX);
-                self.line(1, y + 3, 5, y + 5, LIGHT);
-                self.line(1, y + 8, 5, y + 10, LIGHT);
-                self.dot(4, y + 7, RUSSET);
             }
         }
     }

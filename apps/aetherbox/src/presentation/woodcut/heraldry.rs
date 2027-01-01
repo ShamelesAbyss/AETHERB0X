@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! A kite shield, upright lance, thrust sprite and two heraldic badges use
+//! A kite shield, axe and pike in two poses and two heraldic badges use
 //! disjoint parts of the Pike cell. The standard has its own marching folds.
 use super::{Pen, BEAM, CREAM, DARK, HONEY, INK, LIGHT, SHALE, WOOD};
 
@@ -49,34 +49,51 @@ impl Pen {
         self.oval(8, 16, 2, 2, 0xffffff);
         self.dot(8, 16, DARK);
         self.dot(7, 15, LIGHT);
-        // The upward stance keeps the blade clear of the soldier's face.
-        self.line(20, 25, 26, 5, INK);
-        self.line(21, 25, 27, 5, BEAM);
-        self.line(22, 23, 27, 5, HONEY);
-        self.line(23, 19, 26, 7, CREAM);
-        for row in 0..8 {
-            let x = 28 - row / 3;
-            let w = if row < 5 { row / 2 } else { (8 - row) / 2 };
-            self.line(x - w, 1 + row, x + w, 1 + row, SHALE);
-            self.line(x - w, 1 + row, x, 1 + row, 0xb9e2eb);
-            self.dot(x, 1 + row, LIGHT);
+        // Two upright silhouettes in eight texels each. A broad moon axe
+        // and a leaf blade with a short streaming knot on the socket.
+        for x in [19, 27] {
+            self.line(x - 2, 24, x, 5, INK);
+            self.line(x - 1, 24, x + 1, 5, BEAM);
+            self.line(x, 23, x + 2, 5, HONEY);
+            self.line(x, 14, x + 1, 8, CREAM);
+            self.line(x - 2, 21, x, 21, DARK);
+            self.line(x - 2, 22, x, 22, CREAM);
         }
-        self.line(23, 8, 28, 9, INK);
-        self.line(23, 7, 28, 8, HONEY);
-        self.line(26, 10, 30, 12, 0xcb3746);
-        self.line(26, 11, 29, 13, 0x981c3c);
-        self.line(22, 21, 25, 22, INK);
-        // Upright UVs and this horizontal blade are swapped only during
-        // actual town-pair contact. Silver bevel highlights the strike.
-        self.rect(1, 28, 24, 30, INK);
-        self.line(2, 29, 23, 29, HONEY);
-        self.line(6, 29, 20, 29, CREAM);
-        self.rect(20, 27, 21, 30, BEAM);
-        self.line(21, 27, 21, 30, HONEY);
-        self.line(22, 27, 30, 29, INK);
-        self.line(22, 28, 29, 29, 0xafe2e7);
-        self.line(22, 29, 30, 29, LIGHT);
-        self.line(22, 30, 26, 30, SHALE);
+        for x in [17, 22] {
+            let mid = if x == 17 { 18 } else { 21 };
+            self.line(x, 2, x, 9, SHALE);
+            self.line(x, 2, x, 6, LIGHT);
+            self.line(mid, 3, mid, 8, DARK);
+            self.line(mid, 3, mid, 5, 0xbbe7eb);
+        }
+        self.rect(19, 3, 20, 7, INK);
+        self.line(19, 4, 20, 4, HONEY);
+        self.line(19, 5, 20, 5, CREAM);
+        self.line(19, 6, 20, 6, BEAM);
+        for i in 0..8 {
+            let w = (i.min(8 - i) + 1) / 2;
+            self.line(28 - w, i + 1, 28 + w, i + 1, SHALE);
+            self.line(28 - w, i + 1, 28, i + 1, 0xbbe7eb);
+            self.dot(28, i + 1, LIGHT);
+        }
+        self.line(25, 9, 30, 9, INK);
+        self.line(25, 8, 30, 8, HONEY);
+        self.line(28, 10, 30, 12, 0xcb3746);
+        self.line(28, 11, 30, 13, 0x981c3c);
+        // Side strikes, rotated moon blade and longer tempered point.
+        for x in [1, 17] {
+            self.rect(x, 28, x + 9, 30, INK);
+            self.line(x + 1, 29, x + 9, 29, HONEY);
+        }
+        self.line(9, 27, 14, 27, LIGHT);
+        self.line(10, 28, 13, 28, 0xbbe7eb);
+        self.line(11, 29, 12, 29, SHALE);
+        self.line(8, 30, 12, 30, DARK);
+        self.line(24, 27, 24, 30, HONEY);
+        self.line(25, 27, 30, 29, INK);
+        self.line(25, 28, 29, 29, 0xbbe7eb);
+        self.line(25, 29, 30, 29, LIGHT);
+        self.line(25, 30, 28, 30, SHALE);
     }
 
     pub(super) fn standard(&mut self) {

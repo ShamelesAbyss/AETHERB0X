@@ -4,6 +4,7 @@
 //! rasterization, draw-time randomness or additional texture bindings.
 use crate::studio::{StudioFrame as F, INNER};
 use eidolith_prometheus::png::ImageRgba;
+mod armory;
 mod folk;
 mod hedgerow;
 mod heraldry;
