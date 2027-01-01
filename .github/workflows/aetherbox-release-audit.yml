@@ -1,0 +1,71 @@
+name: AETHERB0X production audit
+
+# The local controller owns review, signing, the draft and promotion.
+# This second verifier has no production credentials or publication rights.
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: Release stage
+        required: true
+        type: choice
+        options: [qualify, published, latest, inspect]
+      revision:
+        description: Full reviewed main commit
+        required: true
+        type: string
+      player_run:
+        description: Successful manual Android journey run on this main revision
+        type: string
+      engine_run:
+        description: Successful EIDOLITH run on this main revision
+        type: string
+      previous_tag:
+        description: Previous stable release tag
+        type: string
+      release_id:
+        description: Exact published release ID except in qualify
+        type: string
+      checksums_sha256:
+        description: Local SHA-256 of SHA256SUMS.txt except in qualify
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: aetherbox-production-audit
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    if: github.repository == 'ShamelesAbyss/AETHERB0X' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.revision == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Run release policy regressions
+        run: python3 -B -I apps/aetherbox/tools/test_release_audit.py
+      - name: Install pinned APK inspection tools
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"'
+      - name: Check exact main commit, upgrade journey and release identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGE: ${{ inputs.phase }}
+          REVISION: ${{ inputs.revision }}
+          PLAYER_RUN: ${{ inputs.player_run }}
+          ENGINE_RUN: ${{ inputs.engine_run }}
+          PREVIOUS_TAG: ${{ inputs.previous_tag }}
+          RELEASE_ID: ${{ inputs.release_id }}
+          CHECKSUMS_SHA256: ${{ inputs.checksums_sha256 }}
+        run: python3 -B -I apps/aetherbox/tools/release_audit.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: aetherbox-audit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/aetherbox-receipt.json
+          if-no-files-found: error
+          retention-days: 7
