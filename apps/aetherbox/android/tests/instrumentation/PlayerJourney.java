@@ -354,7 +354,9 @@ public final class PlayerJourney extends Instrumentation {
     }
     private void load(String seed) {
         boolean cold=scan(ui.getRootInActiveWindow(),"=Worldforge atlas")!=null;
-        if(cold)press("My Worlds");
+        // A cold start adds Continue only after checking the portable shelf.
+        // Wait for that final navigation layout before dispatching a real tap.
+        if(cold)click(settledTarget("=Continue","=My Worlds",true));
         else {press("World");press("Load saved world");}
         String match="+Seed "+seed;
         // Tap the card carrying the exact seed. Multiple Load buttons can
@@ -547,7 +549,8 @@ public final class PlayerJourney extends Instrumentation {
             press("World");press("Export world backup…");
             expect("Private worlds stay on this installation");press("OK");
         }else{
-            press("My Worlds");press("Load private world");
+            click(settledTarget("=Continue","=My Worlds",true));
+            press("Load private world");
             click(node("+Seed "+FORGE_TEXT+" · Tick 42"));
             expect("Open private world?");
             AccessibilityNodeInfo confirm=node("=Open");
