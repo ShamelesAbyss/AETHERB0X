@@ -365,7 +365,10 @@ public final class PlayerJourney extends Instrumentation {
         press("Life story");expect("Life and immediate family");expect("Tick ");shot("life-story");
         press("Follow");expect("Following ");ready();
         click(node("+Family trail"));expect("Register");expect("Done");shot("family-trail");
-        press("Done");expect("Following ");ready();
+        press("Weave");expect("Family loom");expect("Generation ");shot("family-loom");
+        press("Done");expect("Loom ›");ready();
+        click(node("+Loom ›"));expect("Family loom");press("Family trail");
+        expect("Weave");press("Done");expect("Following ");ready();
         check(Arrays.equals(original,saveBytes(9181)),"Reading families modified the save");
         results.putString("watershed",digest(original));
     }
