@@ -96,6 +96,13 @@ public final class FamilyTrailTest {
         assert lost.complete() && lost.woven==3 && lost.story(1).contains("Lost");
         HouseholdCloth pruned=v.open(2,FamilyTrail.from(season(2,false,true),1));
         assert pruned.complete() && pruned.stitches.size()==1;
+
+        ByteBuffer b=ByteBuffer.allocate(35).order(ByteOrder.LITTLE_ENDIAN);
+        b.put(new byte[]{65,66,75,49}).putShort((short)1).putShort((short)1)
+                .putShort((short)1).putInt(1).put(new byte[]{1,65,1,66});
+        row(b,1,0,1,1,0);
+        HouseholdCloth gone=v.open(3,FamilyTrail.from(FamilyBook.read(b.array()),1));
+        assert gone.stitches.isEmpty() && !gone.complete() && gone.towns==0;
     }
 
     private static void deepLine() {
@@ -125,6 +132,12 @@ public final class FamilyTrailTest {
             assert trail.subject.home.equals(i==2?"Cairnreach":"Cairnford");
             System.out.println(trail.subject.title()+" in "+trail.subject.home+" / "+cloth.progress());
         }
+        HouseholdCloth thorn=v.open(2,FamilyTrail.from(book,22));
+        assert thorn.woven==3 && !thorn.complete();
+        assert thorn.story(0).contains("Dawn") && thorn.story(3).contains("Swallow");
+        assert thorn.story(4).contains("Fir") && thorn.story(4).contains("Krag Slate  #18");
+        assert v.open(2,FamilyTrail.from(book,14)).woven==4;
+        assert v.open(2,FamilyTrail.from(book,16)).complete();
         assert Arrays.equals(packet,original);
     }
 }

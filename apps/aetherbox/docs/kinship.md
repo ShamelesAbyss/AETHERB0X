@@ -10,6 +10,32 @@ Choose **Residents**, open a name and tap **Life story**. Here the same events a
 
 In the three-generation world below, find **Krag Irondelve #6**. His home at the start was Cairnwick. Read his life story to see how Cairnford began, then find **Krag Slate #18** and see who arrived at tick 680. In Hilda Irondelve’s story, look for the year her adopted child Boric was lost. The record stays with the family even after the town’s short event log has moved on.
 
+## Weaving the household cloth
+
+Choose a living resident and **Follow**. Tap **Family trail** above the map, then **Weave**. Each diamond belongs to one person. Every adopted child carries their guardian’s stitches and adds a new one. A resident who crosses the valley keeps the same motif. Each surviving branch can still teach you its pattern after a guardian dies.
+
+Try to finish the cloth in as few visits as possible. A row marked **+2** can fill two empty diamonds with a single visit. Tap the row to follow that relative on the map. Their stitch travels beside their name. Tap **Loom** to see what you recovered. Use the arrows to read the name and history behind a diamond. Long cloths have a slider that reaches every generation.
+
+In the paused three-generation world below, start with Krag Irondelve. See if you can complete five stitches in four visits. Where would you go to recover Krag Slate’s pattern without visiting him?
+
+<details>
+<summary>One route through two settlements</summary>
+
+| Follow | Home at tick 680 | Stitches recovered so far |
+| --- | --- | ---: |
+| Krag Irondelve #6 | Cairnford | 1 of 5 |
+| Thorn Slate #22 | Cairnford | 3 of 5 |
+| Erik Slate #14 | Cairnreach | 4 of 5 |
+| Grun Slate #16 | Cairnford | 5 of 5 |
+
+Thorn’s fir comes with Krag Slate’s swallow and Krag Irondelve’s dawn. Erik and Grun each have a separate stitch. Start with Thorn on a fresh load and you can finish in three visits.
+
+</details>
+
+The loom counts everyone still alive and every ancestor with a living descendant. A new child adds a diamond. If a branch dies out, its final stitches leave the cloth and its names stay in the register. **Cloth complete** means you have recovered every surviving stitch at that moment.
+
+The patterns come from the recorded family tree. The game remembers your visits only while this world stays open in the current activity. Reopening a save rebuilds the same cloth with a fresh challenge. Weaving leaves the town’s decisions, random draws, backups and checkpoints unchanged.
+
 ## Replaying three generations
 
 From `apps/aetherbox`, give the example a new directory name. It creates two ordinary ABJ8 backups. Both start from the same recorded First Light opening on seed **9181**, size **64 × 64**, through tick 120.
@@ -62,6 +88,20 @@ cargo test --release --locked --offline -j 2 --manifest-path android/rust/Cargo.
 javac -encoding UTF-8 -d "$TEMP_CLASSES" android/src/com/shamelessabyss/aetherbox/FamilyBook.java android/tests/FamilyBookTest.java
 java -ea -cp "$TEMP_CLASSES" com.shamelessabyss.aetherbox.FamilyBookTest
 ```
+
+To replay the loom route on a JVM, choose a fresh filename for the native family snapshot. The Rust test creates that file once and rejects an existing path.
+
+```sh
+fixture="$TEMP_CLASSES/three-generations.abk"
+AETHERBOX_FAMILY_FIXTURE="$fixture" cargo test --release --locked --offline -j 2 \
+  --manifest-path android/rust/Cargo.toml --lib kinship_first_light
+src=android/src/com/shamelessabyss/aetherbox
+javac -encoding UTF-8 -d "$TEMP_CLASSES" "$src/FamilyBook.java" "$src/FamilyTrail.java" \
+  "$src/HearthMark.java" "$src/HouseholdCloth.java" "$src/WovenBand.java" android/tests/FamilyTrailTest.java
+java -Xmx128m -ea -cp "$TEMP_CLASSES" com.shamelessabyss.aetherbox.FamilyTrailTest "$fixture"
+```
+
+This check covers the two towns, a lost guardian, a change of home, a new child and a synthetic 98,340-person line. The Android player journey separately opens the loom from the map and checks that the saved journal stays byte-identical.
 
 Use a temporary class directory for `TEMP_CLASSES`. Cold replay of the two-decision run reproduced the household rows, canonical state and journal bytes. A separate control with family tracking disabled produced the same simulation and save bytes. Three v0.1.0 golden fixtures matched on reopening and after one and eight ticks. The host JVM also decoded snapshots taken directly from the Rust Android host. Android UI and instrumentation sources compiled, and the arm64 JNI syntax check passed. The release and development Rust hosts both reproduced the two 680-tick histories from scratch and re-saved both backups byte for byte.
 
