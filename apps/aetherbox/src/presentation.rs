@@ -3,6 +3,7 @@ use crate::{studio::StudioAtlas, view::Camera, World};
 use eidolith::lumen_aion::LumenQuadInstance;
 
 mod follow;
+mod founding;
 mod chart;
 pub(crate) mod architecture;
 pub(crate) mod battle;
@@ -2123,7 +2124,7 @@ impl WorldUi {
     ) -> Result<Tap, crate::journal::JournalError> {
         use crate::{
             hud::{Action, HudCommand, HudHit},
-            journal::Command,
+            journal::{Command, Receipt},
         };
         // This specific explanation should not be announced again when the
         // next tap merely opens a drawer or chooses a different tool.
@@ -2155,7 +2156,19 @@ impl WorldUi {
             }
             HudHit::Command(HudCommand::ConfirmMigrant) => {
                 return match self.hud.confirm_migrant(owner.world()) {
-                    Some(command) => owner.commit(command).map(Tap::Action),
+                    Some(command) => {
+                        let receipt = owner.commit(command)?;
+                        match receipt {
+                            Receipt::MigrantLaunched(id) => {
+                                self.record_outcome(true, founding::migrant(owner.world(), id, false));
+                            }
+                            Receipt::MigrantRecallRequested(id) => {
+                                self.record_outcome(true, founding::migrant(owner.world(), id, true));
+                            }
+                            _ => {}
+                        }
+                        Ok(Tap::Action(receipt))
+                    },
                     None => Ok(Tap::Consumed),
                 };
             }
@@ -2682,6 +2695,8 @@ impl WorldUi {
         match owner.commit(action) {
             Ok(receipt) => {
                 let summary = match receipt {
+                    Receipt::Found(id) | Receipt::Chartered(id) => founding::founded(owner.world(), id),
+                    Receipt::Settlers(id) => founding::settlers(owner.world(), id),
                     crate::journal::Receipt::MagmaVent(r) => {
                         format!("Magma vent: poured lava on {} tiles", r.changed)
                     }
@@ -4203,6 +4218,12 @@ mod migrate_hud_tests {
         );
         assert_eq!(active.destination, destination);
         let paid = world.civilizations().towns()[0];
+        let name = crate::civilizations::worker_name(worker, paid.culture);
+        let town = world.town_name(paid.id).unwrap();
+        assert_eq!(
+            ui.last_outcome().unwrap().summary,
+            format!("{name} set out from {town} for ({}, {})", destination.0, destination.1)
+        );
         assert_eq!((stock.food - paid.food, stock.wood - paid.wood), (8, 4));
         assert_eq!(stock.residents, paid.residents);
         assert_eq!(world.civilizations().towns().len(), 1);
@@ -4234,6 +4255,10 @@ mod migrate_hud_tests {
             ui.tap(&mut world, &mut journal, camera, pane, confirm)
                 .unwrap(),
             Tap::Action(Receipt::MigrantRecallRequested(lease))
+        );
+        assert_eq!(
+            ui.last_outcome().unwrap().summary,
+            format!("Recall requested · {name} back to {town}")
         );
         assert_eq!(
             world.civilizations().towns()[0],
