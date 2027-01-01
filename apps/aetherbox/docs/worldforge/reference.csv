@@ -1,0 +1,7 @@
+family,side,seed,land,masses,major,singletons,largest,largest_share,sea_gap,coast,coast_ratio,basins,enclosed,crossings,viable,four_spaced,walk,forest,vents,shoals,reefs,grid,circle
+Watershed,64,9181,1741,1,1,0,1741,1.00000,-1,556,13.3253,6,15,0,1122,4,104,665,0,0,0,false,false
+Archipelago,64,13762283057876645407,1141,9,9,0,185,0.16214,62,450,13.3220,0,0,0,816,4,20,389,0,0,0,true,false
+Ring,64,13762283057876645407,1328,1,1,0,1328,1.00000,-1,316,8.6714,1,653,0,920,4,79,318,0,0,0,false,true
+RiverKingdoms,64,9181,2268,2,1,0,2253,0.99339,1,822,17.2604,4,5,3,1291,4,212,853,0,591,14,false,false
+ShatteredSeas,64,13762283057876645407,988,17,10,0,171,0.17308,11,668,21.2519,2,2,1,588,4,28,361,0,1162,315,false,false
+DrownedCrown,64,13762283057876645407,1661,5,3,1,932,0.56111,3,624,15.3109,4,5,4,1011,4,114,542,0,697,69,false,false
