@@ -383,3 +383,5 @@ impl World {
         }
     }
 }
+
+crate::civilizations::freezer::fields!(Realms { capitals, pressure, protectorates });
