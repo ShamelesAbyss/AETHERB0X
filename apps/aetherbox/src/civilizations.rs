@@ -1477,6 +1477,12 @@ impl Civilizations {
             previous,
             next: candidate,
         });
+        if let Some(book) = &mut self.households {
+            book.remember(self.tick, town, crate::kinship::FamilyChange::Leadership {
+                previous,
+                next: candidate,
+            });
+        }
     }
 
     fn established_leader_at_home(&self, town: Town) -> bool {
@@ -2399,6 +2405,12 @@ impl Civilizations {
                     self.workers[worker].town = v.destination;
                     self.towns[from].residents = self.towns[from].residents.saturating_sub(1);
                     self.towns[to].residents += 1;
+                    if let Some(book) = &mut self.households {
+                        book.remember(self.tick, v.destination, crate::kinship::FamilyChange::Landed {
+                            resident: v.passenger,
+                            from: v.origin,
+                        });
+                    }
                 }
                 // The raider can now take ordinary land CORTEX decisions.
                 self.maritime_receipt(&v, MaritimeKind::Arrived, 0);
@@ -3170,7 +3182,7 @@ impl Civilizations {
                 self.slot_history.released(w.brain);
             }
             if let Some(book) = &mut self.households {
-                book.loss(w.id, self.tick);
+                book.loss(w.id, w.town, self.tick);
             }
             self.remember(w.town, 0, EventKind::Lost, w.id);
         }

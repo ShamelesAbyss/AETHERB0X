@@ -9,17 +9,52 @@ use crate::{
     journal::MAX_TICK,
     Preset, Ruleset, World,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 const MATURITY: u64 = 16 * TICKS_PER_YEAR;
 // There are at most 12 towns, 3 original founders per town and one
 // possible paid birth per town every 8 ticks. Never evict an ancestor.
 const LIMIT: usize = 12 * (3 + MAX_TICK as usize / 8);
+const EVENT_LIMIT: usize = 8192;
+
+/// A witnessed change in one household or town. The named resident keeps
+/// their original identity when a voyage, founding or succession succeeds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FamilyChange {
+    Leadership {
+        previous: Option<u32>,
+        next: Option<u32>,
+    },
+    Founded {
+        resident: u32,
+        from: u32,
+    },
+    Landed {
+        resident: u32,
+        from: u32,
+    },
+    Birth {
+        resident: u32,
+        guardian: Option<u32>,
+    },
+    Loss {
+        resident: u32,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FamilyEvent {
+    pub tick: u64,
+    pub town: u32,
+    pub change: FamilyChange,
+}
 
 #[derive(Default)]
 pub(crate) struct Households {
     people: BTreeMap<u32, Entry>,
     overflow: bool,
+    events: VecDeque<FamilyEvent>,
+    omitted: u32,
 }
 
 struct Entry {
@@ -32,6 +67,14 @@ struct Entry {
 }
 
 impl Households {
+    pub(crate) fn remember(&mut self, tick: u64, town: u32, change: FamilyChange) {
+        if self.events.len() == EVENT_LIMIT {
+            self.events.pop_front();
+            self.omitted = self.omitted.saturating_add(1);
+        }
+        self.events.push_back(FamilyEvent { tick, town, change });
+    }
+
     pub(crate) fn founder(&mut self, id: u32, town: u32, tick: u64) {
         self.register(id, town, tick, false, None);
     }
@@ -64,6 +107,14 @@ impl Households {
             .min()
             .map(|(_, _, id)| id);
         self.register(id, town, tick, true, guardian);
+        self.remember(
+            tick,
+            town,
+            FamilyChange::Birth {
+                resident: id,
+                guardian,
+            },
+        );
     }
 
     fn register(&mut self, id: u32, origin: u32, entered: u64, born: bool, guardian: Option<u32>) {
@@ -87,9 +138,12 @@ impl Households {
         );
     }
 
-    pub(crate) fn loss(&mut self, id: u32, tick: u64) {
+    pub(crate) fn loss(&mut self, id: u32, town: u32, tick: u64) {
         if let Some(record) = self.people.get_mut(&id) {
-            record.lost.get_or_insert(tick);
+            if record.lost.is_none() {
+                record.lost = Some(tick);
+                self.remember(tick, town, FamilyChange::Loss { resident: id });
+            }
         }
     }
 }
@@ -109,6 +163,13 @@ pub struct Resident {
 }
 
 impl World {
+    /// Number of omitted events followed by the retained events in simulation
+    /// order. Truncation never removes a person or a recorded adoption.
+    pub fn family_history(&self) -> Option<(u32, &VecDeque<FamilyEvent>)> {
+        let book = self.civilizations().households.as_ref()?;
+        (!book.overflow).then_some((book.omitted, &book.events))
+    }
+
     /// ABJ8 and ABJ9 reopen via complete replay, including every birth.
     /// Unsupported or incomplete worlds have no family view.
     pub fn families(&self) -> Option<Vec<Resident>> {
@@ -171,6 +232,73 @@ mod tests {
             soil_moisture_mu: 40,
             ..Default::default()
         })
+    }
+
+    #[test]
+    fn kinship_town_records_loss_succession_and_vacancy_in_order() {
+        let mut world =
+            World::new_with_ruleset(9181, Preset::Watershed, 32, Ruleset::V020).unwrap();
+        let c = &mut world.civilizations;
+        c.found(Culture::Dawnfolk, 12, 13, meadow).unwrap();
+        assert!(c.apply_calamity_hit(1, 999, 101));
+        c.step(1, meadow);
+        assert!(c.apply_calamity_hit(2, 999, 101));
+        assert!(c.apply_calamity_hit(3, 999, 101));
+        c.step(2, meadow);
+        c.step(3, meadow);
+        let (omitted, rows) = world.family_history().unwrap();
+        assert_eq!(omitted, 0);
+        assert!(rows.iter().all(|r| r.town == 1));
+        assert_eq!(
+            rows.iter().map(|e| (e.tick, e.change)).collect::<Vec<_>>(),
+            [
+                (
+                    0,
+                    FamilyChange::Leadership {
+                        previous: None,
+                        next: Some(1)
+                    }
+                ),
+                (0, FamilyChange::Loss { resident: 1 }),
+                (
+                    1,
+                    FamilyChange::Leadership {
+                        previous: Some(1),
+                        next: Some(2)
+                    }
+                ),
+                (1, FamilyChange::Loss { resident: 2 }),
+                (1, FamilyChange::Loss { resident: 3 }),
+                (
+                    2,
+                    FamilyChange::Leadership {
+                        previous: Some(2),
+                        next: None
+                    }
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn kinship_bounded_history_does_not_evict_the_family() {
+        let mut book = Households::default();
+        book.founder(1, 1, 0);
+        book.register(2, 1, 8, true, Some(1));
+        for i in 0..EVENT_LIMIT + 7 {
+            book.remember(
+                i as u64,
+                1,
+                FamilyChange::Landed {
+                    resident: 2,
+                    from: 3,
+                },
+            );
+        }
+        assert_eq!(book.events.len(), EVENT_LIMIT);
+        assert_eq!(book.omitted, 7);
+        assert_eq!(book.events[0].tick, 7);
+        assert_eq!(book.people[&2].guardian, Some(1));
     }
 
     #[test]
@@ -265,12 +393,14 @@ mod tests {
         assert!(world.canonical_bytes().unwrap() == control.canonical_bytes().unwrap());
         let (mut j, mut replay) = Journal::reopen(&bytes).unwrap();
         assert_eq!(rows, replay.families().unwrap());
+        assert_eq!(world.family_history(), replay.family_history());
         assert_eq!(j.encode(), bytes);
         for _ in 0..32 {
             journal.advance(&mut world).unwrap();
             j.advance(&mut replay).unwrap();
         }
         assert_eq!(world.families(), replay.families());
+        assert_eq!(world.family_history(), replay.family_history());
         assert_eq!(j.encode(), journal.encode());
     }
 
@@ -279,6 +409,7 @@ mod tests {
         for rules in [Ruleset::V010, Ruleset::V020] {
             let w = World::new_with_ruleset(9181, Preset::BoxWorld, 32, rules).unwrap();
             assert!(w.families().is_none());
+            assert!(w.family_history().is_none());
         }
     }
 }

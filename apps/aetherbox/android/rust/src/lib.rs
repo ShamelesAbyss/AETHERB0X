@@ -1193,14 +1193,19 @@ pub unsafe extern "C" fn ab_android_frame(
         if floats.is_null() || flags.is_null() || !(1..=MAX_QUADS).contains(&cap) {
             return 0;
         }
+        let mut marked = None;
         if let Some(subject)=host.following {
             if let Some(tile)=host.follow_position(subject) {
+                if let InspectionSubject::Worker(id) = subject { marked = Some((id, tile)); }
                 let side=host.world.side();
                 host.camera(pane).focus(side,pane,tile,None);
             } else {host.following=None;}
         }
         let camera = *host.camera(pane);
         let mut packets = host.ui.frame_budgeted(&mut host.world, &host.atlas, camera, pane);
+        if let Some((id, tile)) = marked {
+            host.ui.append_follow_mark(id, tile, camera, pane, cap, &mut packets);
+        }
         let selection = host.ui.paint_selection();
         if host.paint_gesture.as_ref().is_some_and(|pending| {
             !selection.is_some_and(|selected| pending.matches(selected, camera, pane))

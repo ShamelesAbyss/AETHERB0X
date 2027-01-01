@@ -5,6 +5,7 @@ use aetherbox::{
     bestiary::Kind,
     civilizations::Culture,
     journal::{Command, Journal},
+    kinship::FamilyChange,
     Preset, Ruleset, World,
 };
 use std::{error::Error, fs, io::Write, path::PathBuf};
@@ -66,6 +67,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         assert!(cold.canonical_bytes()? == world.canonical_bytes()?);
         assert_eq!(cold.chronicle_text(), world.chronicle_text());
         assert_eq!(cold.families().as_ref(), Some(&people));
+        assert_eq!(cold.family_history(), world.family_history());
+        let (omitted, events) = cold.family_history().ok_or("Missing household history")?;
+        assert_eq!(omitted, 0);
         println!(
             "{} · tick 680 · {} bytes · exact replay passed",
             path.display(),
@@ -76,6 +80,32 @@ fn main() -> Result<(), Box<dyn Error>> {
             world.civilizations().towns().len(),
             people.len() - lost
         );
+        println!("  {} household events", events.len());
+        for e in events {
+            let town = cold.town_name(e.town).unwrap();
+            let person = |id| format!("{} #{id}", resident(id).unwrap().name);
+            match e.change {
+                FamilyChange::Founded { resident, from } => println!(
+                    "  tick {} · {} left {} and founded {town}",
+                    e.tick,
+                    person(resident),
+                    cold.town_name(from).unwrap()
+                ),
+                FamilyChange::Leadership {
+                    previous: Some(old),
+                    next: Some(new),
+                } => println!(
+                    "  tick {} · {} succeeded {} in {town}",
+                    e.tick,
+                    person(new),
+                    person(old)
+                ),
+                FamilyChange::Loss { resident } => {
+                    println!("  tick {} · {town} lost {}", e.tick, person(resident))
+                }
+                _ => {}
+            }
+        }
         if pause {
             for id in [6, 18, 22] {
                 let p = resident(id).unwrap();

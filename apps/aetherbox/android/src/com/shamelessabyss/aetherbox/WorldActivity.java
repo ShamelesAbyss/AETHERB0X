@@ -6,7 +6,9 @@ import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
 import android.graphics.Typeface;
+import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
@@ -328,16 +330,41 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         if (resumed && hasSurface && nativeHost!=0) action(nativeHost,5,0,0,0);
         updatePlay();
     }
-    private void announce(String text) {baseNote=text;publishStatus();}
+    // Written only on the game thread. A focus is local to one world revision.
+    private int trailResident;
+    private long trailRevision;
+    private int[] trailStitch;
+    private final HouseholdCloth.Visits loomVisits = new HouseholdCloth.Visits();
+    private void announce(String text) {
+        if(!text.startsWith("Following "))trailResident=0;
+        baseNote=text;
+        publishStatus();
+    }
     private void publishStatus() {
         final String presentation=proof?" · Vulkan queue accepted":hasSurface&&resumed
                 ? retries==0?" · Vulkan unproven":" · Waiting for Vulkan":"";
         final String line=baseNote, detail=baseNote+presentation;
+        final int resident=trailRevision==worldRevision?trailResident:0;
+        final int[] stitch=resident>0?trailStitch:null;
+        final long revision=worldRevision;
         ui.post(()->{
             if(destroyed)return;
             statusDetail=detail;
             status.setText(line);
-            status.setContentDescription(detail+". Tap for details.");
+            BitmapDrawable mark=null;
+            if(stitch!=null){
+                Bitmap image=Bitmap.createBitmap(stitch,WovenBand.SIDE,WovenBand.SIDE,Bitmap.Config.ARGB_8888);
+                mark=new BitmapDrawable(getResources(),image);
+                mark.setFilterBitmap(false);
+                mark.setBounds(0,0,status.getLineHeight(),status.getLineHeight());
+            }
+            status.setCompoundDrawablesRelative(mark,null,null,null);
+            status.setContentDescription(detail+(resident==0?". Tap for details.":
+                    stitch!=null?". Tap to return to the loom.":". Tap for relatives or drag the map to release."));
+            status.setOnClickListener(v->{
+                if(resident>0)openTrail(resident,revision,stitch!=null);
+                else showReport("World status",detail);
+            });
         });
     }
 
@@ -364,6 +391,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         status.setText(baseNote);
         status.setTextColor(PAPER);
         status.setTextSize(13);
+        status.setCompoundDrawablePadding(dp(6));
         status.setSingleLine(true);
         status.setEllipsize(TextUtils.TruncateAt.END);
         status.setPadding(dp(12),dp(6),dp(8),dp(6));
@@ -546,6 +574,8 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             if(!active()||studioOpen||generation!=requestedGeneration)return;
             if(contextBound&&(inputEpoch!=storageEpoch.get()||inputRevision!=worldRevision||storagePending))return;
             int response=action(nativeHost,op,x,y,value);
+            if(trailResident!=0&&!observing&&(op==1||op==3||op==4||op==BRUSH_BEGIN))
+                announce("Free camera · Menu → Find & follow");
             if(op==POLITICS_LENS){
                 if(response==1){
                     announce("Politics lens · "+POLITICS_MODES[(int)value]);
@@ -744,12 +774,47 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             }).setNegativeButton("Close",null).show();
     }
 
+    private void following(String name) {
+        announce("Following "+name+(trailResident==0?" · drag to release":
+                trailStitch!=null?" · Loom ›":" · Family trail ›"));
+    }
+
+    private void openTrail(int id,long revision,boolean weaving){
+        work.post(()->{
+            if(!active()||studioOpen||storagePending||revision!=worldRevision||id!=trailResident)return;
+            FamilyTrail trail=FamilyTrail.from(FamilyBook.read(prepareExport(nativeHost,9)),id);
+            HouseholdCloth cloth=weaving&&trail!=null?loomVisits.open(revision,trail):null;
+            if(trail!=null&&(trailStitch!=null)!=weaving){
+                trailStitch=weaving?WovenBand.stitch(trail.subject):null;
+                following(trail.subject.name);
+            }
+            ui.post(()->{
+                if(!foreground||destroyed||storagePending||revision!=worldRevision)return;
+                Runnable report=()->showReport("World status",statusDetail);
+                if(trail==null){report.run();return;}
+                new TrailDialog(this,trail).show(p->navigate(-p.id,p.name,revision,true,
+                        weaving?WovenBand.stitch(p):null),
+                        ()->showFamilies(revision),report,()->openTrail(id,revision,!weaving),cloth);
+            });
+        });
+    }
+
     private void navigate(int key,String name,long revision){
+        navigate(key,name,revision,false,null);
+    }
+
+    private void navigate(int key,String name,long revision,boolean fromFamily,int[] stitch){
         stopDrift();
         work.post(()->{
-            if(!active()||studioOpen||revision!=worldRevision)return;
+            if(!active()||studioOpen||storagePending||revision!=worldRevision)return;
             if(action(nativeHost,NAVIGATE,0,0,key)==1){
-                announce(key>0?name:"Following "+name+" · drag to release");
+                trailResident=key<0&&(fromFamily||FamilyTrail.from(
+                        FamilyBook.read(prepareExport(nativeHost,9)),-key)!=null)?-key:0;
+                trailRevision=revision;
+                trailStitch=stitch;
+                if(stitch!=null)loomVisits.visit(revision,trailResident);
+                if(key>0)announce(name);
+                else following(name);
                 changed();
             }else announce("No single living subject here · try Find & follow");
         });
@@ -831,7 +896,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             }
             ui.post(()->{
                 if(!foreground||destroyed||revision!=worldRevision||storagePending)return;
-                new FamilyReader(this,book,pinned,(id,name)->navigate(-id,name,revision)).show();
+                new FamilyReader(this,book,pinned,(id,name)->navigate(-id,name,revision,true,null)).show();
             });
         });
     }

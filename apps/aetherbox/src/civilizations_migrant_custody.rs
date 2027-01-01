@@ -542,6 +542,12 @@ impl MigrationCustody {
                     hungry_ticks: 0,
                 });
                 civ.remember(id, home.id, EventKind::Founded, 1);
+                if let Some(book) = &mut civ.households {
+                    book.remember(civ.tick, id, crate::kinship::FamilyChange::Founded {
+                        resident: w.id,
+                        from: home.id,
+                    });
+                }
                 self.active = None;
                 // Integration must detach this custody owner or release it
                 // before updating leader to avoid away exclusions.
