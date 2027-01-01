@@ -926,7 +926,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 }
                 String hint=touring?"World tour · Play to travel · Drag to take over":
                     guided?"No subjects yet · Drag to explore":"Double tap to focus · Tap once for controls";
-                board.setContentDescription(hide?hint+". Tap once to restore controls.":"World map. Drag to pan, pinch to zoom.");
+                board.setContentDescription(hide?"Observation mode. "+hint+". Tap once to restore controls.":"World map. Drag to pan, pinch to zoom.");
                 if(hide)android.widget.Toast.makeText(this,hint,android.widget.Toast.LENGTH_SHORT).show();
             });
         });
