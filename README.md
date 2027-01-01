@@ -1,7 +1,7 @@
 <h1 align="center">AETHERB0X</h1>
-<p align="center"><b>Living History · v0.5.0 available now</b><br>Shape a river. Watch cities rise along its banks.</p>
+<p align="center"><b>Rise of Empires · Android · Vulkan</b><br>Shape a river. Watch cities rise along its banks.</p>
 <p align="center">
-  <a href="https://github.com/ShamelesAbyss/AETHERB0X/releases/latest"><b>Get Living History for Android</b></a> &nbsp; · &nbsp;
+  <a href="https://github.com/ShamelesAbyss/AETHERB0X/releases/latest"><b>Download the latest stable Android build</b></a> &nbsp; · &nbsp;
   <a href="apps/aetherbox/RELEASE_NOTES_v0.5.0.md">Living History notes</a> &nbsp; · &nbsp;
   <a href="apps/aetherbox/RELEASE_NOTES_v0.6.0.md">Rise of Empires notes</a>
 </p>
@@ -10,9 +10,9 @@
 | :--- | ---: | :--- |
 | [First Light](https://github.com/ShamelesAbyss/AETHERB0X/releases/tag/v0.4.0) | 5 | Published |
 | [Living History](apps/aetherbox/RELEASE_NOTES_v0.5.0.md) | 6 | [Published](https://github.com/ShamelesAbyss/AETHERB0X/releases/tag/v0.5.0) · [ARM64 APK](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.5.0/AETHERB0X-v0.5.0-arm64.apk) |
-| [Rise of Empires](apps/aetherbox/RELEASE_NOTES_v0.6.0.md) | 7 | In qualification · Checkpoints, cities and the Pantheon |
+| [Rise of Empires](apps/aetherbox/RELEASE_NOTES_v0.6.0.md) | 7 | [Check release availability](https://github.com/ShamelesAbyss/AETHERB0X/releases) · Checkpoints, cities and the Pantheon |
 
-## In development · Rise of Empires
+## Rise of Empires · v0.6.0
 
 [![Paved lanes meet the water. Harvesters work on both banks under three town banners.](docs/rise-of-empires/river.png)](docs/rise-of-empires/river.png)
 
@@ -43,6 +43,14 @@ In this Android 15 emulator recording, Ashstead grew from five people to 56 in a
 | [![A saved valley reopened on a wide Android emulator](docs/rise-of-empires/valley.png)](docs/rise-of-empires/valley.png) | [![A column carries standards down the road](docs/rise-of-empires/march.png)](docs/rise-of-empires/march.png) | [![Settlements and roads cover the island at tick 1856](docs/rise-of-empires/cities.png)](docs/rise-of-empires/cities.png) |
 
 Left is Android 15 with SwiftShader in a wide emulator window. Center and right show the same game code on desktop Vulkan. At tick 1,856 the island supported 4,007 residents across 65 towns. Workers supplied construction sites, tended fields, carried goods and crewed two ships. The simulation counted 15 active armies.
+
+## Two fronts, six ticks apart
+
+| Tick 177 · two advances | Tick 183 · the yellow standard |
+| :---: | :---: |
+| [![Two companies advance on different halls](docs/rise-of-empires/fronts.png)](docs/rise-of-empires/fronts.png) | [![A volley of sparks where the two towns exchange blows](docs/rise-of-empires/crossing.png)](docs/rise-of-empires/crossing.png) |
+
+At tick 171, four residents of Town 3 made contact with Town 1. Six ticks later, a second army reached Town 4. At tick 183, Town 2 dealt 35 damage and took five in return. By tick 192 both companies were heading home. The camera followed these campaigns on desktop Vulkan. After the four founding orders, the towns made their own decisions.
 
 ## A change of allegiance
 

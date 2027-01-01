@@ -1,8 +1,8 @@
 # AETHERB0X v0.6.0 — Rise of Empires
 
-**Android · ARM64 · Vulkan · Build 7 · Development notes**
+**Android · ARM64 · Vulkan · Build 7**
 
-[Living History](https://github.com/ShamelesAbyss/AETHERB0X/releases/tag/v0.5.0) is the published Android build. These notes track the next player while its save and restore changes undergo qualification.
+Upgrading from [Living History](https://github.com/ShamelesAbyss/AETHERB0X/releases/tag/v0.5.0)? Export your important worlds before installing. Use the production ARM64 APK to update the existing app in place.
 
 Twenty founders arrive beside a river. Follow a worker bringing timber home, then watch that same town send settlers across the hills. When two governments contest the border, residents can leave their jobs, take provisions and march under their own standards.
 
@@ -46,8 +46,27 @@ Save the current Frontier world, then select **World → Private worlds → Crea
 
 Start **Watershed**, seed **9181**, **64 × 64**, with Living World on and Peaceful councils off. Zoom twice, tap **Watch** or hold **World**, then press **Play** at 1×. Watch the red roofs west of the river. Tap the map once to restore the controls. Hold **−** to fit the island.
 
+The 30-minute recording uses an earlier Android development build, `68c0846`. At about 0:25 Ashstead calls four workers to the border. A truce follows. The release includes subsequent shoreline, event-counting and return-cargo fixes. See the engineering report in `Qualification.zip` for the exact release revision and separate recordings by build and platform.
 
-The 30-minute recording uses an earlier Android development build, `68c0846`. At about 0:25 Ashstead calls four workers to the border. A truce follows. The release includes subsequent shoreline, event-counting and return-cargo fixes. The [qualification run](https://github.com/ShamelesAbyss/AETHERB0X/actions/runs/53122262226) separates the evidence by build and platform.
+### Read the battlefield
+
+Armies now carry their own standards and shields. Follow the standard as the ranks gather, advance and turn home. Close-up sparks mark a recorded strike between two towns when matching participants are nearby. The simulation records the exchange at town level, so a spark cannot identify an individual casualty.
+
+Open **Desktop/Two-campaigns.mp4** in the qualification archive for an autonomous clash on Watershed 9181. The four founding commands established the world. The camera followed the troops from tick 160 to 183. The two campaigns made first contact at 171 and 177. **Desktop/Armies.csv** contains the corresponding rosters and damage readings from the still captures.
+
+## Inside the simulation
+
+The player reuses movement search storage across people and soldiers while checking the terrain again for every move. In 1,152 comparisons with older rules, every first step or refusal to move matched. Residents can choose a job without allocating an extra list of scores. The engine avoids a second pass over the same memories and decision state when recording each tick.
+
+On a Windows release build, the resident processing change alone reduced replay of a 1,280-tick journal from 29.10 to 26.05 seconds. Another 128 steps averaged 40.25 ms each, down from 44.34 ms. Five snapshots through tick 1,408 matched the earlier simulation byte for byte. These are host simulation times and exclude drawing.
+
+## What to download
+
+- Install **AETHERB0X-v0.6.0-arm64.apk**. Use **SHA256SUMS.txt** to check your downloads.
+- Open the **Player Guide** HTML offline to explore the map, inspect captures and watch a border clash. **Screenshots.zip** contains the full frames.
+- Import a world from **Playable-worlds.zip** through the Realm Shelf. Keep the original ZIP outside the app.
+- **Android-gameplay.mp4** and **Android-unfolded.mp4** show earlier Android emulator sessions. **Desktop-Vulkan.mp4** follows the earlier desktop growth trial. **Qualification.zip** includes the release upgrade recording, the Android Pantheon encounter, the updated river district, resident and battle films, and the engineering report.
+- The **source ZIP** includes the game and vendored engine. **release-manifest.json** identifies the revision, signer, package and qualification runs.
 
 ## Install and keep your worlds
 
@@ -65,7 +84,7 @@ The first wide-screen layout now reserves room for all six toolbar controls. Cam
 
 - On the [Android 15 emulator](https://github.com/ShamelesAbyss/AETHERB0X/actions/runs/53124858120), a fresh world at tick 8 retained all 20 residents, four towns and 30 roads across four app processes. From confirmation to the next observed Vulkan submission took 1.383 seconds with the checkpoint, 1.131 seconds by replay after intentionally damaging the private cache, and 1.450 seconds with the repaired checkpoint. This small world checks recovery. It shows no speed advantage at eight ticks.
 - With the Android native code running on Windows, a tick 1,280 world with 4,119 residents loaded in 29.94 seconds by replay. Restoring from a checkpoint took 1.67 seconds including an art rebuild or 0.112 seconds when matching art was still live. The journal and world matched through four more ticks. These measurements exclude Android storage and display.
-- [Private rolling saves](docs/frontier-rollover.md) matched through four separate host process restarts. A separate empty 64 × 64 Wasteland continued past the old tick ceiling to tick 65,541. The portable backup format retains its existing limits.
+- [Private rolling saves](https://github.com/ShamelesAbyss/AETHERB0X/blob/v0.6.0/apps/aetherbox/docs/frontier-rollover.md) matched through four separate host process restarts. A separate empty 64 × 64 Wasteland continued past the old tick ceiling to tick 65,541. The portable backup format retains its existing limits.
 - On the same Windows host, the Android native player took 442.37 seconds to replay a 10,802-tick backup exported by the Android emulator. Its 3,054,119-byte checkpoint took 0.172 seconds to capture and 1.741 seconds to restore including rebuilding artwork. With the artwork still live, restoration took 0.161 seconds. Continuing for four ticks matched the original simulation.
 - In a controlled fort defense, a paid fort returned fire and the test recovered 24 hit records. Another test kept the previous creature’s shots alive after its replacement. Host tests compared 288 routes with the previous search and grew 100 towns to 3,080 individual workers in a separate population fixture.
 
@@ -76,6 +95,5 @@ The first wide-screen layout now reserves room for all six toolbar controls. Cam
 - A private copy can now keep active summoned creatures and shots in flight. Keep the original portable backup as well. A private copy cannot be used to move a world between installations.
 - The largest continuous map is 256 × 256. Dense settlements and large battles can slow time. Conflict is frequent under ordinary rules.
 - Upgrade and startup tests use temporary QA signatures on Android x86_64 with software Vulkan. The production APK targets ARM64. Physical Fold behavior, frame rates, heat and battery use remain unmeasured.
-
 
 **AETHERB0X · EIDOLITH · Shameless Abyss**
