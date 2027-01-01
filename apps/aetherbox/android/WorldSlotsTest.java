@@ -126,6 +126,46 @@ public final class WorldSlotsTest {
         assert reopened.list().stream().anyMatch(e->e.id.equals(beta)
                 &&e.status==WorldSlots.CheckpointStatus.RECOVERY);
         assert Arrays.equals(Files.readAllBytes(reopened.path(beta).toPath()),truncated);
+        // Portable provider reads are bounded and close before returning. This
+        // is shell validation only, not external replay authorization.
+        byte[] readSource=header(61L,3);
+        final boolean[] inputClosed={false};
+        java.io.InputStream partial=new java.io.ByteArrayInputStream(readSource){
+            @Override public synchronized int read(byte[] b,int o,int n){return super.read(b,o,Math.min(3,n));}
+            @Override public void close(){inputClosed[0]=true;}
+        };
+        assert Arrays.equals(readSource,WorldSlots.readPortableBackup(()->partial));
+        assert inputClosed[0];
+        byte[] maxSource=Arrays.copyOf(readSource,WorldSlots.MAX_JOURNAL);
+        assert WorldSlots.readPortableBackup(()->new java.io.ByteArrayInputStream(maxSource)).length
+                ==WorldSlots.MAX_JOURNAL;
+        assert WorldSlots.checkpointStatus(maxSource,maxSource.length)==WorldSlots.CheckpointStatus.RECOVERY;
+        byte[] overSource=new byte[WorldSlots.MAX_JOURNAL+1024];
+        java.io.ByteArrayInputStream tooLarge=new java.io.ByteArrayInputStream(overSource);
+        try{WorldSlots.readPortableBackup(()->tooLarge);throw new AssertionError("oversize accepted");}
+        catch(java.io.IOException expected){assert tooLarge.available()==1023;}
+        for(WorldSlots.BackupSource bad:new WorldSlots.BackupSource[]{
+                ()->null,
+                ()->{throw new java.io.IOException("provider open");},
+                ()->new java.io.InputStream(){
+                    @Override public int read(){return 0;}
+                    @Override public int read(byte[] b,int o,int n){return 0;}
+                },
+                ()->new java.io.InputStream(){
+                    @Override public int read() throws java.io.IOException {throw new java.io.IOException("provider read");}
+                },
+                ()->new java.io.ByteArrayInputStream(readSource){
+                    @Override public void close() throws java.io.IOException {throw new java.io.IOException("provider close");}
+                }}){
+            try{WorldSlots.readPortableBackup(bad);throw new AssertionError("provider failure accepted");}
+            catch(java.io.IOException expected){}
+        }
+        byte[] newer=readSource.clone();newer[3]='9';
+        byte[] newerRead=WorldSlots.readPortableBackup(()->new java.io.ByteArrayInputStream(newer));
+        assert WorldSlots.checkpointStatus(newerRead,newerRead.length)==WorldSlots.CheckpointStatus.NEWER_FORMAT;
+        byte[] partialHeader=WorldSlots.readPortableBackup(()->new java.io.ByteArrayInputStream(new byte[10]));
+        assert WorldSlots.checkpointStatus(partialHeader,partialHeader.length)==WorldSlots.CheckpointStatus.RECOVERY;
+
         // Export admission is the native snapshot's exact portable envelope,
         // not an app-private cache and not the provider's MIME type.
         assert WorldSlots.freezePortableBackup(null)==null;
@@ -184,6 +224,7 @@ public final class WorldSlotsTest {
             byte[] fromNative=Files.readAllBytes(nativeOutput);
             assert fromNative[3]>='1'&&fromNative[3]<='8';
             assert Arrays.equals(WorldSlots.freezePortableBackup(fromNative),fromNative);
+            assert Arrays.equals(WorldSlots.readPortableBackup(()->new java.io.ByteArrayInputStream(fromNative)),fromNative);
             Files.write(reopened.path(beta).toPath(),fromNative);
             WorldSlots reopenedFresh=new WorldSlots(root.toFile());
             assert reopenedFresh.list().stream().anyMatch(e->e.id.equals(beta)&&!e.recover);

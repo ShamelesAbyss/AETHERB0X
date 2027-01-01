@@ -208,11 +208,18 @@ Seed, preset and chosen size travel in the same ABJ envelope; older slots do
 not change. Wider maps reach the existing replay budget sooner. The Chronicle
 shows the exact ticks remaining for the live world.
 
-### Portable world backup (export only)
+### Portable world backups
 
 In gameplay, choose **World → Export world backup…**, then pick a destination
 in Android's document chooser. The `.abj` is a copy of the current native
 journal at capture, including gameplay changes made since the last shelf
-save. It does not create or replace a Realm Shelf slot. Android does not yet
-import world backups. A provider write error may leave an incomplete document
-at the chosen destination; export again if notified of a failure.
+save. Export does not create or replace a Realm Shelf slot. A provider write
+error may leave an incomplete document at the chosen destination; export
+again if notified of a failure.
+
+To bring a backup back, choose **World → Import world backup as new slot…**.
+The app validates supported legacy and current ABJ journals by native replay,
+then writes a separate Realm Shelf entry. Use **Load saved world** to open
+that copy. The current world and existing slots are not overwritten. Larger
+or older worlds may take longer to validate; private checkpoint data is not
+accepted, and the existing replay limits still apply.

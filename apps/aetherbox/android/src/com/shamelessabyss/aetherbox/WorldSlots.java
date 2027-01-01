@@ -4,9 +4,11 @@ package com.shamelessabyss.aetherbox;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.TreeSet;
 import java.util.UUID;
@@ -83,6 +85,27 @@ final class WorldSlots {
             if(out==null)throw new IOException("No document writer");
             out.write(journal);
         }
+    }
+
+    interface BackupSource { InputStream open() throws IOException; }
+
+    /** Read at most one byte past the public envelope. Provider metadata is
+     * not trusted; even a bounded document still needs native validation. */
+    static byte[] readPortableBackup(BackupSource source) throws IOException {
+        final byte[] buffer=new byte[MAX_JOURNAL+1];
+        int size=0;
+        try(InputStream in=source.open()){
+            if(in==null)throw new IOException("No document reader");
+            while(size<buffer.length){
+                int available=buffer.length-size;
+                int count=in.read(buffer,size,available);
+                if(count==-1)break;
+                if(count<=0||count>available)throw new IOException("Invalid document read");
+                size+=count;
+            }
+            if(size>MAX_JOURNAL)throw new IOException("World backup too large");
+        }
+        return Arrays.copyOf(buffer,size);
     }
 
     static boolean canUseLocalCache(byte[] journal) {

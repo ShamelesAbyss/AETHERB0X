@@ -82,6 +82,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     // process recreation cancels the in-memory ticket, never auto-writes.
     private DocumentTicket pendingDocument;
     private Uri returnedDocument;
+    private boolean readingWorldBackup; // Main-thread guard for one provider read.
 
     // Worker-thread only: all JNI calls, game clock and app-private file operations.
     private long nativeHost;
@@ -425,13 +426,14 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private void showWorldControls() {
         if(storagePending||studioOpen||destroyed||!foreground)return;
         new AlertDialog.Builder(this).setTitle("World")
-                .setItems(new String[]{"New world or starter scenario","Save current world","Load saved world","Fit whole map","Export world backup…"},
+                .setItems(new String[]{"New world or starter scenario","Save current world","Load saved world","Fit whole map","Export world backup…","Import world backup as new slot…"},
                         (d,index)->{
                             if(index==0)showNewWorld();
                             else if(index==1)requestStorage(null);
                             else if(index==2)showWorldShelf();
                             else if(index==3)postInput(4,0,0,1);
                             else if(index==4)exportWorldBackup();
+                            else if(index==5)chooseWorldBackup();
                         }).setNegativeButton("Close",null).show();
     }
 
@@ -1051,6 +1053,17 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         });
     }
 
+    private void chooseWorldBackup() {
+        if(readingWorldBackup||pendingDocument!=null||returnedDocument!=null||storagePending||studioOpen
+                ||recoveringStudioRenderer||destroyed||!foreground)return;
+        new AlertDialog.Builder(this).setTitle("Import a world backup?")
+                .setMessage("Choose an AETHERB0X .abj file. It will be validated and copied into a new Realm Shelf slot. Your current world and other saves stay unchanged.")
+                .setPositiveButton("Choose backup",(d,which)->{
+                    if(!storagePending&&!studioOpen&&!recoveringStudioRenderer)
+                        openDocument(new DocumentTicket(SAF_READ,0,WORLD_BACKUP,worldRevision,null));
+                }).setNegativeButton("Cancel",null).show();
+    }
+
     private void stageExport(int kind) {
         if(pendingDocument!=null||returnedDocument!=null)return;
         queueStorage(()->{
@@ -1151,14 +1164,129 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         }))work.post(()->{if(!destroyed)announce("World backup export busy · try again");});
     }
 
+    private void importWorldBackup(Uri uri,DocumentTicket ticket) {
+        if(readingWorldBackup||ticket.world!=worldRevision||recoveringStudioRenderer||studioOpen){
+            work.post(()->{if(!destroyed)announce("World backup import not started · try again");});
+            return;
+        }
+        // The chooser may pause the Activity; bind only after its authorized
+        // result returns. A slow provider does not block the current realm.
+        final long epoch=storageEpoch.get(), revision=ticket.world;
+        final int generation=requestedGeneration;
+        readingWorldBackup=true;
+        if(!cacheJob(()->{
+            byte[] read=null;
+            if(storageCurrent(epoch,revision,generation)){
+                try {
+                    read=WorldSlots.readPortableBackup(()->getContentResolver().openInputStream(uri));
+                } catch(IOException|RuntimeException ignored){/* do not touch the shelf */}
+            }
+            final byte[] candidate=read;
+            ui.post(()->{
+                readingWorldBackup=false;
+                if(!storageCurrent(epoch,revision,generation)||storagePending)return;
+                cancelBrushGesture();
+                down=false;
+                storagePending=true;
+                if(!work.post(()->finishWorldBackupImport(epoch,revision,generation,candidate)))
+                    storagePending=false;
+            });
+        })){
+            readingWorldBackup=false;
+            work.post(()->{if(!destroyed)announce("World backup import busy · try again");});
+        }
+    }
+
+    private static final class FreshSlotCleanup extends IOException {
+        private static final long serialVersionUID=1L;
+        FreshSlotCleanup(){super("Fresh slot cleanup incomplete");}
+    }
+
+    private void finishWorldBackupImport(long epoch,long revision,int generation,byte[] bytes) {
+        try {
+            if(!storageCurrent(epoch,revision,generation)||!resumed||nativeHost==0||busy)return;
+            final WorldSlots.CheckpointStatus status=WorldSlots.checkpointStatus(bytes,bytes==null?0:bytes.length);
+            if(status==WorldSlots.CheckpointStatus.NEWER_FORMAT){
+                announce("Newer world backup · update AETHERB0X to import this file");
+                return;
+            }
+            if(status!=WorldSlots.CheckpointStatus.READY)throw new IOException("Backup shape rejected");
+            announce("Validating world backup · existing saves untouched…");
+            // Current world and renderer remain untouched. Even a valid new
+            // candidate is disposed, never committed or used as private cache.
+            final long owner=nativeHost;
+            final boolean accepted;
+            try {
+                accepted=prepareJournalRestore(owner,bytes);
+            } finally {
+                finishLocalCheckpoint(owner,false);
+            }
+            if(!storageCurrent(epoch,revision,generation))return;
+            if(!accepted)throw new IOException("Native replay rejected");
+            if(writeFreshWorldBackup(epoch,revision,generation,bytes))
+                announce("World backup imported into a new Realm Shelf slot · current world unchanged");
+        } catch(FreshSlotCleanup failure) {
+            if(!destroyed&&foreground)announce("World backup not imported · its new slot needs recovery");
+        } catch(IOException|RuntimeException failure) {
+            if(!destroyed&&foreground)announce("World backup not imported · existing worlds unchanged");
+        } finally {
+            // This path does not alter running/paused state, audio, active slot,
+            // or native world revision; only release the storage input guard.
+            storagePending=false;
+            changed();
+            ui.post(this::dispatchReturnedDocument);
+        }
+    }
+
+    private boolean writeFreshWorldBackup(long epoch,long revision,int generation,byte[] bytes)
+            throws IOException {
+        if(!storageCurrent(epoch,revision,generation))return false;
+        final WorldSlots from=slots;
+        if(from==null)throw new IOException("Realm Shelf unavailable");
+        final String id=from.newId();
+        final File file=from.path(id);
+        final AtomicFile fresh=new AtomicFile(file);
+        if(!storageCurrent(epoch,revision,generation))return false;
+        // Exclusive empty reservation: never adopt an existing file, legacy
+        // path, symlink, or a UUID with pending AtomicFile sidecars.
+        if(from.recovery(file)||!file.createNewFile())throw new IOException("Fresh slot collision");
+        boolean verified=false;
+        FileOutputStream stream=null;
+        try {
+            stream=fresh.startWrite();
+            stream.write(bytes);
+            stream.getFD().sync();
+            // After this claim, the already accepted one-file transaction may
+            // finish even if Android publishes a pause or surface change.
+            if(!storageCurrent(epoch,revision,generation)
+                    ||!storageEpoch.compareAndSet(epoch,epoch+1))return false;
+            fresh.finishWrite(stream);
+            stream=null;
+            if(!Arrays.equals(readExisting(from,file),bytes))throw new IOException("Backup readback differs");
+            verified=true;
+            return true;
+        } finally {
+            if(!verified){
+                try {
+                    if(stream!=null)fresh.failWrite(stream);
+                } finally {
+                    fresh.delete(); // only the UUID reserved by this attempt
+                    if(file.exists()||from.recovery(file))
+                        throw new FreshSlotCleanup();
+                }
+            }
+        }
+    }
+
     private void dispatchReturnedDocument() {
         if(!foreground||destroyed||returnedDocument==null||pendingDocument==null||storagePending)return;
         final Uri uri=returnedDocument;
         final DocumentTicket ticket=pendingDocument;
         returnedDocument=null;
         pendingDocument=null;
-        if(ticket.request==SAF_WRITE&&ticket.kind==WORLD_BACKUP){
-            writeWorldBackup(uri,ticket);
+        if(ticket.kind==WORLD_BACKUP){
+            if(ticket.request==SAF_WRITE)writeWorldBackup(uri,ticket);
+            else if(ticket.request==SAF_READ)importWorldBackup(uri,ticket);
             return;
         }
         queueStorage(()->{
