@@ -121,6 +121,7 @@ impl Terminal {
             Outcome::Refunded { town, worker }
         };
         MigrationCustody {
+            additional: Vec::new(),
             next,
             active: None,
             last_terminal: Some((id, finished_at, event)),
