@@ -659,7 +659,8 @@ pub(crate) fn build_studio_frame_with_relief(
         // Never spend the whole allowance on the first settlement. Preserve
         // halls and active voyages, then decimate ordinary offers by stable ID.
         sprites.select_nth_unstable_by_key(quota, |&(_, id, _)| {
-            let important = matches!(id >> 60, 2 | 5 | 6 | 14) || equipped.contains_key(&id);
+            let important = matches!(id >> 60, 2 | 5 | 6 | 14)
+                || matches!(equipped.get(&id),Some((_,crate::presentation::settlement::Gear::Infantry{..})));
             (!important, id.wrapping_mul(0x9e37_79b9_7f4a_7c15))
         });
         sprites.truncate(quota);
@@ -709,6 +710,21 @@ pub(crate) fn build_studio_frame_with_relief(
     for (_, id, q) in sprites {
         ground.push(q);
         if let Some(&(actor,gear))=equipped.get(&id) {
+            if let crate::presentation::settlement::Gear::Parcel{goods,crop:[l,t,r,b]}=gear{
+                if fittings<=320 {continue}
+                let [u,v,a,z]=atlas.uv(goods);
+                let du=(a-u)/INNER as f32;
+                let dv=(z-v)/INNER as f32;
+                let side=if actor.facing_left {1.} else {-1.};
+                let size=actor.size_tiles*pitch;
+                let x=origin[0]+actor.feet[0]*pitch+side*size*0.185;
+                let y=origin[1]+actor.feet[1]*pitch-size*0.35;
+                if let Some(load)=(Drawing{
+                    bounds:[x-size*0.19,y-size*0.11,x+size*0.19,y+size*0.11],
+                    uv:[u+l*du,v+t*dv,u+r*du,v+b*dv],color:[1.;4],
+                }).clipped(pane) { ground.push(load); fittings-=1; }
+                continue;
+            }
             for (layer, extra) in gear.layers(actor).into_iter().enumerate() {
                 let Some(extra)=extra else {continue};
                 if fittings==0 {break}

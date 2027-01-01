@@ -92,23 +92,61 @@ fn street_gallery() {
     }
     assert!(!centers.is_empty());
     let pane = [864, 864];
-    for tick in [0, 64, 168] {
-        while world.tick() < tick {
+    println!("Founded at {centers:?}");
+    let mut march_seen = false;
+    for tick in 0..=240 {
+        if tick > 0 {
             journal.advance(&mut world).unwrap()
         }
         let c = world.civilizations();
+        let march = (!march_seen)
+            .then(|| {
+                c.campaigns()
+                    .iter()
+                    .find(|army| {
+                        army.phase == crate::civilizations::CampaignPhase::March
+                            && tick > army.ordered + 6
+                    })
+                    .and_then(|army| {
+                        c.workers().iter().find(|w| {
+                            w.hp > 0
+                                && army.roster.contains(&w.id)
+                                && c.campaign_role(w.id).is_some_and(|(_, command)| command)
+                        })
+                    })
+            })
+            .flatten();
+        if !matches!(tick, 0 | 64 | 168) && march.is_none() {
+            if tick >= 168 && march_seen {
+                break;
+            }
+            continue;
+        }
+        if let Some(commander) = march {
+            println!(
+                "Active march at tick {tick}: commander {} at {},{}",
+                commander.id, commander.x, commander.y
+            );
+            march_seen = true;
+        }
         let anchor = c.towns().first().unwrap();
         let before = world.canonical_bytes().unwrap();
         println!(
-            "Tick {tick} · {} workers · {} buildings · {} farms · {} lanes",
+            "Tick {tick} · {} workers · {} buildings · {} farms · {} lanes · {} hauling",
             c.workers().len(),
             c.buildings().len(),
             c.fields().len(),
-            c.lanes().len()
+            c.lanes().len(),
+            c.workers().iter().filter(|w| c.is_hauling(w.id)).count()
         );
         for span in [64, 22, 9] {
             let mut camera = Camera::fit(side, pane);
-            camera.focus(side, pane, [anchor.x, anchor.y], Some(span as f32));
+            camera.focus(
+                side,
+                pane,
+                march.map_or([anchor.x, anchor.y], |w| [w.x, w.y]),
+                Some(span as f32),
+            );
             let at = Instant::now();
             let packets = styled_frame(&world, &atlas, camera, pane);
             println!(
@@ -128,4 +166,8 @@ fn street_gallery() {
         }
         assert_eq!(before, world.canonical_bytes().unwrap());
     }
+    println!(
+        "Final campaign starts and finishes {:?}",
+        world.civilizations().campaign_counts()
+    );
 }
