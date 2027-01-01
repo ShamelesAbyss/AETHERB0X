@@ -54,6 +54,13 @@ impl Gesture {
         self.selection == selection && self.camera == camera && self.pane == pane
     }
 
+    pub(super) fn preview_spec(&self) -> Option<FrontSpec> {
+        let PaintSelection::Skyfront(spec) = self.selection else {
+            return None;
+        };
+        aim_front(spec, self.anchor, self.tip).map(|(spec, _)| spec)
+    }
+
     pub(super) fn previous(&self) -> [f32; 2] {
         self.previous
     }
@@ -94,19 +101,15 @@ impl Gesture {
     }
 }
 
-fn cast_front(
+fn aim_front(
     mut spec: FrontSpec,
     [x, y]: [u16; 2],
     [end_x, end_y]: [u16; 2],
-    journal: &mut Journal,
-    world: &mut World,
-    ui: &mut WorldUi,
-) -> i32 {
+) -> Option<(FrontSpec, &'static str)> {
     let dx = i32::from(end_x) - i32::from(x);
     let dy = i32::from(end_y) - i32::from(y);
     if dx == 0 && dy == 0 {
-        ui.record_outcome(false, "Drag to another tile to set the front's path");
-        return DISCARDED;
+        return None;
     }
     // Snap to the dominant cardinal axis, with horizontal winning exact
     // ties. The native strips include the anchor, hence distance + 1.
@@ -122,6 +125,21 @@ fn cast_front(
     spec.y = y;
     spec.direction = direction;
     spec.steps = (distance + 1).min(i32::from(spec.steps)) as u8;
+    Some((spec, label))
+}
+
+fn cast_front(
+    spec: FrontSpec,
+    anchor: [u16; 2],
+    tip: [u16; 2],
+    journal: &mut Journal,
+    world: &mut World,
+    ui: &mut WorldUi,
+) -> i32 {
+    let Some((spec, label)) = aim_front(spec, anchor, tip) else {
+        ui.record_outcome(false, "Drag to another tile to set the front's path");
+        return DISCARDED;
+    };
     let name = match spec.kind { FrontKind::Rain => "Rain front", FrontKind::Snow => "Snow front" };
     match journal.commit(world, Command::Skyfront(spec)) {
         Ok(Receipt::Skyfront(_)) => {

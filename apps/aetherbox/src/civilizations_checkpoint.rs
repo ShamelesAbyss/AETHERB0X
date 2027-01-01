@@ -156,6 +156,37 @@ impl<'a> Reader<'a> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Profile {
+    Legacy,
+    #[cfg(test)]
+    Modern,
+}
+
+impl Profile {
+    fn ruleset(self) -> crate::Ruleset {
+        match self {
+            Self::Legacy => crate::Ruleset::V010,
+            #[cfg(test)]
+            Self::Modern => crate::Ruleset::V020,
+        }
+    }
+
+    fn magic(self, dense: bool) -> &'static [u8; 4] {
+        match (self, dense) {
+            (Self::Legacy, true) => b"CIV1",
+            (Self::Legacy, false) => b"CIV2",
+            #[cfg(test)]
+            (Self::Modern, true) => b"CVB1",
+            #[cfg(test)]
+            (Self::Modern, false) => b"CVB2",
+        }
+    }
+}
+
+#[cfg(test)]
+const MAX_V020_FLIGHT: usize = 16 * 1024;
+
 impl Civilizations {
     fn checkpoint_dense(&self) -> bool {
         self.next_id as usize == self.workers.len() + 1
@@ -196,23 +227,37 @@ impl Civilizations {
                 .voyages
                 .iter()
                 .any(|v| v.purpose == VoyagePurpose::Siege)
-            || self
-                .maritime_events
-                .iter()
-                .any(|e| e.purpose == VoyagePurpose::Siege
-                    || matches!(e.kind, MaritimeKind::FortBreached | MaritimeKind::Lost))
+            || self.maritime_events.iter().any(|e| {
+                e.purpose == VoyagePurpose::Siege
+                    || matches!(e.kind, MaritimeKind::FortBreached | MaritimeKind::Lost)
+            })
         {
             return Err(UnsupportedHistory);
         }
+        self.encode_civic_body(Profile::Legacy)
+    }
+
+    #[cfg(test)]
+    fn encode_modern_civic_base_for_test(&self) -> Result<Vec<u8>> {
+        // No app installer or old public codec can invoke this path. Any
+        // unsupported journey ledger is a refusal, not an omitted worker.
+        if self.ruleset != crate::Ruleset::V020
+            || self.has_migration_history()
+            || self.has_caravan_history()
+            || !self.voyages.is_empty()
+            || !self.maritime_events.is_empty()
+        {
+            return Err(UnsupportedHistory);
+        }
+        self.encode_civic_body(Profile::Modern)
+    }
+
+    fn encode_civic_body(&self, profile: Profile) -> Result<Vec<u8>> {
         let dense = self.checkpoint_dense();
         if !self.slot_history.consistent || self.next_id.saturating_sub(1) > MAX_RESTORE_WORK {
             return Err(UnsupportedHistory);
         }
-        let mut w = Writer(if dense {
-            b"CIV1".to_vec()
-        } else {
-            b"CIV2".to_vec()
-        });
+        let mut w = Writer(profile.magic(dense).to_vec());
         w.u64(self.seed);
         w.u16(self.side);
         w.u64(self.tick);
@@ -350,6 +395,20 @@ impl Civilizations {
         } else {
             w.u8(0);
         }
+        #[cfg(test)]
+        if profile == Profile::Modern {
+            // Every accepted modern body carries both subowners. Missing or
+            // truncated extras cannot become a partially restored civ.
+            let extension = staged_civic_v020::capture(self).map_err(|_| UnsupportedHistory)?;
+            let flight = self
+                .encode_civic_flight_history()
+                .map_err(|_| UnsupportedHistory)?;
+            if flight.len() > MAX_V020_FLIGHT {
+                return Err(UnsupportedHistory);
+            }
+            w.blob(&extension);
+            w.blob(&flight);
+        }
         if w.0.len() + 4 > MAX_BYTES {
             return Err(Invalid);
         }
@@ -358,6 +417,26 @@ impl Civilizations {
     }
 
     pub fn decode_civic_checkpoint(bytes: &[u8], seed: u64, side: u16, tick: u64) -> Result<Self> {
+        Self::decode_civic_body(bytes, seed, side, tick, Profile::Legacy)
+    }
+
+    #[cfg(test)]
+    fn decode_modern_civic_base_for_test(
+        bytes: &[u8],
+        seed: u64,
+        side: u16,
+        tick: u64,
+    ) -> Result<Self> {
+        Self::decode_civic_body(bytes, seed, side, tick, Profile::Modern)
+    }
+
+    fn decode_civic_body(
+        bytes: &[u8],
+        seed: u64,
+        side: u16,
+        tick: u64,
+        profile: Profile,
+    ) -> Result<Self> {
         if !(10..=MAX_BYTES).contains(&bytes.len()) || (!(16..=128).contains(&side) && side != 256)
         {
             return Err(Invalid);
@@ -367,15 +446,18 @@ impl Civilizations {
             return Err(Invalid);
         }
         let mut r = Reader(body);
-        let recycled = match r.take(4)? {
-            b"CIV1" => false,
-            b"CIV2" => true,
-            _ => return Err(Invalid),
+        let magic = r.take(4)?;
+        let recycled = if magic == profile.magic(true) {
+            false
+        } else if magic == profile.magic(false) {
+            true
+        } else {
+            return Err(Invalid);
         };
         if r.u64()? != seed || r.u16()? != side || r.u64()? != tick {
             return Err(Invalid);
         }
-        let mut out = Self::new(seed, side);
+        let mut out = Self::new_with_ruleset(seed, side, profile.ruleset());
         out.tick = tick;
         out.next_id = r.u32()?;
         let n = r.count(MAX_TOWNS)?;
@@ -801,7 +883,22 @@ impl Civilizations {
             }
             out.flight.record(f);
         }
-        if !r.0.is_empty() || out.encode_civic_checkpoint()? != bytes {
+        let canonical = match profile {
+            Profile::Legacy => out.encode_civic_checkpoint()?,
+            #[cfg(test)]
+            Profile::Modern => {
+                if !out.voyages.is_empty() || !out.maritime_events.is_empty() {
+                    return Err(UnsupportedHistory);
+                }
+                let extension = r.blob(staged_civic_v020::MAX_BYTES)?;
+                let flight = r.blob(MAX_V020_FLIGHT)?;
+                staged_civic_v020::install_fixture(extension, &mut out).map_err(|_| Invalid)?;
+                out.restore_civic_flight_history(flight)
+                    .map_err(|_| Invalid)?;
+                out.encode_modern_civic_base_for_test()?
+            }
+        };
+        if !r.0.is_empty() || canonical != bytes {
             return Err(Invalid);
         }
         Ok(out)
@@ -826,6 +923,150 @@ mod tests {
             }
         })
     }
+    #[test]
+    fn modern_128_civic_base_reopens_allocated_brains_memories_and_measured_ledger() {
+        use eidolith::entropy::{EdgePolicy, EntropyGeometry, EntropyWorld};
+        use std::cell::RefCell;
+        const SEED: u64 = 5013;
+        const SIDE: u16 = 128;
+        let mut sites = EntropyWorld::new(
+            128,
+            128,
+            EntropyGeometry::TopDownPlanar,
+            EdgePolicy::ClosedReflective,
+            64,
+        )
+        .unwrap();
+        let timber = EntropyCell {
+            material: EntropyMaterial::Timber,
+            vegetation_mu: 800,
+            fuel_mu: 800,
+            soil_moisture_mu: 400,
+            ..Default::default()
+        };
+        for y in 119..128 {
+            for x in 107..128 {
+                sites.set_cell(x, y, timber).unwrap();
+            }
+        }
+        let mut hot = Civilizations::new_with_ruleset(SEED, SIDE, crate::Ruleset::V020);
+        let terrain = |x, y| sites.get_cell(i32::from(x), i32::from(y));
+        assert_eq!(hot.found(Culture::Stonekin, 115, 125, terrain), Some(1));
+        assert_eq!(hot.found(Culture::Verdant, 127, 127, terrain), Some(2));
+        assert_eq!(hot.decree(1, 2, Decree::Alliance), Ok(()));
+        let mut warm_ground = sites;
+        let step = |c: &mut Civilizations, ground: &mut EntropyWorld, tick| {
+            let surface = RefCell::new(ground);
+            c.step_measured(
+                tick,
+                |x, y| surface.borrow().get_cell(i32::from(x), i32::from(y)),
+                |_| crate::industry::Equipment::default(),
+                |x, y, job, amount| {
+                    crate::harvest_real(&mut surface.borrow_mut(), x, y, job, amount)
+                },
+            );
+        };
+
+        // Actual native work and memory at the far edge. Flood the second
+        // township's bounded refuge so its original brains retire normally.
+        let flood = EntropyCell {
+            water_mu: 640,
+            ..timber
+        };
+        for y in 124..128 {
+            for x in 124..128 {
+                warm_ground.set_cell(x, y, flood).unwrap();
+            }
+        }
+        for tick in 1..=16 {
+            step(&mut hot, &mut warm_ground, tick);
+        }
+        assert_eq!(hot.towns()[1].residents, 0);
+        assert!(hot
+            .events()
+            .any(|e| e.town == 2 && e.kind == EventKind::Lost));
+        assert!(hot.towns()[0].food > 18);
+        assert!(hot.memory.iter().next().is_some());
+        assert!(hot
+            .decisions()
+            .any(|e| e.kind == CivicDecisionKind::SignedAlliance));
+        let bytes = hot.encode_modern_civic_base_for_test().unwrap();
+        assert_eq!(&bytes[..4], b"CVB2");
+        assert_eq!(hot.encode_civic_checkpoint(), Err(UnsupportedHistory));
+        assert!(matches!(
+            Civilizations::decode_civic_checkpoint(&bytes, SEED, SIDE, 16),
+            Err(Invalid)
+        ));
+        assert!(matches!(
+            Civilizations::decode_modern_civic_base_for_test(&bytes, SEED + 1, SIDE, 16),
+            Err(Invalid)
+        ));
+        let mut damaged = bytes.clone();
+        damaged[4] ^= 1; // repair CRC to reach exact world binding check
+        let trailer = damaged.len() - 4;
+        let crc = crc32_ieee(&damaged[..trailer]);
+        damaged[trailer..].copy_from_slice(&crc.to_le_bytes());
+        assert!(matches!(
+            Civilizations::decode_modern_civic_base_for_test(&damaged, SEED, SIDE, 16),
+            Err(Invalid)
+        ));
+        assert!(Civilizations::decode_modern_civic_base_for_test(
+            &bytes[..bytes.len() - 1],
+            SEED,
+            SIDE,
+            16
+        )
+        .is_err());
+
+        let mut cold =
+            Civilizations::decode_modern_civic_base_for_test(&bytes, SEED, SIDE, 16).unwrap();
+        let mut cold_ground =
+            EntropyWorld::decode_ent1(&warm_ground.encode_ent1().unwrap()).unwrap();
+        assert_eq!(cold.encode_modern_civic_base_for_test().unwrap(), bytes);
+        assert_eq!(cold.cortex.live_agents(), hot.cortex.live_agents());
+        assert_eq!(cold.state_hash(), hot.state_hash());
+        let free = hot.slot_history.free.clone();
+        assert!(free.len() >= 3);
+        assert_eq!(
+            hot.found(Culture::Dawnfolk, 107, 125, |x, y| {
+                warm_ground.get_cell(i32::from(x), i32::from(y))
+            }),
+            Some(3)
+        );
+        assert_eq!(
+            cold.found(Culture::Dawnfolk, 107, 125, |x, y| {
+                cold_ground.get_cell(i32::from(x), i32::from(y))
+            }),
+            Some(3)
+        );
+        let newborn_slots: Vec<_> = hot
+            .workers()
+            .iter()
+            .filter(|w| w.town == 3)
+            .map(|w| (w.brain.index, w.brain.generation))
+            .collect();
+        assert_eq!(newborn_slots.len(), 3);
+        assert!(newborn_slots
+            .iter()
+            .all(|(i, g)| *g >= 2 && free.contains(i)));
+        assert_eq!(hot.workers(), cold.workers());
+        for tick in 17..=36 {
+            step(&mut hot, &mut warm_ground, tick);
+            step(&mut cold, &mut cold_ground, tick);
+            assert_eq!(hot.towns(), cold.towns());
+            assert_eq!(hot.workers(), cold.workers());
+            assert_eq!(hot.state_hash(), cold.state_hash());
+            assert_eq!(
+                hot.encode_modern_civic_base_for_test().unwrap(),
+                cold.encode_modern_civic_base_for_test().unwrap()
+            );
+            assert_eq!(
+                warm_ground.encode_ent1().unwrap(),
+                cold_ground.encode_ent1().unwrap()
+            );
+        }
+    }
+
     #[test]
     fn native_civic_and_flight_reopen_edge_harbors_on_256_without_narrowing_cells() {
         use eidolith::entropy::{EdgePolicy, EntropyGeometry, EntropyWorld};

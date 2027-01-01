@@ -33,6 +33,7 @@ final class SoundscapePlayer implements AutoCloseable {
     private boolean enabled = true;
     private long epoch;
     private long focusToken;
+    private volatile SoundLevel soundLevel = SoundLevel.FULL;
 
     SoundscapePlayer(Context context) {
         manager = context.getApplicationContext().getSystemService(AudioManager.class);
@@ -44,6 +45,12 @@ final class SoundscapePlayer implements AutoCloseable {
     }
 
     boolean hasService() { return manager != null; }
+    SoundLevel soundLevel() { return soundLevel; }
+
+    // A level change must not start, unmute, stop, or recreate a session.
+    void setSoundLevel(SoundLevel value) {
+        if (value != null) soundLevel = value;
+    }
 
     void resume() {
         synchronized (lock) {
@@ -203,13 +210,20 @@ final class SoundscapePlayer implements AutoCloseable {
                 return;
             }
             if (!usable(generation)) return;
+            final AudioTrack playback = track;
+            final SoundLevel.TrackGain gain = new SoundLevel.TrackGain(
+                    value -> playback.setVolume(value) == AudioTrack.SUCCESS);
+            if (!gain.refresh(soundLevel)) {
+                dropFailedBatch(generation);
+                return;
+            }
             if(streaming){
                 boolean started=false;
                 while(usable(generation)){
                     final float[] block=first.get();
                     if(!usable(generation)||!valid(block))return;
                     if(!started){track.play();started=true;}
-                    if(!writeClip(track,block,block.length,generation))return;
+                    if(!writeClip(track,gain,block,block.length,generation))return;
                 }
                 return;
             }
@@ -227,7 +241,7 @@ final class SoundscapePlayer implements AutoCloseable {
                 if (!usable(generation)) return;
                 if (!valid(pcm)) continue;
                 if (totalFrames == 0) track.play();
-                if (!writeClip(track, pcm, pcm.length, generation)) {
+                if (!writeClip(track,gain, pcm, pcm.length, generation)) {
                     dropFailedBatch(generation);
                     return;
                 }
@@ -240,7 +254,7 @@ final class SoundscapePlayer implements AutoCloseable {
             if (padding > 0) {
                 float[] silence = new float[CHUNK];
                 for (int left = padding * 2; left > 0; left -= CHUNK) {
-                    if (!writeClip(track, silence, Math.min(CHUNK, left), generation)) return;
+                    if (!writeClip(track,gain, silence, Math.min(CHUNK, left), generation)) return;
                 }
             }
             // WRITE_NON_BLOCKING returns when queued, not heard. Wait for the playback head
@@ -248,6 +262,10 @@ final class SoundscapePlayer implements AutoCloseable {
             long deadline = SystemClock.elapsedRealtime() + 1200L;
             while (usable(generation) && SystemClock.elapsedRealtime() < deadline
                     && Integer.toUnsignedLong(track.getPlaybackHeadPosition()) < totalFrames) {
+                if (!gain.refresh(soundLevel)) {
+                    dropFailedBatch(generation);
+                    return;
+                }
                 SystemClock.sleep(5L);
             }
         } catch (RuntimeException unusableDevice) {
@@ -269,11 +287,12 @@ final class SoundscapePlayer implements AutoCloseable {
         }
     }
 
-    private boolean writeClip(AudioTrack track, float[] pcm, int length, long generation) {
+    private boolean writeClip(AudioTrack track, SoundLevel.TrackGain gain, float[] pcm, int length, long generation) {
         int offset = 0;
         long deadline = SystemClock.elapsedRealtime() + 3500L;
         while (offset < length && usable(generation)
                 && SystemClock.elapsedRealtime() < deadline) {
+            if (!gain.refresh(soundLevel)) return false;
             int requested = Math.min(CHUNK, length - offset);
             int wrote = track.write(pcm, offset, requested, AudioTrack.WRITE_NON_BLOCKING);
             if (wrote < 0 || wrote > requested || (wrote & 1) != 0) return false;

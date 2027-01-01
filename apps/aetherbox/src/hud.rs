@@ -2724,6 +2724,12 @@ impl Hud {
             .is_some_and(|view| view.backing.contains(point[0], point[1]))
     }
 
+    /// Top of the rendered backing; aiming overlays reserve this bottom band.
+    pub(crate) fn backing_top(self, pane: [u16; 2]) -> f32 {
+        self.layout(pane)
+            .map_or(f32::from(pane[1]), |layout| f32::from(layout.backing.y))
+    }
+
     /// Conservative clipping against the exact visible backing bounds.
     /// A segment touching the panel edge is blocked, including corner grazes.
     pub(crate) fn intersects_segment(self, pane: [u16; 2], a: [f32; 2], b: [f32; 2]) -> bool {

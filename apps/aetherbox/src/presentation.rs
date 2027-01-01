@@ -1305,6 +1305,89 @@ impl WorldUi {
         in_viewport(from) && in_viewport(to) && !self.hud.intersects_segment(pane, from, to)
     }
 
+    /// Append the exact geometric strip reach of a pending weather aim. No
+    /// terrain forecast, climate edits, or promise of native cast admission.
+    /// The small overlay is all-or-none against the caller's packet budget.
+    pub fn append_skyfront_aim(
+        &self,
+        spec: crate::skyfronts::FrontSpec,
+        side: u16,
+        camera: Camera,
+        pane: [u16; 2],
+        cap: usize,
+        out: &mut Vec<LumenQuadInstance>,
+    ) {
+        use crate::{powers::Direction, skyfronts::{FrontKind, MAX_HALF_WIDTH, MAX_STEPS}};
+        if pane.contains(&0) || spec.x >= side || spec.y >= side
+            || spec.steps == 0 || spec.steps > MAX_STEPS || spec.half_width > MAX_HALF_WIDTH
+        {
+            return;
+        }
+        let cap = cap.min(crate::view::MAX_FRAME_QUADS);
+        if out.len() >= cap {
+            return;
+        }
+        let [ox, oy] = camera.origin(pane);
+        let pitch = camera.pitch();
+        let span = f32::from(side) * pitch;
+        let clip = [
+            ox.max(0.0),
+            oy.max(0.0),
+            (ox + span).min(f32::from(pane[0])),
+            (oy + span).min(self.hud.backing_top(pane)),
+        ];
+        let (dx, dy) = match spec.direction {
+            Direction::North => (0, -1),
+            Direction::East => (1, 0),
+            Direction::South => (0, 1),
+            Direction::West => (-1, 0),
+        };
+        let ink = match spec.kind {
+            FrontKind::Rain => [0.18, 0.78, 0.99],
+            FrontKind::Snow => [0.91, 0.83, 1.0],
+        };
+        let lane = f32::from(spec.half_width) + 0.41;
+        let mut overlay = Vec::with_capacity(usize::from(spec.steps) + 2);
+        let mut marker = |cx: f32, cy: f32, rx: f32, ry: f32, alpha| {
+            let x0 = (ox + (cx - rx) * pitch).max(clip[0]);
+            let y0 = (oy + (cy - ry) * pitch).max(clip[1]);
+            let x1 = (ox + (cx + rx) * pitch).min(clip[2]);
+            let y1 = (oy + (cy + ry) * pitch).min(clip[3]);
+            if x1 > x0 && y1 > y0 {
+                overlay.push(LumenQuadInstance {
+                    x0, y0, x1, y1,
+                    u0: 0.0, v0: 0.0, u1: 0.0, v1: 0.0,
+                    tr: ink[0], tg: ink[1], tb: ink[2], ta: alpha,
+                    br: ink[0], bg: ink[1], bb: ink[2], ba: alpha,
+                    flags: 0,
+                });
+            }
+        };
+        let mut tip = None;
+        for step in 0..i32::from(spec.steps) {
+            let x = i32::from(spec.x) + dx * step;
+            let y = i32::from(spec.y) + dy * step;
+            if x < 0 || y < 0 || x >= i32::from(side) || y >= i32::from(side) {
+                break; // Same world-edge termination as native propagation.
+            }
+            let xy = (x as f32 + 0.5, y as f32 + 0.5);
+            tip = Some(xy);
+            let (rx, ry) = if dx == 0 { (lane, 0.12) } else { (0.12, lane) };
+            marker(xy.0, xy.1, rx, ry, 0.53);
+        }
+        marker(f32::from(spec.x) + 0.5, f32::from(spec.y) + 0.5, 0.31, 0.31, 0.89);
+        if let Some((x, y)) = tip {
+            marker(
+                x + dx as f32 * 0.30,
+                y + dy as f32 * 0.30,
+                0.16, 0.16, 0.96,
+            );
+        }
+        if overlay.len() <= cap - out.len() {
+            out.extend(overlay);
+        }
+    }
+
     /// UI gesture/lifecycle cancellation only; no authoritative change.
     pub fn cancel_wardglint(&mut self) {
         self.hud.cancel_wardglint();
@@ -2071,6 +2154,34 @@ impl WorldUi {
 #[cfg(test)]
 mod citizen_projection_tests {
     use super::*;
+    #[test]
+    fn skyfront_aim_clips_board_and_hud_and_omits_whole_overlay_under_cap() {
+        use crate::{powers::Direction, skyfronts::{FrontKind, FrontSpec}};
+        let ui = WorldUi::default();
+        let pane = [320, 440];
+        let camera = Camera::fit(64, pane);
+        let mut out = Vec::new();
+        let east_edge = FrontSpec {
+            x: 63, y: 0, direction: Direction::East, kind: FrontKind::Rain,
+            half_width: 3, steps: 12,
+        };
+        ui.append_skyfront_aim(east_edge, 64, camera, pane, 2, &mut out);
+        assert!(out.is_empty(), "avoid a misleading truncation");
+        ui.append_skyfront_aim(east_edge, 64, camera, pane, 3, &mut out);
+        assert_eq!(out.len(), 3, "one reachable strip plus two markers");
+        assert!(out.iter().all(|q| {
+            q.x0 < q.x1 && q.x1 <= 320.0 && 60.0 <= q.y0 && q.y0 < q.y1
+                && q.y1 <= ui.hud.backing_top(pane) && q.flags == 0
+        }));
+
+        out.clear();
+        let y = (((ui.hud.backing_top(pane) - 60.0) / 5.0) as u16).saturating_sub(2);
+        let south = FrontSpec { x: 32, y, direction: Direction::South, ..east_edge };
+        ui.append_skyfront_aim(south, 64, camera, pane, 20, &mut out);
+        assert!(!out.is_empty() && out.len() < 14);
+        assert!(out.iter().all(|q| q.y1 <= ui.hud.backing_top(pane)));
+    }
+
     #[test]
     fn gesture_picks_repeatable_tools_and_never_captures_hud_backing() {
         use crate::{biome_brush::Profile, hud::Action, Preset};

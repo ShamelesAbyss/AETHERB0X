@@ -124,6 +124,11 @@ pub fn append_field(
         let swim = (motion == Water)
             .then(|| SwimStroke::new((old_x, old_y), (x, y), progress))
             .flatten();
+        let body_scale = if moving && pitch >= 12.0 && umbral_jelly(actor.entry()) {
+            jelly_body_scale(progress)
+        } else {
+            [1.0; 2]
+        };
         let pose = if motion == Rooted {
             SpeciesPose::IdleA
         } else if let Some(stroke) = swim {
@@ -158,22 +163,23 @@ pub fn append_field(
         let c = crate::studio_species_page::CONTENT as f32;
         let [pivot_x, pivot_y] = source.pivot_px;
         let mirror = x < old_x;
-        let x0 = origin[0] + px * pitch - size * (if mirror { c - pivot_x } else { pivot_x }) / c;
-        let y0 = origin[1] + py * pitch - size * pivot_y / c;
-        if x0 >= w || y0 >= h || x0 + size <= 0.0 || y0 + size <= 0.0 {
+        let [sx, sy] = body_scale.map(|axis| axis * size);
+        let x0 = origin[0] + px * pitch - sx * (if mirror { c - pivot_x } else { pivot_x }) / c;
+        let y0 = origin[1] + py * pitch - sy * pivot_y / c;
+        if x0 >= w || y0 >= h || x0 + sx <= 0.0 || y0 + sy <= 0.0 {
             continue;
         }
         let [u0, v0, u1, v1] = source.uv();
         let (u0, u1) = if mirror { (u1, u0) } else { (u0, u1) };
         let l = x0.max(0.0);
-        let r = (x0 + size).min(w);
+        let r = (x0 + sx).min(w);
         let t = y0.max(0.0);
-        let b = (y0 + size).min(h);
+        let b = (y0 + sy).min(h);
         let uv = [
-            u0 + (u1 - u0) * (l - x0) / size,
-            v0 + (v1 - v0) * (t - y0) / size,
-            u0 + (u1 - u0) * (r - x0) / size,
-            v0 + (v1 - v0) * (b - y0) / size,
+            u0 + (u1 - u0) * (l - x0) / sx,
+            v0 + (v1 - v0) * (t - y0) / sy,
+            u0 + (u1 - u0) * (r - x0) / sx,
+            v0 + (v1 - v0) * (b - y0) / sy,
         ];
         if let Some(stroke) = swim.filter(|_| pitch >= 12.0) {
             use crate::bestiary::BiomeProfile::OpenWater;
@@ -196,6 +202,22 @@ pub fn append_field(
         ));
     }
     out.len() - start
+}
+
+fn umbral_jelly(entry: crate::specimen_studio::CatalogEntry) -> bool {
+    use eidolith_ethelia::taxonomy::{BodyPlan, KingdomId};
+    entry.kingdom == KingdomId::XenomorphicUnknown && entry.plan == BodyPlan::GelatinousAmoeboid
+}
+
+/// Add a low squash, elastic stretch and soft landing to the existing native
+/// HopBounce frames. Only sprite proportions change around the atlas contact
+/// pivot. The real movement remains the same planar tile interpolation.
+fn jelly_body_scale(progress: f32) -> [f32; 2] {
+    let envelope = (std::f32::consts::PI * progress).sin().max(0.0);
+    let shape = -(std::f32::consts::TAU * progress).sin().powi(2)
+        + 1.30 * (std::f32::consts::TAU * progress).cos().min(0.0).powi(4);
+    let pulse = envelope * shape;
+    [1.0 - 0.20 * pulse, 1.0 + 0.31 * pulse]
 }
 
 /// Presentation of an actual one-cell aquatic move. The representative
@@ -471,6 +493,201 @@ fn append_architecture_sprite(
     true
 }
 
+#[cfg(test)]
+mod jelly_tests {
+    use super::*;
+    use crate::journal::Journal;
+    use crate::view::Camera;
+
+    #[test]
+    fn jelly_stretch_settles_to_normal_size_and_keeps_positive_dimensions() {
+        assert_eq!(jelly_body_scale(0.0), [1.0, 1.0]);
+        assert_eq!(jelly_body_scale(1.0), [1.0, 1.0]);
+        let [w_down, h_down] = jelly_body_scale(0.25);
+        let [w_up, h_up] = jelly_body_scale(0.5);
+        assert!(w_down > 1.0 && h_down < 1.0 && w_up < 1.0 && h_up > 1.0);
+        for t in 0..=100 {
+            let [w, h] = jelly_body_scale(t as f32 / 100.0);
+            assert!((0.73..=1.20).contains(&w) && (0.69..=1.41).contains(&h));
+        }
+    }
+
+    #[test]
+    fn wildsong_jelly_uses_native_fitted_pose_during_real_planar_move_and_exact_reopen() {
+        let (mut journal, mut world) = crate::wildsong::prepare().unwrap();
+        let page = page().unwrap();
+        let pane = [512, 512];
+        let side = world.side();
+        let mut cam = Camera::fit(side, pane);
+        cam.zoom_at(side, pane, [59.0, 168.0], 4.0);
+        let initial = world
+            .field()
+            .unwrap()
+            .individuals()
+            .find(|a| umbral_jelly(a.entry()))
+            .unwrap();
+        let id = initial.id();
+        let mut move_edge = None;
+        for _ in 0..8 {
+            journal.advance(&mut world).unwrap();
+            let actor = world.field().unwrap().get(id).unwrap();
+            if let Some(from) = world
+                .field_previous_tile(id)
+                .filter(|&from| from != actor.tile())
+            {
+                move_edge = Some((from, actor.tile(), actor.entry()));
+                break;
+            }
+        }
+        let (from, to, entry) = move_edge.expect("Wildsong jelly actually moves");
+        assert_eq!(from.0.abs_diff(to.0) + from.1.abs_diff(to.1), 1);
+        let read = |world: &crate::World, progress: f32| {
+            let mut quads = Vec::new();
+            append_field(world, page, cam, pane, progress, &mut quads);
+            let pose = if progress < 0.55 {
+                SpeciesPose::WalkA
+            } else {
+                SpeciesPose::WalkB
+            };
+            let uv = page.frame(entry, pose).unwrap().uv();
+            quads
+                .into_iter()
+                .find(|q| {
+                    q.flags == u32::from(TEX_SELECTOR)
+                        && q.u0.min(q.u1) >= uv[0]
+                        && q.u0.max(q.u1) <= uv[2]
+                        && q.v0 >= uv[1]
+                        && q.v1 <= uv[3]
+                })
+                .expect("actual jelly atlas quad")
+        };
+        let size = cam.pitch() * 1.15;
+        let capture = world.canonical_bytes().unwrap();
+        let packed = journal.encode();
+        let (_, restored) = Journal::reopen(&packed).unwrap();
+        for t in [0.25, 0.5, 0.75] {
+            let q = read(&world, t);
+            let w = q.x1 - q.x0;
+            let h = q.y1 - q.y0;
+            let [sx, sy] = jelly_body_scale(t);
+            assert!((w - size * sx).abs() < 0.001);
+            assert!((h - size * sy).abs() < 0.001);
+            let pose = if t < 0.55 {
+                SpeciesPose::WalkA
+            } else {
+                SpeciesPose::WalkB
+            };
+            let [ax, ay] = page.frame(entry, pose).unwrap().pivot_px;
+            let [ox, oy] = cam.origin(pane);
+            let c = crate::studio_species_page::CONTENT as f32;
+            let blend = |u: u16, v: u16| f32::from(u) + (f32::from(v) - f32::from(u)) * t;
+            let x = ox + (blend(from.0, to.0) + 0.50) * cam.pitch();
+            let y = oy + (blend(from.1, to.1) + 0.85) * cam.pitch();
+            assert!((q.x0 + w * (if to.0 < from.0 { c - ax } else { ax }) / c - x).abs() < 0.001);
+            assert!((q.y0 + h * ay / c - y).abs() < 0.001);
+            assert_eq!(read(&restored, t), q);
+        }
+        assert_eq!(world.canonical_bytes().unwrap(), capture);
+        assert_eq!(restored.canonical_bytes().unwrap(), capture);
+        assert_eq!(journal.encode(), packed);
+    }
+}
+
+const MAX_FORT_SCARS: usize = 40;
+const FORT_SCAR_MIN_PITCH: f32 = 24.0;
+
+fn fort_scar_severity(hp: u16) -> u8 {
+    let max = crate::civilizations::FORT_MAX_HP;
+    if !(1..max).contains(&hp) {
+        0 // untouched or gone
+    } else if hp <= max / 2 {
+        2
+    } else {
+        1
+    }
+}
+
+/// Stamp a stepped fissure on real opaque Fort source pixels. The fixture
+/// records damage but does not record impact location; these are decorative
+/// wall cracks, not claims about hit location, wall collision, or new ruins.
+fn append_fort_scars(
+    hp: u16,
+    anchor: [f32; 2],
+    size: f32,
+    pane: [u16; 2],
+    opaque: impl Fn(usize, usize) -> bool,
+    budget: &mut usize,
+    out: &mut Vec<LumenQuadInstance>,
+) {
+    let severity = fort_scar_severity(hp);
+    if severity == 0 || *budget == 0 {
+        return;
+    }
+    let [px, py] = crate::settlement_architecture::PIVOT;
+    let step = size / 28.0;
+    let [x0, y0] = [anchor[0] - step * px, anchor[1] - step * py];
+    // Pairs intentionally descend in the facade; highlight stamps are
+    // shifted diagonally rather than painting a full-width health stripe.
+    let primary = [
+        (11, 15),
+        (12, 16),
+        (12, 17),
+        (13, 18),
+        (14, 19),
+        (14, 20),
+        (15, 21),
+    ];
+    let breach = [
+        (17, 16),
+        (18, 17),
+        (18, 18),
+        (17, 19),
+        (16, 20),
+        (16, 21),
+        (17, 22),
+    ];
+    let width = f32::from(pane[0]);
+    let height = f32::from(pane[1]);
+    let mut stamp = |x: usize, y: usize, lit: bool| {
+        if *budget == 0 || out.len() >= crate::view::MAX_FRAME_QUADS || !opaque(x, y) {
+            return;
+        }
+        let scale = if lit { 0.64 } else { 1.08 };
+        let x = x0 + step * x as f32;
+        let y = y0 + step * y as f32;
+        let bounds = [
+            x.max(0.0),
+            y.max(0.0),
+            (x + step * scale).min(width),
+            (y + step * scale).min(height),
+        ];
+        if bounds[0] >= bounds[2] || bounds[1] >= bounds[3] {
+            return;
+        }
+        let color = if lit {
+            [0.92, 0.69, 0.44, 0.71]
+        } else {
+            [0.074, 0.059, 0.052, 0.92]
+        };
+        out.push(quad(bounds, [0.0; 4], color, 0));
+        *budget -= 1;
+    };
+    for &(x, y) in &primary {
+        stamp(x, y, false);
+    }
+    for &(x, y) in &[(13, 16), (15, 19), (16, 21)] {
+        stamp(x, y, true);
+    }
+    if severity == 2 {
+        for &(x, y) in &breach {
+            stamp(x, y, false);
+        }
+        for &(x, y) in &[(19, 17), (18, 20), (18, 22)] {
+            stamp(x, y, true);
+        }
+    }
+}
+
 /// Draw a Fort only when the town actually paid for native protection.
 pub fn append_architecture(
     world: &crate::World,
@@ -494,6 +711,13 @@ pub fn append_architecture(
     // Never let added detail exhaust slots reserved for the original civic scene.
     let mut annex_budget = MAX_ARCHITECTURE_ANNEXES
         .min(crate::view::MAX_FRAME_QUADS.saturating_sub(out.len().saturating_add(towns.len())));
+    let mut scar_budget = MAX_FORT_SCARS.min(
+        crate::view::MAX_FRAME_QUADS.saturating_sub(
+            out.len()
+                .saturating_add(towns.len())
+                .saturating_add(annex_budget),
+        ),
+    );
     for town in towns {
         if out.len() >= crate::view::MAX_FRAME_QUADS {
             return;
@@ -519,6 +743,18 @@ pub fn append_architecture(
             origin[1] + (f32::from(town.y) + 0.93) * pitch,
         ];
         let exact_visible = append_architecture_sprite(frame, anchor, size, pane, out);
+        if exact_visible && tier == Tier::Fort && pitch >= FORT_SCAR_MIN_PITCH {
+            let [x, y, w, h] = frame.rect;
+            append_fort_scars(
+                world.civilizations().fort_hp(town.id),
+                anchor,
+                size,
+                pane,
+                |dx, dy| dx < w && dy < h && page.image.get(x + dx, y + dy)[3] >= 192,
+                &mut scar_budget,
+                out,
+            );
+        }
         if !exact_visible
             || pitch < CAMPUS_MIN_PITCH
             || annex_budget == 0
@@ -565,6 +801,46 @@ mod architecture_render_tests {
     use super::*;
     use crate::{civilizations::Culture, settlement_architecture, studio_species_page::FrameRef};
     use eidolith::entropy::{EntropyCell, EntropyMaterial};
+
+    #[test]
+    fn actual_fort_atlas_healthy_damaged_and_breached_stamps_are_bounded() {
+        use crate::civilizations::FORT_MAX_HP;
+        for culture in settlement_architecture::CULTURES {
+            let sprite =
+                settlement_architecture::bake(culture, settlement_architecture::Tier::Fort);
+            let draw = |hp, budget, anchor| {
+                let mut q = Vec::new();
+                let mut remaining = budget;
+                append_fort_scars(
+                    hp,
+                    anchor,
+                    84.0,
+                    [128, 112],
+                    |x, y| sprite.get(x, y)[3] >= 192,
+                    &mut remaining,
+                    &mut q,
+                );
+                assert_eq!(remaining + q.len(), budget);
+                q
+            };
+            assert!(draw(FORT_MAX_HP, MAX_FORT_SCARS, [64., 92.]).is_empty());
+            assert!(draw(0, MAX_FORT_SCARS, [64., 92.]).is_empty());
+            let hurt = draw(FORT_MAX_HP - 1, MAX_FORT_SCARS, [64., 92.]);
+            let critical = draw(FORT_MAX_HP / 2, MAX_FORT_SCARS, [64., 92.]);
+            assert!(hurt.len() >= 3, "barely visible {culture:?}");
+            assert!(
+                critical.len() > hurt.len() + 3,
+                "missing heavy damage {culture:?}"
+            );
+            assert!(critical.iter().all(|q| q.flags == 0
+                && q.x0 >= 22.0
+                && q.x1 <= 106.0
+                && q.y0 >= 17.0
+                && q.y1 <= 101.0));
+            assert_eq!(draw(1, 2, [64., 92.]).len(), 2);
+            assert!(draw(1, MAX_FORT_SCARS, [-120., 92.]).is_empty());
+        }
+    }
 
     #[test]
     fn only_completed_houses_get_compound_quads_with_culture_uv_and_native_cap() {

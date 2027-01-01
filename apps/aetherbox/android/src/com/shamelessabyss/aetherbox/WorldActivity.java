@@ -491,11 +491,13 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 return;
             }
             if(brushOperation){
+                // Preview is part of native LUMEN; even a rejected release
+                // or a MOVE with no gameplay receipt may change its pixels.
+                changed();
                 if(op!=BRUSH_END)return;
                 if(response==4||response==6){
                     ++gameplayReceipts;
                     maybeCue();
-                    changed();
                 }
                 final byte[] outcome=prepareExport(nativeHost,LAST_OUTCOME_TEXT);
                 if(outcome!=null&&outcome.length>0&&outcome.length<=512)
@@ -540,7 +542,10 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         // Do not route it through active(), which storage/pause may have closed.
         final long revision=worldRevision;
         if(work!=null)work.post(()->{
-            if(nativeHost!=0&&revision==worldRevision)action(nativeHost,BRUSH_CANCEL,0,0,0);
+            if(nativeHost!=0&&revision==worldRevision){
+                action(nativeHost,BRUSH_CANCEL,0,0,0);
+                changed();
+            }
         });
     }
 
@@ -610,13 +615,31 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private void showMore() {
         if(storagePending||studioOpen||destroyed||!foreground)return;
         new AlertDialog.Builder(this).setTitle("Menu")
-            .setItems(new String[]{"Step one tick","Simulation speed",requestedAudio?"Mute sound":"Enable sound","World tools"},
+            .setItems(new String[]{"Step one tick","Simulation speed",requestedAudio?"Mute sound":"Enable sound","World tools",
+                "Sound level: "+audio.soundLevel().label},
                     (d,index)->{
                         if(index==0)postInput(0,0,0,1);
                         else if(index==1)chooseSimulationSpeed();
                         else if(index==2)toggleAudio();
                         else if(index==3)showWorldTools();
+                        else if(index==4)chooseSoundLevel();
                     }).setNegativeButton("Close",null).show();
+    }
+
+    private void chooseSoundLevel() {
+        if(storagePending||studioOpen||destroyed||!foreground)return;
+        final SoundLevel[] levels=SoundLevel.values();
+        final String[] labels=new String[levels.length];
+        for(int i=0;i<levels.length;++i)labels[i]=levels[i].label;
+        new AlertDialog.Builder(this).setTitle("Game sound level")
+            .setSingleChoiceItems(labels,audio.soundLevel().ordinal(),(dialog,index)->{
+                if(!destroyed&&foreground){
+                    audio.setSoundLevel(levels[index]);
+                    announce("Game sound level: "+levels[index].label
+                        +(requestedAudio?"":" · Sound is muted"));
+                }
+                dialog.dismiss();
+            }).setNegativeButton("Cancel",null).show();
     }
 
     private void showWorldTools() {

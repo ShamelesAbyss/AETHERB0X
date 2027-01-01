@@ -1128,7 +1128,18 @@ pub unsafe extern "C" fn ab_android_frame(
             return 0;
         }
         let camera = *host.camera(pane);
-        let packets = host.ui.frame_budgeted(&mut host.world, &host.atlas, camera, pane);
+        let mut packets = host.ui.frame_budgeted(&mut host.world, &host.atlas, camera, pane);
+        let selection = host.ui.paint_selection();
+        if host.paint_gesture.as_ref().is_some_and(|pending| {
+            !selection.is_some_and(|selected| pending.matches(selected, camera, pane))
+        }) {
+            // A frame on changed geometry must retire the gesture, not just
+            // hide it until a later frame happens to use the old viewport.
+            host.paint_gesture = None;
+        }
+        if let Some(spec) = host.paint_gesture.as_ref().and_then(paint_gesture::Gesture::preview_spec) {
+            host.ui.append_skyfront_aim(spec, host.world.side(), camera, pane, cap, &mut packets);
+        }
         if packets.len() > cap || packets.iter().any(|q| !matches!(q.flags, 0 | 2)) {
             return 0;
         }
@@ -1281,6 +1292,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn default_v020_new_world_all_six_presets_save_reopen() {
+        let cases = [
+            (0, 4507, 64, false),
+            (1, 7, 64, false),
+            (2, 42, 64, false),
+            (3, 4507, 96, true),
+            (4, 3, 128, false),
+            (5, 17, 64, false),
+        ];
+        fn save(owner: *mut Host) -> Vec<u8> {
+            unsafe {
+                let n = ab_android_save(owner, ptr::null_mut(), 0);
+                assert!(n >= 32);
+                let mut bytes = vec![0; n];
+                assert_eq!(ab_android_save(owner, bytes.as_mut_ptr(), n), n);
+                bytes
+            }
+        }
+        for (preset, seed, side, ecology) in cases {
+            let owner = ab_android_create_sized(seed, preset | RULESET_V020_FLAG, ecology, side);
+            assert!(!owner.is_null(), "preset={preset} seed={seed} side={side} ecology={ecology}");
+            let bytes = save(owner);
+            unsafe { ab_android_destroy(owner) };
+            assert_eq!(&bytes[..4], b"ABJ8");
+            let reopened = unsafe { ab_android_reopen(bytes.as_ptr(), bytes.len()) };
+            assert!(!reopened.is_null(), "native reopen failed for preset={preset}");
+            let world = &unsafe { own(reopened) }.expect("native owner").world;
+            assert_eq!(
+                (world.seed(), world.side(), world.ruleset()),
+                (seed, side as u16, aetherbox::Ruleset::V020),
+            );
+            assert_eq!(bytes[14], preset as u8, "ABJ8 preset selector");
+            assert_eq!(save(reopened), bytes);
+            unsafe { ab_android_destroy(reopened) };
+        }
+        println!("\nAETHERB0X_NEW_WORLD_HOST_PASS presets=6 save_reopen=exact");
+    }
+
+    #[test]
     fn native_weather_drag_authors_one_directional_front_and_replays_the_effect() {
         use aetherbox::{
             hud::{Action, Category, Hud, HudHit},
@@ -1328,6 +1378,19 @@ mod tests {
                 out
             }
         }
+        fn aim_packet(p: *mut Host, h: u32, color: [f32; 3]) -> Vec<[f32; 4]> {
+            let mut floats = vec![0.; MAX_QUADS * 16];
+            let mut flags = vec![0; MAX_QUADS];
+            let len = unsafe {
+                ab_android_frame(p, PANE[0].into(), h, floats.as_mut_ptr(), flags.as_mut_ptr(), MAX_QUADS)
+            };
+            assert!(len > 0 && len <= MAX_QUADS);
+            floats.chunks_exact(16).zip(flags).take(len).filter_map(|(q, flag)| {
+                (flag == 0 && q[8..11] == color && [0.53, 0.89, 0.96].contains(&q[11]))
+                    .then_some([q[0], q[1], q[2], q[3]])
+            }).collect()
+        }
+
         fn report(p: *mut Host) -> String {
             unsafe {
                 let n = ab_android_prepare_export(p, LAST_OUTCOME_TEXT);
@@ -1360,21 +1423,37 @@ mod tests {
         let anchor = screen(x, y);
         let tip = screen(x + 4, y + 1);
         let original = save(p);
+        let rain_ink = [0.18, 0.78, 0.99];
+        let snow_ink = [0.91, 0.83, 1.0];
+        assert!(aim_packet(p, PANE[1].into(), rain_ink).is_empty());
         assert_eq!(action(p, 6, anchor), 0);
         assert_eq!(action(p, 7, tip), 0);
+        let preview = aim_packet(p, PANE[1].into(), rain_ink);
+        assert_eq!(preview.len(), 7); // Five strips, origin, and arrow endpoint.
+        for [x0, y0, x1, y1] in preview {
+            assert!(0.0 <= x0 && x0 < x1 && x1 <= 320.0);
+            assert!(60.0 <= y0 && y0 < y1 && y1 < 360.0);
+        }
+        assert!(aim_packet(p, PANE[1].into(), snow_ink).is_empty());
         assert_eq!(save(p), original);
         assert_eq!(action(p, 8, anchor), paint_gesture::DISCARDED);
         assert_eq!(report(p), "REJECTED: Drag to another tile to set the front's path");
         assert_eq!(save(p), original); // Ending where the drag began is not a cast.
+        assert!(aim_packet(p, PANE[1].into(), rain_ink).is_empty());
 
         assert_eq!(action(p, 6, anchor), 0);
+        assert_eq!(action(p, 7, tip), 0);
+        assert!(!aim_packet(p, PANE[1].into(), rain_ink).is_empty());
         assert_eq!(action(p, 9, anchor), 0);
+        assert!(aim_packet(p, PANE[1].into(), rain_ink).is_empty());
         assert_eq!(action(p, 8, tip), paint_gesture::DISCARDED);
         assert_eq!(action(p, 6, anchor), 0);
         assert_eq!(action(p, 8, [160., 427.]), paint_gesture::DISCARDED);
         assert_eq!(action(p, 6, anchor), 0);
-        assert_eq!(unsafe { ab_android_action(p, 320, 442, 8, tip[0], tip[1], 1.) },
-            paint_gesture::DISCARDED);
+        assert_eq!(action(p, 7, tip), 0);
+        assert!(aim_packet(p, 442, rain_ink).is_empty());
+        assert!(aim_packet(p, PANE[1].into(), rain_ink).is_empty());
+        assert_eq!(action(p, 8, tip), paint_gesture::DISCARDED);
         assert_eq!(save(p), original);
 
         // Invalidating a gesture never writes, but a valid release creates one
@@ -1417,6 +1496,9 @@ mod tests {
         }
         front(p, &mut h, FrontKind::Snow);
         assert_eq!(action(p, 6, screen(sx, sy)), 0);
+        assert_eq!(action(p, 7, screen(sx + 2, sy - 8)), 0);
+        assert_eq!(aim_packet(p, PANE[1].into(), snow_ink).len(), 8);
+        assert!(aim_packet(p, PANE[1].into(), rain_ink).is_empty());
         assert_eq!(action(p, 8, screen(sx + 2, sy - 8)), paint_gesture::COMMITTED);
         assert_eq!(report(p), "OK: Snow front: north · 6 strips");
         assert_eq!(action(p, 0, anchor), 1);

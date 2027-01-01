@@ -14,6 +14,7 @@ platform="$ANDROID_SDK_ROOT/platforms/android-35/android.jar"
 mkdir -p "$out/classes" "$out/dex"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$tools/aarch64-linux-android26-clang"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$out/cargo}"
+bash "$here/tests/qualify_new_world.sh"
 cargo build --manifest-path "$here/rust/Cargo.toml" --offline --locked --target aarch64-linux-android --release
 "$tools/aarch64-linux-android26-clang++" -std=c++17 -O2 -Wall -Wextra -Werror \
   -Wno-missing-field-initializers -fvisibility=hidden -static-libstdc++ -shared "-Wl,--no-undefined,-z,max-page-size=16384" \

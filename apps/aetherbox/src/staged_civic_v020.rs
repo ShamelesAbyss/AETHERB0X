@@ -11,10 +11,10 @@ const HEADER: usize = 25;
 const ROW: usize = 15;
 const PAIRS: usize = MAX_TOWNS * (MAX_TOWNS - 1) / 2;
 const DECISION: usize = 25;
-const MAX_BYTES: usize = HEADER + ROW * MAX_TOWNS + PAIRS + DECISION * MAX_DECISIONS;
+pub(super) const MAX_BYTES: usize = HEADER + ROW * MAX_TOWNS + PAIRS + DECISION * MAX_DECISIONS;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Failure {
+pub(super) enum Failure {
     Bounds,
     Binding,
     Shape,
@@ -46,7 +46,7 @@ fn eligible(civ: &Civilizations) -> Result<(), Failure> {
     Ok(())
 }
 
-fn capture(civ: &Civilizations) -> Result<Vec<u8>, Failure> {
+pub(super) fn capture(civ: &Civilizations) -> Result<Vec<u8>, Failure> {
     eligible(civ)?;
     let town_count = civ.towns.len();
     if civ.decisions.len() > MAX_DECISIONS
@@ -240,7 +240,7 @@ fn decode(mut bytes: &[u8], civ: &Civilizations) -> Result<Extension, Failure> {
 }
 
 /// Detached reconstruction only. Cannot be called by production.
-fn install_fixture(bytes: &[u8], civ: &mut Civilizations) -> Result<(), Failure> {
+pub(super) fn install_fixture(bytes: &[u8], civ: &mut Civilizations) -> Result<(), Failure> {
     let staged = decode(bytes, civ)?;
     civ.fort_hp = staged.fort_hp;
     civ.construction = staged.construction;

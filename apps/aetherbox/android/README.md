@@ -242,3 +242,19 @@ new-world entry with owner/renderer doubles. It checks that flagged regular
 worlds and Three Hearths reach the Rust owner unchanged, and refuses invalid
 requests and failed atlas uploads without replacing the active world. Rust
 host tests exercise actual creation; this check is not an Android device run.
+
+Both `android/build-host.sh` (before ARM64 compilation and package output)
+and the app's `tools/qualify.sh` run the fail-closed host gate
+`bash apps/aetherbox/android/tests/qualify_new_world.sh`. It requires
+Python 3, a host C++17 compiler (`CXX`, default `c++`), and Cargo with
+the locked offline dependencies present. The native host test creates all
+six normal presets with the default V020 rules, using 64, 96 and 128 maps
+and exercising Ecology on one case, then saves and reopens through the
+production Rust owner and checks exact journal bytes. A zero-test run fails.
+
+This is not a physical Android UI test. With device testing separately
+authorized, use a disposable new world: launch the installed build, open
+**World → New world**, leave defaults untouched and tap **Create**. Verify
+the map appears, **Save world**, then **Load saved world** to verify the
+checkpoint opens. Record the exact APK and device for that result; do
+not infer it from host passes.

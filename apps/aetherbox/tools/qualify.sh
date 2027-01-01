@@ -119,6 +119,8 @@ fingerprint_app() {
 fingerprint_app >"$out/app-input-start.sha256"
 
 
+run android_new_world_host 'production JNI forwarding plus six native V020 create/save/reopen cases; Android UI not exercised' \
+  timeout 900 bash "$app/android/tests/qualify_new_world.sh" || :
 run rust_check 'application all targets; locked offline' timeout 900 cargo check --manifest-path "$manifest" --locked --offline --release --all-targets || :
 run rust_test 'application unit, integration and doc tests; locked offline' timeout 900 cargo test --manifest-path "$manifest" --locked --offline --release || :
 run rust_clippy 'application all targets; warnings denied' timeout 900 cargo clippy --manifest-path "$manifest" --locked --offline --release --all-targets -- -D warnings || :
