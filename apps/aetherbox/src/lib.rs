@@ -39,6 +39,7 @@ pub mod nexus_cursor;
 pub mod observatory;
 pub mod paint_stroke;
 pub mod political;
+pub mod realms;
 pub mod population;
 pub mod powers;
 pub mod presentation;
@@ -328,6 +329,7 @@ pub struct World {
     farmhand_history: bool,
     civic_expansion: bool,
     civic_expansion_history: bool,
+    realms: realms::Realms,
     civic_rendezvous: Option<CivicRendezvous>,
     crop_receipts: VecDeque<crop_plots::CropReceipt>,
     settler_receipts: VecDeque<(settlers::Receipt, Option<u32>)>,
@@ -363,8 +365,28 @@ impl World {
         self.calamities.encode()
     }
 
-    // The private qualification path can enter the stock exact-256 profile.
-    // Public World/ABJ/Android construction retains the existing limits.
+    /// New-world simulation. Legacy V020 is never silently upgraded.
+    pub fn new_frontier(seed: u64, preset: Preset, side: u16) -> Result<Self, WorldError> {
+        if !matches!(side, 64 | 96 | 128 | 256) {
+            return Err(WorldError::InvalidSide);
+        }
+        let mut w = Self::new_native_realm_with_ruleset(seed, preset, side, Ruleset::V020)?;
+        w.civilizations = civilizations::Civilizations::new_with_frontier(
+            seed, side, Ruleset::V020, true,
+        );
+        if preset == Preset::Watershed {
+            w.civilizations.households = Some(Default::default());
+        }
+        w.civic_expansion = true;
+        w.industry = industry::Industry::frontier();
+        Ok(w)
+    }
+
+    pub fn is_frontier(&self) -> bool {
+        self.civilizations.is_frontier()
+    }
+
+    // Legacy construction keeps the original public limits.
     #[cfg(test)]
     fn new_native_realm(seed: u64, preset: Preset, side: u16) -> Result<Self, WorldError> {
         Self::new_native_realm_with_ruleset(seed, preset, side, Ruleset::V010)
@@ -468,6 +490,7 @@ impl World {
             farmhand_history: false,
             civic_expansion: false,
             civic_expansion_history: false,
+            realms: Default::default(),
             civic_rendezvous: None,
             crop_receipts: VecDeque::with_capacity(48),
             settler_receipts: VecDeque::with_capacity(48),
@@ -2550,6 +2573,9 @@ impl World {
             }
         }
         let _ = self.consider_civic_expansion(tick);
+        if self.is_frontier() {
+            self.advance_realms(tick);
+        }
         use civilizations::EventKind as C;
         use soundscape::EventKind as E;
         let cues: Vec<_> = self
@@ -2754,6 +2780,11 @@ impl World {
                 out.extend_from_slice(&order.plot.to_le_bytes());
                 out.extend_from_slice(&order.worker.to_le_bytes());
             }
+        }
+        if self.is_frontier() {
+            out.extend_from_slice(b"FRON");
+            out.push(u8::from(self.civic_expansion));
+            self.realms.write(&mut out);
         }
         if self.civic_expansion_history {
             out.extend_from_slice(b"CEXP");
