@@ -30,10 +30,22 @@ pub(super) fn settle(world: &mut World, journal: &mut Journal) -> bool {
     sites.sort_unstable_by(|a,b| b.cmp(a));
     let mut homes: Vec<(u16,u16)> = Vec::new();
     let peoples = [Culture::Verdant, Culture::Stonekin, Culture::Emberborn, Culture::Dawnfolk];
+    let sovereign = world.civilizations().dominion_law().is_some();
     for &culture in peoples.iter().take(if world.is_frontier(){4}else{3}) {
         let best = sites.iter().filter(|&&(_,x,y)| homes.iter()
             .all(|&(i,j)| x.abs_diff(i)+y.abs_diff(j)>=6))
             .max_by_key(|&&(s,x,y)| {
+                if sovereign {
+                    // Prefer separate river basins. Keep food and access to
+                    // water relevant even on fragmented or arid maps.
+                    let near = side / 4;
+                    let far = side - near;
+                    let (u,v) = [(near,near),(far,far),(far,near),(near,far)][homes.len()];
+                    let walk = x.abs_diff(u)+y.abs_diff(v);
+                    let crowd = homes.iter().map(|&(i,j)| (side/3).saturating_sub(
+                        x.abs_diff(i)+y.abs_diff(j))).max().unwrap_or(0);
+                    return s - 7*i32::from(walk) - 10*i32::from(crowd);
+                }
                 let spacing = homes.iter().map(|&(i,j)| (x.abs_diff(i)+y.abs_diff(j)).abs_diff(7))
                     .min().unwrap_or(0);
                 s - 14*i32::from(spacing)

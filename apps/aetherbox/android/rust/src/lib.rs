@@ -313,6 +313,12 @@ pub extern "C" fn ab_android_create_sized(
         // ABJ preset 6. The optional landfall bit only adds ordinary commands.
         // Only the picker knows this bit. The journal contains the garden
         // commands, so loading never needs to run the founding logic again.
+        let hereditary = preset & 0x2000 != 0;
+        let integration = preset & 0x4000 != 0;
+        if (integration && !hereditary) || (hereditary && preset & FRONTIER_FLAG == 0) {
+            return ptr::null_mut();
+        }
+        let preset = preset & !0x6000;
         let gardens = preset & EVERBLOOM_FLAG != 0;
         if gardens && (preset != EVERBLOOM_START || ecology) {
             return ptr::null_mut();
@@ -353,7 +359,9 @@ pub extern "C" fn ab_android_create_sized(
         let Some(preset) = preset_by_index(if raw_preset == 9 {6} else {raw_preset})
             else {return ptr::null_mut()};
         let side = match side { 64 | 96 | 128 => side as u16, 256 if frontier=>256, _ => return ptr::null_mut() };
-        let Ok(mut world) = (if peaceful { World::new_peaceful_frontier(seed,preset,side) }
+        let Ok(mut world) = (if hereditary {
+            World::new_dominion(seed, preset, side, peaceful, !integration)
+        } else if peaceful { World::new_peaceful_frontier(seed,preset,side) }
                             else if frontier { World::new_frontier(seed,preset,side) }
             else { World::new_with_ruleset(seed, preset, side, ruleset) }) else {
             return ptr::null_mut();
@@ -361,7 +369,9 @@ pub extern "C" fn ab_android_create_sized(
         let Some(atlas) = board_atlas(seed) else {
             return ptr::null_mut();
         };
-        let Ok(mut journal) = (if peaceful { Journal::new_peaceful_frontier(seed,preset,side) }
+        let Ok(mut journal) = (if hereditary {
+            Journal::new_dominion(seed, preset, side, peaceful, !integration)
+        } else if peaceful { Journal::new_peaceful_frontier(seed,preset,side) }
                               else if frontier { Journal::new_frontier(seed,preset,side) }
             else { Journal::new_with_ruleset(seed, preset, side, ruleset) }) else {
             return ptr::null_mut();
@@ -981,7 +991,7 @@ fn inspection_subject(world:&World, anchor_x:u16, anchor_y:u16, watched:Option<I
             let _=write!(out,"\nTown {:?} #{} · {stage}\nResidents: {}  ·  Houses: {} (next: {hw}w/{hs}s)\nReserves: food {}, wood {}, stone {}\nWorkshop: {}  ·  Hunger: {} ticks\nDefense: {fort_label}\n",
                 town.culture,town.id,civ.population(town.id),civ.house_count(town.id),town.food,town.wood,town.stone,tier,town.hungry_ticks);
             if world.is_frontier() {
-                let mut count=[0usize;4];
+                let mut count=[0usize;aetherbox::lineage::Lineage::ALL.len()];
                 for a in civ.workers().iter().filter(|a|a.town==town.id && a.hp>0) {
                     if let Some(kind)=world.lineage(a.id) { count[kind as usize]+=1; }
                 }
@@ -2492,8 +2502,45 @@ mod tests {
     }
 
     #[test]
+    fn dominion_picker_maps_real_towns_and_preserves_both_laws() {
+        for (bits, code, independent) in [(0x2709, 0xa1, true),(0x6709, 0xb1, false),
+            (0x2f09,0xe1,true),(0x6f09,0xf1,false),(0x3d09,0xe1,true)] {
+            let raw=ab_android_create_sized(9181,bits,false,64);
+            assert!(!raw.is_null(), "rejected {bits:x}");
+            unsafe {
+                let h=own(raw).unwrap();
+                let w=&h.world;
+                assert_eq!(w.independent_civilizations(),independent);
+                let towns=w.civilizations().towns();
+                assert_eq!(towns.len(),4);
+                let species:std::collections::BTreeSet<_>=towns.iter()
+                    .filter_map(|t|w.town_lineage(t.id)).collect();
+                assert_eq!(species.len(),4);
+                for a in w.civilizations().workers() {
+                    assert_eq!(w.town_lineage(a.town),w.lineage(a.id));
+                }
+                let encoded=h.journal.encode();
+                assert_eq!(encoded[15],code);
+                let (_,replay)=Journal::reopen(&encoded).unwrap();
+                assert_eq!(w.canonical_bytes().unwrap(),replay.canonical_bytes().unwrap());
+                let packet=chart::snapshot(h).unwrap();
+                assert_eq!(&packet[..4],&0x444f4d31u32.to_le_bytes());
+                assert_eq!(&packet[8..12],&4u32.to_le_bytes());
+                if let Ok(dir)=std::env::var("AETHERBOX_MAP_TEST_OUTPUT"){
+                    std::fs::write(std::path::Path::new(&dir).join(format!("map-{bits:x}.bin")),packet).unwrap();
+                }
+                assert_eq!(h.journal.encode(),encoded);
+                ab_android_destroy(raw);
+            }
+        }
+        for bad in [0x2109,0x4709,0x2609,0x8709] {
+            assert!(ab_android_create_sized(9181,bad,false,64).is_null());
+        }
+    }
+
+    #[test]
     fn everbloom_picker_is_exclusive_and_reopens_as_a_peaceful_world() {
-        for mask in [0x800, FRONTIER_FLAG, RULESET_V020_FLAG, 0x200, 1, 0x2000] {
+        for mask in [0x800, FRONTIER_FLAG, RULESET_V020_FLAG, 0x200, 1, 0x4000, 0x8000] {
             assert!(ab_android_create_sized(9181, EVERBLOOM_START ^ mask, false, 64).is_null());
         }
         assert!(ab_android_create_sized(9181, EVERBLOOM_START, true, 64).is_null());

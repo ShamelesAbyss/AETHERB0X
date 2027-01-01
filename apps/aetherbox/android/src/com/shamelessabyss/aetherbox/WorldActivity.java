@@ -2114,6 +2114,18 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         final CheckBox peace=new CheckBox(this);
         peace.setText("Peaceful councils · no declarations of war");
         form.addView(peace);
+        final CheckBox sovereign=new CheckBox(this);
+        sovereign.setText("Independent civilizations · settlers keep their founding people");
+        sovereign.setChecked(true);
+        form.addView(sovereign);
+        final TextView lawNote=new TextView(this);
+        lawNote.setTextColor(0xffaadec7);
+        lawNote.setPadding(dp(6),0,dp(6),dp(6));
+        lawNote.setText("Different peoples can trade, form alliances and fight. Turn off to allow mixed settlements.");
+        sovereign.setOnCheckedChangeListener((b,isOn)->lawNote.setText(isOn?
+                "Settlements keep their own people. Alliances remain possible.":
+                "Mixed settlements allowed. Children retain their ancestry."));
+        form.addView(lawNote);
         final TextView sizeNote=new TextView(this);
         sizeNote.setTextColor(0xffaadec7);
         sizeNote.setPadding(dp(4),dp(4),dp(4),dp(6));
@@ -2140,6 +2152,8 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 arrivals.setVisibility(android.view.View.VISIBLE);
                 arrivals.setEnabled(!barren&&!ecology.isChecked()&&!legacyRules.isChecked());
                 peace.setEnabled(!legacyRules.isChecked());
+                sovereign.setEnabled(!legacyRules.isChecked());
+                lawNote.setVisibility(legacyRules.isChecked()?android.view.View.GONE:android.view.View.VISIBLE);
                 ecologyNote.setVisibility(ecology.isChecked()?android.view.View.VISIBLE:android.view.View.GONE);
                 int n=side();
                 boolean frontier=!legacyRules.isChecked();
@@ -2205,7 +2219,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             // Android selector 6 is the legacy Harbor Pact shortcut.
             final int selector=preset==6?9:preset;
             final boolean settle=arrivals.isEnabled()&&arrivals.isChecked();
-            final int encodedPreset=selector|(legacyRules.isChecked()?0:0x500)|(settle?0x200:0)
+            final int encodedPreset=selector|(legacyRules.isChecked()?0:(sovereign.isChecked()?0x2500:0x6500))|(settle?0x200:0)
                     |(peace.isEnabled()&&peace.isChecked()?0x800:0);
             final boolean mass=ecology.isChecked();
             final int choice=sizes.getSelectedItemPosition();
@@ -2273,7 +2287,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
 
     private void startEverbloom(long seed) {
         // New-world selector only. Backups use the regular peaceful Watershed journal.
-        final int gardens=0x1000|0x800|0x400|0x100|9;
+        final int gardens=0x2000|0x1000|0x800|0x400|0x100|9;
         queueStorage(()->{
             final int admitted=newWorld(nativeHost,seed,gardens,false,64);
             if(keepPreviousWorldOnFailure(admitted))return;

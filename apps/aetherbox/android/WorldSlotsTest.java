@@ -178,7 +178,11 @@ public final class WorldSlotsTest {
         for(int side:new int[]{64,96,128,256}){
             frontier[12]=(byte)side;
             frontier[13]=(byte)(side>>8);
-            for(int rules:new int[]{129,193}){
+            for(int invalid:new int[]{145,209,33,97,49,113}){
+                frontier[15]=(byte)invalid;
+                assert !WorldSlots.canUseLocalCache(frontier);
+            }
+            for(int rules:new int[]{129,193,161,225,177,241}){
                 frontier[15]=(byte)rules;
                 assert WorldSlots.canUseLocalCache(frontier);
             }
