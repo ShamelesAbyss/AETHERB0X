@@ -15,6 +15,7 @@ use std::collections::VecDeque;
 
 #[path = "civilizations_frontier.rs"]
 mod frontier;
+pub use frontier::CivicSupply;
 pub use frontier::{CivicBuilding, CivicBuildingKind, CivicField, CivicFreight, CivicLane, CivicRole, CivicTask};
 
 #[cfg(any(test, feature = "private-durable-preview"))]
@@ -2572,7 +2573,7 @@ impl Civilizations {
             if vulnerable {
                 self.workers[i].hp = worker.hp.saturating_sub(8);
             }
-            let hauling = labor.get(i).copied().flatten().is_some_and(|d| d.returning());
+            let hauling = self.is_hauling(worker.id);
             let order = if caution.is_none() && !vulnerable && !hauling {
                 civic_order(worker.town, worker.id)
             } else {
@@ -3247,7 +3248,7 @@ impl Civilizations {
         self.workers.retain(|w| w.hp != 0);
         for w in lost {
             if let Some(f) = &mut self.frontier {
-                f.lost(w.id);
+                f.lost(w);
             }
             self.change_population(w.town as usize - 1,false);
             if self.cortex.destroy_agent(w.brain).is_ok() {

@@ -29,6 +29,15 @@ pub enum CivicRole {
     Rest,
 }
 
+/// Ownership of a construction site's paid timber and stone.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CivicSupply {
+    Reserved { store: Tile },
+    Carried { worker: u32 },
+    OnSite,
+    Lost,
+}
+
 /// Material balance across all district workers for one resource.
 /// The difference between collected and delivered + lost is still in transit.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -66,6 +75,13 @@ impl Duty {
             target: task.target,
             field: None,
             role: CivicRole::Deliver,
+        }
+    }
+
+    fn build(target: Tile) -> Self {
+        Self {
+            role: CivicRole::Build,
+            ..Duty::at(Job::Rest, target)
         }
     }
 
@@ -132,6 +148,12 @@ impl Civilizations {
         let mut jobs = vec![None; self.workers.len()];
         for (i, w) in self.workers.iter().enumerate() {
             if w.hp > 0 && !self.worker_away(w.id) {
+                let d = &f.districts[w.town as usize - 1];
+                if d.supply == Some(CivicSupply::Carried { worker: w.id }) {
+                    let b = f.buildings[d.project.expect("carrier requires an active site")];
+                    jobs[i] = Some(Duty::build((b.x, b.y)));
+                    continue;
+                }
                 if let Some(mut task) = f.tasks.get(&w.id).copied().filter(|task| task.units > 0) {
                     let t = self.towns[w.town as usize - 1];
                     if !terrain(task.target.0, task.target.1)
@@ -163,10 +185,11 @@ impl Civilizations {
             if !famine || d.population >= 3 {
                 if let Some(p) = d.project {
                     let b = f.buildings[p];
-                    assign(Duty {
-                        role: CivicRole::Build,
-                        ..Duty::at(Job::Rest, (b.x, b.y))
-                    });
+                    match d.supply {
+                        Some(CivicSupply::Reserved { store }) => assign(Duty::build(store)),
+                        Some(CivicSupply::OnSite) => assign(Duty::build((b.x, b.y))),
+                        _ => {}
+                    }
                 }
             }
             for &field in &d.farms {
@@ -316,6 +339,7 @@ struct District {
     homes: Vec<usize>,
     farms: Vec<usize>,
     project: Option<usize>,
+    supply: Option<CivicSupply>,
 }
 
 fn extend<T: Copy>(rows: &mut Vec<Vec<T>>, initial: T) {
@@ -348,7 +372,28 @@ impl Civilizations {
     }
 
     pub fn is_hauling(&self, worker: u32) -> bool {
-        self.task(worker).is_some_and(|task| task.units > 0)
+        self.task(worker).is_some_and(|task| task.units > 0) || self.build_load(worker).is_some()
+    }
+
+    pub fn build_supply(&self, town: u32) -> Option<CivicSupply> {
+        self.frontier
+            .as_ref()?
+            .districts
+            .get(town.checked_sub(1)? as usize)?
+            .supply
+    }
+
+    /// A mixed construction load is kept separate from fresh harvests.
+    /// Returns (wood, stone) only while the worker holds the parcel.
+    pub fn build_load(&self, worker: u32) -> Option<(u16, u16)> {
+        let f = self.frontier.as_ref()?;
+        let idx = self.workers.binary_search_by_key(&worker, |w| w.id).ok()?;
+        let town = self.workers[idx].town as usize - 1;
+        if f.districts[town].supply != Some(CivicSupply::Carried { worker }) {
+            return None;
+        }
+        let site = self.construction[town]?;
+        Some((site.wood_paid, site.stone_paid))
     }
 
     pub fn freight(&self, job: Job) -> Option<CivicFreight> {
@@ -548,7 +593,12 @@ impl Frontier {
         }
     }
 
-    pub(super) fn lost(&mut self, id: u32) {
+    pub(super) fn lost(&mut self, w: Worker) {
+        let id = w.id;
+        let d = &mut self.districts[w.town as usize - 1];
+        if d.supply == Some(CivicSupply::Carried { worker: id }) {
+            d.supply = Some(CivicSupply::Lost);
+        }
         if let Some(task) = self.tasks.remove(&id).filter(|task| task.units > 0) {
             self.freight[task.job as usize].lost += u64::from(task.units);
         }
@@ -644,6 +694,19 @@ impl Frontier {
             mix(d.hall_beds as u64);
             mix(d.homes.len() as u64);
             mix(d.project.map_or(0, |p| 1 + p as u64));
+            match d.supply {
+                None => mix(0),
+                Some(CivicSupply::Reserved { store: (x, y) }) => {
+                    mix(1);
+                    mix((u64::from(x) << 16) | u64::from(y));
+                }
+                Some(CivicSupply::Carried { worker }) => {
+                    mix(2);
+                    mix(worker.into());
+                }
+                Some(CivicSupply::OnSite) => mix(3),
+                Some(CivicSupply::Lost) => mix(4),
+            }
         }
         mix(self.buildings.len() as u64);
         for b in &self.buildings {
@@ -706,9 +769,19 @@ impl Civilizations {
         let price = [(wood, stone), (wood + 2 * stone, 0), (0, stone + 2 * wood)]
             .into_iter()
             .find(|&(w, s)| stock.wood >= w && stock.stone >= s);
-        if self.construction[i].is_none() && n + 1 >= capacity {
+        // Keep the reserved lot after a carrier dies. The recovered project
+        // needs a fresh payment, which may use a different local material.
+        let replace = f.districts[i].supply == Some(CivicSupply::Lost);
+        if replace || (self.construction[i].is_none() && n + 1 >= capacity) {
             if let Some((w, s)) = price {
-                if let Some((x, y)) = f.lot(t, self.side, false, terrain) {
+                let existing = f.districts[i].project;
+                let lot = if let Some(index) = existing {
+                    let b = f.buildings[index];
+                    Some((b.x, b.y))
+                } else {
+                    f.lot(t, self.side, false, terrain)
+                };
+                if let Some((x, y)) = lot {
                     self.towns[i].wood -= w;
                     self.towns[i].stone -= s;
                     let site = ConstructionSite {
@@ -719,16 +792,20 @@ impl Civilizations {
                         stone_paid: s,
                     };
                     self.construction[i] = Some(site);
-                    f.claimed.insert((x, y));
-                    f.districts[i].project = Some(f.buildings.len());
-                    f.buildings.push(CivicBuilding {
-                        town: t.id,
-                        x,
-                        y,
-                        kind: CivicBuildingKind::House,
-                        stage: Some(site.stage()),
-                        ordinal: houses as u32,
-                    });
+                    let store = f.drop_site(t, (x, y), terrain);
+                    f.districts[i].supply = Some(CivicSupply::Reserved { store });
+                    if existing.is_none() {
+                        f.claimed.insert((x, y));
+                        f.districts[i].project = Some(f.buildings.len());
+                        f.buildings.push(CivicBuilding {
+                            town: t.id,
+                            x,
+                            y,
+                            kind: CivicBuildingKind::House,
+                            stage: Some(site.stage()),
+                            ordinal: houses as u32,
+                        });
+                    }
                     let leader = self.leader(t.id).map_or(0, |l| l.worker_id);
                     self.record_decision(
                         t.id,
@@ -766,6 +843,22 @@ impl Civilizations {
         &mut self,
         terrain: &impl Fn(u16, u16) -> Option<EntropyCell>,
     ) {
+        // A single worker pass serves every active site. Only an assigned
+        // builder at the requested tile can accept or deposit materials.
+        if self.construction.iter().all(Option::is_none) {
+            return;
+        }
+        let mut arrived = vec![None; self.towns.len()];
+        for w in &self.workers {
+            if w.hp > 0
+                && self
+                    .task(w.id)
+                    .is_some_and(|a| a.role == CivicRole::Build && a.target == (w.x, w.y))
+                && !self.worker_away(w.id)
+            {
+                arrived[w.town as usize - 1] = Some(w.id);
+            }
+        }
         for i in 0..self.towns.len() {
             let Some(mut site) = self.construction[i] else {
                 continue;
@@ -779,22 +872,25 @@ impl Civilizations {
             if !terrain(b.x, b.y).is_some_and(|cell| ground(&cell, t.culture.traits())) {
                 continue;
             }
-            let Some(builder) = self
-                .workers
-                .iter()
-                .find(|w| {
-                    w.town == t.id
-                        && w.hp > 0
-                        && w.x == b.x
-                        && w.y == b.y
-                        && self.task(w.id).is_some_and(|a| a.role == CivicRole::Build)
-                        && !self.worker_away(w.id)
-                })
-                .map(|w| w.id)
-            else {
-                continue;
-            };
             let f = self.frontier.as_mut().unwrap();
+            match f.districts[i].supply {
+                Some(CivicSupply::Reserved { store }) => {
+                    if !terrain(store.0, store.1).is_some_and(|c| ground(&c, t.culture.traits())) {
+                        let store = f.drop_site(t, (b.x, b.y), terrain);
+                        f.districts[i].supply = Some(CivicSupply::Reserved { store });
+                    } else if let Some(worker) = arrived[i] {
+                        f.districts[i].supply = Some(CivicSupply::Carried { worker });
+                        f.tasks.get_mut(&worker).unwrap().target = (b.x, b.y);
+                    }
+                    continue;
+                }
+                Some(CivicSupply::Carried { worker }) if arrived[i] == Some(worker) => {
+                    f.districts[i].supply = Some(CivicSupply::OnSite);
+                }
+                Some(CivicSupply::OnSite) => {}
+                _ => continue,
+            }
+            let Some(builder) = arrived[i] else { continue };
             site.progress += 1;
             if site.progress < site.required {
                 self.construction[i] = Some(site);
@@ -803,6 +899,7 @@ impl Civilizations {
             }
             self.construction[i] = None;
             f.districts[i].project = None;
+            f.districts[i].supply = None;
             f.districts[i].homes.push(index);
             f.buildings[index].stage = None;
             let count = f.districts[i].homes.len();

@@ -305,6 +305,7 @@ impl MigrationCustody {
                 w.id == charter.worker
                     && w.town == parent.id
                     && w.hp >= 70
+                    && !civ.is_hauling(w.id)
                     && civ.leader(parent.id).is_some_and(|l| l.worker_id != w.id)
                     && civ.cortex.stable_id(w.brain) == Ok(u64::from(w.id))
             })
