@@ -88,9 +88,15 @@ The first wide-screen layout now reserves room for all six toolbar controls. Cam
 - On the same Windows host, the Android native player took 442.37 seconds to replay a 10,802-tick backup exported by the Android emulator. Its 3,054,119-byte checkpoint took 0.172 seconds to capture and 1.741 seconds to restore including rebuilding artwork. With the artwork still live, restoration took 0.161 seconds. Continuing for four ticks matched the original simulation.
 - In a controlled fort defense, a paid fort returned fire and the test recovered 24 hit records. Another test kept the previous creature’s shots alive after its replacement. Host tests compared 288 routes with the previous search and grew 100 towns to 3,080 individual workers in a separate population fixture.
 
+### Reopening a 30-minute Android world
+
+On an isolated Android 15 emulator using software Vulkan, we supplied the original 928-byte Frontier journal from the earlier play session as an existing save. The game at `631196e` replayed all 10,802 ticks in 505.924 seconds and created its own 3,054,231-byte local checkpoint. After a process restart, the load confirmation appeared in **0.874 seconds** and Vulkan reported a submission at **1.038 seconds**. App startup took another 4.169 seconds before loading. The host had concurrent build work.
+
+All 20 census values matched between these two loads on the same build, including 3,985 residents, 65 towns and 16 armies. The original journal stayed byte-identical. This checks restoration on that build. It does not establish that earlier prototypes simulated the same outcomes.
+
 ## Known limitations
 
-- A first import or fallback can still take minutes. The previous full-replay path took 5 minutes 41 seconds to 5 minutes 57 seconds for a 10,802-tick Android emulator world. This case needs a new long-world Android measurement.
+- An imported journal or a lost local checkpoint can still require a long first replay. Early experimental Frontier files can produce a different world under later rules. The same commands from prototype 68c0846 produced 3,085 residents and 46 towns there, and 3,985 residents and 65 towns on 631196e. Keep experimental files with the build that made them. First Light and Living History predate this Frontier journal format.
 - Portable journals allow up to 8,192 commands. Tick ceilings are 65,536 at side 64 or 96, 32,768 at 128 and 8,192 at 256. Importing a backup retains its elapsed history.
 - A private copy can now keep active summoned creatures and shots in flight. Keep the original portable backup as well. A private copy cannot be used to move a world between installations.
 - The largest continuous map is 256 × 256. Dense settlements and large battles can slow time. Conflict is frequent under ordinary rules.

@@ -65,7 +65,7 @@ Town 49 brought five patrolling workers to the unfortified hall of Town 27. Only
 
 Keep a portable backup before choosing **World → Private worlds → Create copy**. The private copy can grow past the portable replay limit. It stays on this installation, so uninstalling or clearing storage removes it.
 
-A 10,802-tick world reopened from its checkpoint in 1.74 seconds in the native Windows test, including rebuilding the artwork. First imports and recovery from a lost cache can still take minutes. The largest continuous map is 256 × 256. Physical Fold performance, thermals and battery use remain unmeasured. [Read the measurements and upgrade instructions](apps/aetherbox/RELEASE_NOTES_v0.6.0.md).
+A 10,802-tick world with 3,985 residents reopened from its checkpoint on an Android 15 emulator. After a process restart the game reported success 0.874 seconds after Load, with a Vulkan submission at 1.038 seconds. Starting the app took a separate 4.169 seconds. First imports and recovery from a lost cache can still take minutes. The largest continuous map is 256 × 256. Physical Fold performance, thermals and battery use remain unmeasured. [Read the measurements and upgrade instructions](apps/aetherbox/RELEASE_NOTES_v0.6.0.md).
 
 ## Living History · 0.5.0
 
