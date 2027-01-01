@@ -2676,6 +2676,70 @@ mod tests {
     }
 
     #[test]
+    fn android_live_inspector_exports_distinct_transparent_individual_portraits() {
+        use aetherbox::bestiary::Kind;
+        use eidolith_ethelia::png_fast::decode_rgba_png;
+
+        let baseline = Journal::new(13, Preset::BoxWorld, 32).unwrap().encode();
+        let owner = unsafe { ab_android_reopen(baseline.as_ptr(), baseline.len()) };
+        assert!(!owner.is_null());
+        unsafe {
+            let save_state = |handle| {
+                let n = ab_android_save(handle, ptr::null_mut(), 0);
+                let mut save = vec![0; n];
+                assert!(n > 0);
+                assert_eq!(ab_android_save(handle, save.as_mut_ptr(), n), n);
+                (save, own(handle).unwrap().world.canonical_bytes().unwrap())
+            };
+            let host = own(owner).unwrap();
+            let mut specimens = Vec::new();
+            // Keep the tap fixtures away from both HUD bands.
+            'world: for y in 7..23 {
+                for x in 6..26 {
+                    if let Ok(Receipt::Spawn(id)) = host.journal.commit(
+                        &mut host.world, Command::Spawn { kind: Kind::AetherDrift, x, y },
+                    ) {
+                        specimens.push((id, x, y));
+                        if specimens.len() == 2 {
+                            break 'world;
+                        }
+                    }
+                }
+            }
+            assert_eq!(specimens.len(), 2);
+            let before = save_state(owner);
+            let mut pixels = Vec::new();
+            for (id, x, y) in specimens {
+                assert_eq!(
+                    ab_android_action(owner, 512, 512, 3,
+                        (f32::from(x) + 0.5) * 16.0, (f32::from(y) + 0.5) * 16.0, 1.0), 5,
+                );
+                assert_eq!(ab_android_inspection(owner), inspected_token([x, y]));
+                assert_eq!(own(owner).unwrap().selected_creature, Some(id));
+
+                let n = ab_android_prepare_export(owner, 1);
+                assert!((8..=snapshots::MAX_PNG_BYTES).contains(&n));
+                let mut png = vec![0; n];
+                assert_eq!(ab_android_take_export(owner, png.as_mut_ptr(), n), n);
+                assert_eq!(ab_android_take_export(owner, png.as_mut_ptr(), n), 0);
+                let image = decode_rgba_png(&png).expect("pinned ETHELIA PNG decoder");
+                assert_eq!((image.width, image.height), (128, 128));
+                for i in 0..128 {
+                    assert_eq!(image.get(i, 0), [0; 4]);
+                    assert_eq!(image.get(i, 127), [0; 4]);
+                    assert_eq!(image.get(0, i), [0; 4]);
+                    assert_eq!(image.get(127, i), [0; 4]);
+                }
+                assert!(image.data.chunks_exact(4).any(|p| p[3] == 255));
+                pixels.push(image.data);
+                assert_eq!(save_state(owner), before);
+            }
+            assert_ne!(pixels[0], pixels[1], "same species, different live genomes");
+            ab_android_destroy(owner);
+        }
+    }
+
+    #[test]
     fn exports_and_imports_are_bounded_typed_and_replayable() {
         use aetherbox::bestiary::Kind;
         let source=ab_android_create(4507,0,false);

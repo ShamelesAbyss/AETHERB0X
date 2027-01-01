@@ -15,6 +15,21 @@ modules; it is distinct from the stock Android SDK archive.
 | 5 • Audio/reporting | Original procedural SONORA and trust-weighted Ethelia audio; actual cues are generated from accepted world events; CPU PNG output verified independently; bounded read-only ORACLE reports with honest missing values. | Physical-device playback and graceful long sustained use on-device. |
 | 6 • Integrated verification | Six upstream crate default test suites previously passed (297 tests); stock ARM64 archive binaries verified no 3D/Prometheus/ETHELIA symbols; app tests and independent replay; arm64 package static checks (JDK/NDK/AAPT2/16 KiB). | A single exact-source pass of all mandatory gates plus final live device proof, distribution/signing, and a qualified release. |
 
+## Current post-release checkpoint
+
+The development branch is separate from the published v0.2.1 Android APK.
+Verification includes software Vulkan and host tests, not an on-device Fold run. App all-target Cargo
+check and strict all-target Clippy passed; Clippy also passed with the private
+durable preview feature enabled. The full workspace test matrix is still open.
+
+| Lane | Evidence from the current app development branch |
+|---|---|
+| Terrain and controls | The exact 1,000-tick world replay and six ordinary Android world preset creation/save/reopen checks passed. Terrain, climate, and rendering bind to pinned eidolith::entropy, eidolith::chronos, and eidolith::lumen. Native Rain/Snow drags, aim preview, and read-only panning were qualified. |
+| Bestiary and life | field_specimens::awakening uses ETHELIA expression on the same live individual. A successful Life action debits vegetation once and encodes the command in ABJ9; other worlds keep their existing format. Native HUD, exact cold continuation, Java shelf byte pass-through, and offscreen Vulkan appearance passed. This deliberate player action does not imply automatic multi-stage life cycles. |
+| Civilizations and powers | Nine integrated god-tool and ten integrated civilization regressions passed. Additional checks cover visible paid town projects, damageable forts, paid naval siege, and actual food deliveries. Civilizations owns the receipt; the harbor effect is presentation-only. [The god-tool coverage ledger](docs/god-tool-test-coverage.tsv) distinguishes true end-to-end evidence from native, helper-only, and untested actions. Full palette and civilization coverage remains open. |
+| Audio and export | The native living score reacts to live mass-ecology count and maintains phase with finite bounded samples. A real Android ABI map export decodes independently through eidolith-ethelia without changing world or save state. The Android inspector also exported distinct transparent portraits for two live individuals, independently decoded without mutating state. Device audio playback is a separate qualification. |
+| Long-session recovery | Host tests on a real 128×128 world continued from tick 4,096 through 4,102. The actual Java A/B class and Rust private preview rejected wrong or unauthenticated newest candidates and recovered a verified prior generation at 4,099. One durable test owner also handled real HUD paint/step through rollover. This does not enable durable Android save slots, raise the world-size limit, or qualify every active owner. |
+
 ## Repeat the checks
 
 See [the native host guide](native/README.md) and [Android host guide](android/README.md)

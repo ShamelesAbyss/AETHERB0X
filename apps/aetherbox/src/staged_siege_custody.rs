@@ -96,7 +96,10 @@ pub(super) fn capture(c: &Civilizations) -> Result<Vec<u8>, Fault> {
 }
 
 fn take<const N: usize>(bytes: &mut &[u8]) -> Result<[u8; N], Fault> {
-    let (head, rest) = bytes.split_at_checked(N).ok_or(Fault::Bounds)?;
+    if bytes.len() < N {
+        return Err(Fault::Bounds);
+    }
+    let (head, rest) = bytes.split_at(N);
     *bytes = rest;
     head.try_into().map_err(|_| Fault::Bounds)
 }

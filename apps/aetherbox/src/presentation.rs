@@ -2452,6 +2452,66 @@ mod citizen_projection_tests {
     }
 
     #[test]
+    fn rime_drawer_cools_actual_rainwater_and_cold_reopens_exactly() {
+        use crate::{
+            hud::{Action, Category},
+            journal::{Journal, Receipt},
+            powers::Power,
+            Preset, Ruleset,
+        };
+
+        let pane = [540, 720];
+        let camera = Camera::fit(64, pane);
+        let origin = camera.origin(pane);
+        let pitch = camera.pitch();
+        let point = [origin[0] + 24.5 * pitch, origin[1] + 20.5 * pitch];
+
+        for ruleset in [Ruleset::V010, Ruleset::V020] {
+            let mut world = World::new_with_ruleset(4507, Preset::BoxWorld, 64, ruleset).unwrap();
+            let mut journal = Journal::new_with_ruleset(4507, Preset::BoxWorld, 64, ruleset).unwrap();
+            let mut ui = WorldUi::compact();
+            let select = |ui: &mut WorldUi, w: &mut World, j: &mut Journal, power| {
+                ui.hud.set_dock_expanded(false);
+                let drawer = ui.hud.category_center(pane, Category::Weather).unwrap();
+                let before = j.encode();
+                assert_eq!(ui.tap(w, j, camera, pane, drawer).unwrap(), Tap::Consumed);
+                for _ in 0..8 {
+                    if let Some(button) = ui.hud.action_center(pane, Action::Power(power)) {
+                        assert_eq!(ui.tap(w, j, camera, pane, button).unwrap(), Tap::Consumed);
+                        assert_eq!(j.encode(), before);
+                        return;
+                    }
+                    let next = ui.hud.next_page_center(pane).unwrap();
+                    assert_eq!(ui.tap(w, j, camera, pane, next).unwrap(), Tap::Consumed);
+                }
+                panic!("weather power {power:?} not reachable");
+            };
+            select(&mut ui, &mut world, &mut journal, Power::RainHalo);
+            assert!(matches!(
+                ui.tap(&mut world, &mut journal, camera, pane, point).unwrap(),
+                Tap::Action(Receipt::Power(r)) if r.changed > 0
+            ));
+            let wet = world.cell(24, 20).unwrap();
+            assert!(wet.water_mu > 0 && wet.lava_mu == 0 && wet.temp_d10 > -800);
+            let control = world.cell(3, 3).unwrap();
+            let before = journal.encode();
+            select(&mut ui, &mut world, &mut journal, Power::RimeVeil);
+            assert!(matches!(
+                ui.tap(&mut world, &mut journal, camera, pane, point).unwrap(),
+                Tap::Action(Receipt::Power(r)) if r.changed > 0
+            ));
+            let cooled = world.cell(24, 20).unwrap();
+            assert!(cooled.temp_d10 < wet.temp_d10);
+            assert_eq!(cooled.water_mu, wet.water_mu);
+            assert_eq!(world.cell(3, 3), Some(control));
+            assert_ne!(journal.encode(), before);
+            let (cold_j, cold_w) = Journal::reopen(&journal.encode()).unwrap();
+            assert_eq!(cold_j.encode(), journal.encode());
+            assert_eq!(cold_w.canonical_bytes().unwrap(), world.canonical_bytes().unwrap());
+        }
+    }
+
+    #[test]
     fn guide_wildlife_uses_exact_live_id_adjacent_habitat_and_cold_replay() {
         use crate::{
             bestiary::Kind,
