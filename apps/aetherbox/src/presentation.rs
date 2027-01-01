@@ -5,6 +5,7 @@ use eidolith::lumen_aion::LumenQuadInstance;
 mod follow;
 mod chart;
 pub(crate) mod architecture;
+pub(crate) mod battle;
 pub(crate) mod bloom;
 pub(crate) mod countryside;
 pub(crate) mod figures;
@@ -160,7 +161,7 @@ fn world_frame_with_facing(
         })
         .collect();
     let streets = frontier.then(|| {
-        let mut s = settlement::Streets::project(state, camera, pane);
+        let mut s = settlement::Streets::project_at(state, camera, pane, progress);
         s.surface_phase=(((state.tick()%12) as f32+progress)/12.).fract();
         if pressure<3 {
             crate::crop_art::append(state,camera,pane,&mut s.plots);
@@ -964,7 +965,7 @@ fn phased_overlays_with_facing(
         let identity=unit.id.wrapping_mul(0x9e37_79b9);
         let warmth=((identity>>18)&15) as f32/15.;
         let (lane, depth) = if frontier {
-            [(-0.29,0.42), (0.,0.46), (0.29,0.42), (-0.16,0.11), (0.16,0.11)][unit.id as usize % 5]
+            settlement::lane(unit.id)
         } else { (0.,0.45) };
         overlays.push(StudioOverlay {
             frame,
