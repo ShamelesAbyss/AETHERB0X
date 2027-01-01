@@ -11,6 +11,10 @@ use eidolith::{entropy::EntropyMaterial, nexus::crc32_ieee};
 #[path = "frontier_rollover.rs"]
 pub mod rollover;
 
+#[cfg(test)]
+#[path = "forge_identity.rs"]
+mod forge_identity;
+
 pub const MAX_COMMANDS: usize = 8192;
 pub const MAX_TICK: u64 = 65_536;
 pub const MAX_CELL_STEPS: u64 = 67_108_864;
@@ -374,19 +378,18 @@ impl Journal {
         side: u16,
         ruleset: crate::Ruleset,
     ) -> Result<Self, JournalError> {
-        Self::create(seed, preset, side, ruleset, false)
+        Self::create(seed, preset, side, ruleset, false, None)
     }
 
     pub fn new_frontier(seed: u64, preset: Preset, side: u16) -> Result<Self, JournalError> {
-        Self::create(seed, preset, side, crate::Ruleset::V020, true)
+        Self::create(seed, preset, side, crate::Ruleset::V020, true, None)
     }
 
     pub fn new_dominion(
         seed: u64, preset: Preset, side: u16, peaceful: bool, independent: bool,
     ) -> Result<Self, JournalError> {
-        let mut journal = Self::new_frontier(seed, preset, side)?;
+        let mut journal = Self::create(seed, preset, side, crate::Ruleset::V020, true, Some(independent))?;
         journal.peaceful = peaceful;
-        journal.independent = Some(independent);
         Ok(journal)
     }
 
@@ -404,9 +407,18 @@ impl Journal {
         Ok(journal)
     }
 
-    fn create(seed: u64, preset: Preset, side: u16, ruleset: crate::Ruleset, frontier: bool)
-        -> Result<Self, JournalError>
-    {
+    fn create(
+        seed: u64,
+        preset: Preset,
+        side: u16,
+        ruleset: crate::Ruleset,
+        frontier: bool,
+        independent: Option<bool>,
+    ) -> Result<Self, JournalError> {
+        // Mirror the wire decoder before callers can write an unreadable ABJ.
+        if preset.is_forged() && independent.is_none() {
+            return Err(JournalError::Envelope);
+        }
         check_budget(side, 0, frontier)?;
         Ok(Self {
             anchor: None,
@@ -416,7 +428,7 @@ impl Journal {
             ruleset,
             frontier,
             peaceful: false,
-            independent: None,
+            independent,
             tick: 0,
             entries: Vec::new(),
             imports: 0,

@@ -109,9 +109,10 @@ impl Journal {
     pub fn new_rolling_copy(&self, world: &World) -> Result<Self, JournalError> {
         self.same_session(world)?;
         let next = self.stage_anchor(world)?;
-        let mut copy = Self::new_frontier(self.seed, self.preset, self.side)?;
+        let mut copy = Self::create(
+            self.seed, self.preset, self.side, self.ruleset, true, self.independent,
+        )?;
         copy.peaceful = self.peaceful;
-        copy.independent = self.independent;
         copy.tick = self.tick;
         copy.install_anchor(next);
         Ok(copy)
