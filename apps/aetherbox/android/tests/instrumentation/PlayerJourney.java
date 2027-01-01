@@ -36,7 +36,6 @@ public final class PlayerJourney extends Instrumentation {
     private static final String APP = "com.shamelessabyss.aetherbox";
     private String phase, stage, fixture;
     private UiAutomation ui;
-    private boolean recoveredLauncher;
     private final Bundle results = new Bundle();
 
     @Override public void onCreate(Bundle arguments) {
@@ -55,6 +54,10 @@ public final class PlayerJourney extends Instrumentation {
             int version = getTargetContext().getPackageManager().getPackageInfo(APP, 0).versionCode;
             check(version == ("baseline".equals(phase) ? 6 : 7), "Wrong build " + version);
             ui = getUiAutomation();
+            if (Build.VERSION.SDK_INT == 35 && ("baseline".equals(phase) || "checkpoint-save".equals(phase))) {
+                settleLauncher();
+                stage = "launch";
+            }
             Intent intent = new Intent(Intent.ACTION_MAIN).setClassName(APP, APP + ".WorldActivity")
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             Activity screen = startActivitySync(intent);
@@ -114,31 +117,60 @@ public final class PlayerJourney extends Instrumentation {
             AccessibilityNodeInfo root = ui.getRootInActiveWindow();
             AccessibilityNodeInfo match = scan(root, query);
             if (match != null) return match;
-            if (!recoveredLauncher && ("baseline".equals(phase)||"checkpoint-save".equals(phase))
-                    && quickstep(root)) {
-                // On this disposable API 35 guest, Wait reopens the same
-                // launcher ANR over the baseline. Allow Android to restart
-                // only Quickstep, via its own dialog, once. Never use a
-                // coordinate here that could land on a different window.
-                recoveredLauncher = true;
-                shot("quickstep-stall");
-                stage = "waiting for " + query;
-                root = ui.getRootInActiveWindow();
-                if (quickstep(root)) {
-                    AccessibilityNodeInfo close = scan(root, "=Close app");
-                    if (close == null || !close.performAction(AccessibilityNodeInfo.ACTION_CLICK))
-                        throw new AssertionError("Quickstep system control unavailable");
-                    results.putString("launcher", "Quickstep system recovery once");
-                    waitMs(900);
-                }
-                continue;
-            }
             if (!scrolled && now() > deadline - 43_000 && root != null) {
                 scrolled = scrollList(root);
             }
             waitMs(140);
         } while (now() < deadline);
         throw new AssertionError("Missing control or status " + query);
+    }
+    // Boot completion can precede a Quickstep input timeout. Recover only the
+    // system launcher, before any player window or gameplay touch exists.
+    private void settleLauncher() {
+        stage = "waiting for Android Home";
+        final long start = now();
+        long since = 0;
+        int window = -1, samples = 0;
+        boolean recovered = false;
+        while (now() - start < 75_000) {
+            AccessibilityNodeInfo root = ui.getRootInActiveWindow();
+            if (quickstep(root)) {
+                check(!recovered, "Quickstep stalled again");
+                int dialog = root.getWindowId();
+                shot("quickstep-stall");
+                stage = "waiting for Android Home";
+                root = ui.getRootInActiveWindow();
+                if (quickstep(root) && root.getWindowId() == dialog) {
+                    AccessibilityNodeInfo close = scan(root, "=Close app");
+                    check(close != null && close.performAction(AccessibilityNodeInfo.ACTION_CLICK),
+                            "Quickstep system control unavailable");
+                    recovered = true;
+                    results.putString("launcher", "Quickstep system recovery once");
+                    waitMs(1_500);
+                }
+                samples = 0;
+                continue;
+            }
+            // Refresh across a full input-timeout interval. A stale, empty or
+            // replaced active window cannot satisfy this check.
+            if (root != null && "com.android.launcher3".equals(s(root.getPackageName()))
+                    && root.refresh() && root.isVisibleToUser() && root.getChildCount() > 0) {
+                if (samples == 0 || window != root.getWindowId()) {
+                    window = root.getWindowId();
+                    since = now();
+                    samples = 0;
+                }
+                if (++samples >= 3 && now() - since >= 6_000) {
+                    results.putLong("launcher_ready_ms", now() - start);
+                    return;
+                }
+            } else {
+                samples = 0;
+            }
+            waitMs(400);
+        }
+        shot("launcher-not-ready");
+        throw new AssertionError("Quickstep did not settle before player launch");
     }
     private boolean quickstep(AccessibilityNodeInfo root) {
         return root != null && "android".equals(s(root.getPackageName()))
