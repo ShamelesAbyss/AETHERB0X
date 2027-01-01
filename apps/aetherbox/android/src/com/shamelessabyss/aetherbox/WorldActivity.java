@@ -1017,7 +1017,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             ui.post(()->{
                 if(!foreground||destroyed||storagePending||studioOpen||revision!=worldRevision)return;
                 if(labels.length==0){
-                    showReport("Field notes","Nothing to visit just yet. Give the world time to grow or start an Everbloom valley.");
+                    showReport("Field notes","No sightings yet. Let time pass, plant a grove or add wildlife, then look again.");
                     return;
                 }
                 new AlertDialog.Builder(this).setTitle("Field notes · Choose a view")

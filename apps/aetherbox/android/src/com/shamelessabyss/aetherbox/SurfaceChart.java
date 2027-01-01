@@ -58,6 +58,8 @@ final class SurfaceChart {
         final long[] losses = new long[6];
         final long[] ids;
         final int[] at, origin, energy;
+        final byte[] species;
+        static final int LOW_ENERGY = 200;
         final long elapsed, lost;
         int moved;
 
@@ -66,6 +68,7 @@ final class SurfaceChart {
                 throw new IllegalArgumentException("Invalid wildlife rows");
             int n = b.remaining() / 13;
             ids = new long[n]; at = new int[n]; origin = new int[n]; energy = new int[n];
+            species = new byte[n];
             elapsed = older == null ? 0 : ticks;
             long delta = 0;
             for (int k=0; k<6; k++) {
@@ -81,17 +84,30 @@ final class SurfaceChart {
                     || x>=side || y>=side || kind>=6 || energy[i]>1000)
                     throw new IllegalArgumentException("Invalid wildlife observation");
                 totals[kind]++;
-                if (energy[i]<200) low[kind]++;
+                species[i] = (byte)kind;
+                if (energy[i]<LOW_ENERGY) low[kind]++;
                 at[i] = y*side + x;
                 origin[i] = at[i];
                 if (older == null) continue;
                 while (j<older.ids.length && Long.compareUnsigned(older.ids[j],ids[i])<0) j++;
-                if (j<older.ids.length && older.ids[j]==ids[i] && older.at[j]!=at[i]) {
+                if (j<older.ids.length && older.ids[j]==ids[i] && older.species[j]==species[i] && older.at[j]!=at[i]) {
                     origin[i] = older.at[j];
                     moved++;
                 }
             }
         }
+    }
+    // Match the current position only. A prior sighting can be on the other
+    // bank, and several individuals can share a tile. Never count map pixels.
+    boolean visible(int i, int habitat, int kind, boolean lowOnly) {
+        return (kind<0 || wildlife.species[i]==kind)
+            && (!lowOnly || wildlife.energy[i]<Wildlife.LOW_ENERGY)
+            && (habitat<0 || cells[wildlife.at[i]]==habitat);
+    }
+    int matches(int habitat, int kind, boolean lowOnly) {
+        int n=0;
+        for (int i=0; i<wildlife.ids.length; i++) if (visible(i,habitat,kind,lowOnly)) n++;
+        return n;
     }
     final Wildlife wildlife;
     final int[] active;
@@ -129,6 +145,7 @@ final class SurfaceChart {
         Wildlife prior = ecology && previous!=null && previous.side==side && previous.tick==tick
             ? previous.wildlife : null;
         wildlife = prior!=null && Arrays.equals(current.ids,prior.ids)
+            && Arrays.equals(current.species,prior.species)
             && Arrays.equals(current.at,prior.at) && Arrays.equals(current.energy,prior.energy)
             && Arrays.equals(current.totals,prior.totals) && Arrays.equals(current.low,prior.low)
             && Arrays.equals(current.losses,prior.losses) ? prior : current;
