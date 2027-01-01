@@ -13,6 +13,7 @@ pub use bloom::garden_view;
 pub mod harvest;
 pub(crate) mod countryside;
 mod doorsteps;
+mod herds;
 pub(crate) mod figures;
 mod monsters;
 #[cfg(test)]
@@ -1028,6 +1029,9 @@ fn phased_overlays_with_facing(
             stable_id: (5u64 << 60) | u64::from(voyage.passenger),
         });
     }
+    let mut herds = window
+        .filter(|w| state.preset.is_forged() && w.pitch > 12.)
+        .map(|w| herds::Herds::new(w.pitch, progress));
     for animal in state.bestiary().individuals() {
         if frontier && window.is_some_and(|w|!w.sees(animal.x,animal.y)){continue}
         let (frame, motion) = F::bestiary(animal.kind);
@@ -1051,6 +1055,9 @@ fn phased_overlays_with_facing(
             ..previous
         });
         let p = path.frame(progress, progress >= 1.0);
+        if let Some(groups) = &mut herds {
+            groups.observe(old, (animal.x, animal.y), overlays.len());
+        }
         let o = animal.organism();
         let vigor = 0.74 + f32::from(animal.health) / u8::MAX as f32 * 0.26;
         let mature_size = (0.87 + 0.15 * o.body_scale).clamp(0.8, 1.4);
@@ -1119,6 +1126,9 @@ fn phased_overlays_with_facing(
             tint: [red, green, blue, 1.0],
             stable_id,
         });
+    }
+    if let Some(groups) = herds {
+        groups.place(&mut overlays);
     }
     if let Some(registry) = state.exotics() {
         for a in registry.individuals() {
