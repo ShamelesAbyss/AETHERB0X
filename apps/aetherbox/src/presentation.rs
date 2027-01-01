@@ -716,18 +716,22 @@ fn append_banners(
     };
     let window = settlement::Window::new(camera,pane);
     let mut seats = std::collections::BTreeMap::new();
+    // Submission is effective on the recorded surrender tick. The next
+    // council may subsequently elect a different capital.
+    let seat=|town|state.capital_of(state.protector_of(town).unwrap_or(town));
     if frontier {
         for town in civ.towns().iter().filter(|t| t.residents > 0) {
-            *seats.entry(state.capital_of(town.id)).or_insert(0usize) += 1;
+            *seats.entry(seat(town.id)).or_insert(0usize) += 1;
         }
     }
     for town in civ.towns().iter().filter(|t| t.residents > 0 && window.sees(t.x,t.y)) {
-        let capital = state.capital_of(town.id);
+        let capital = seat(town.id);
+        let held = frontier && state.protector_of(town.id).is_some();
         let united = seats.get(&capital).is_some_and(|&n|n>1);
-        if !united && civ.leader(town.id).is_none() {
+        if !held && !united && civ.leader(town.id).is_none() {
             continue;
         }
-        let [r, g, b] = if united {
+        let [r, g, b] = if united || held {
             // Shared heraldry crosses culture boundaries without repainting
             // houses or residents. Only the actual capital carries the crown.
             settlement::heraldry(capital)
@@ -739,7 +743,15 @@ fn append_banners(
         // Hold the crown to a legible marker as the camera approaches
         // the streets, leaving the marching column visible behind it.
         let p = (pitch * 0.060).clamp(1.0, if frontier { 4.5 } else { f32::MAX });
-        if united && town.id == capital {
+        if held {
+            // The lower forked pennon keeps the town's own cultural colors
+            // visible beneath its protector's banner.
+            let [a,b,c]=settlement::colors(town.culture);
+            rect([x-5.3*p,y+4.8*p,x+p,y+8.6*p],[0.13,0.10,0.19,1.]);
+            rect([x-4.9*p,y+5.2*p,x,y+8.2*p],[a,b,c,1.]);
+            rect([x-5.3*p,y+6.2*p,x-3.5*p,y+7.2*p],[0.13,0.10,0.19,1.]);
+            rect([x-2.1*p,y+5.2*p,x-1.4*p,y+8.2*p],[1.,0.85,0.43,1.]);
+        } else if united && town.id == capital {
             let cx=x-6.*p;
             let cy=y-4.*p;
             let gold=[1.,0.72,0.08,1.];
