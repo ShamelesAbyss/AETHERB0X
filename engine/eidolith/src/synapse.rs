@@ -123,6 +123,25 @@ pub struct FlightRecorder {
 }
 
 impl FlightRecorder {
+    /// Restore the retained observations in oldest-to-newest order.
+    /// A saturated count cannot uniquely identify the next ring slot.
+    pub fn from_tail(capacity: usize, total: u64, tail: &[FlightRecord]) -> Option<Self> {
+        if !(1..=MAX_FLIGHT_RECORDER_CAP).contains(&capacity)
+            || total == u64::MAX
+            || tail.len() != total.min(capacity as u64) as usize
+        {
+            return None;
+        }
+        let mut recorder = Self::new(capacity);
+        recorder.buf.extend_from_slice(tail);
+        recorder.total_recorded = total;
+        recorder.write_pos = (total % capacity as u64) as usize;
+        if recorder.buf.len() == capacity {
+            recorder.buf.rotate_right(recorder.write_pos);
+        }
+        Some(recorder)
+    }
+
     pub fn new(capacity: usize) -> Self {
         let cap = capacity.clamp(1, MAX_FLIGHT_RECORDER_CAP);
         Self {
@@ -423,6 +442,34 @@ mod tests {
     use crate::cortex::{ActivationKind, ControllerMode, NetworkDescriptor};
     use crate::hyperion::{EntityId, FidelityTier, HyperionConfig};
     use crate::mnemosyne::MemoryBudgetConfig;
+
+    #[test]
+    fn flight_tail_restores_ring_before_at_and_after_wrap() {
+        for cap in [1, 4, 128] {
+            let mut live = FlightRecorder::new(cap);
+            let mut tail = Vec::new();
+            for tick in 0..=(cap * 3 + 1) as u64 {
+                let mut cold = FlightRecorder::from_tail(cap, tick, &tail).unwrap();
+                for compare_next in [false, true] {
+                    if compare_next {
+                        let row = FlightRecord { tick, state_hash: tick * 7, entities: 321, sim_us: 4 };
+                        live.record(row);
+                        cold.record(row);
+                        tail.push(row);
+                        if tail.len() > cap { tail.remove(0); }
+                    }
+                    assert_eq!(cold.buf, live.buf);
+                    assert_eq!(cold.write_pos, live.write_pos);
+                    assert_eq!(cold.total_recorded(), live.total_recorded());
+                    assert_eq!(cold.latest(), live.latest());
+                }
+            }
+        }
+        assert!(FlightRecorder::from_tail(0, 0, &[]).is_none());
+        assert!(FlightRecorder::from_tail(MAX_FLIGHT_RECORDER_CAP + 1, 0, &[]).is_none());
+        assert!(FlightRecorder::from_tail(4, 1, &[]).is_none());
+        assert!(FlightRecorder::from_tail(4, 5, &[]).is_none());
+    }
 
     #[test]
     fn neural_snapshot_matches_internal_state_and_learning_delta() {
