@@ -10,6 +10,18 @@
   <a href="apps/aetherbox/RELEASE_NOTES_v0.4.0.md">First Light notes</a>
 </p>
 
+## Living History · v0.5.0 in development
+
+At tick 679, Erik Slate founded Cairnreach. One tick later his sibling Krag welcomed Thorn into the family. Their stories started in the same valley. You can now trace the journey between them.
+
+Open **Chronicle → People → Explore families**. Follow a living resident, tap **Family trail** and choose **Weave**. Each visit adds a personal stitch and any patterns passed down by guardians. Can you recover a whole family’s cloth in three visits?
+
+| Two towns, one history | Thorn’s first three stitches | Erik in Cairnreach |
+| :---: | :---: | :---: |
+| [![Town history in Year 22](docs/living-history/towns.png)](docs/living-history/towns.png) | [![Embroidered diamonds on the family loom](docs/living-history/loom.png)](docs/living-history/loom.png) | [![Erik’s marker at his new home](docs/living-history/erik.png)](docs/living-history/erik.png) |
+
+These Android 15 emulator previews show the development player. The stable APK above is still First Light. [Replay the two histories](apps/aetherbox/docs/kinship.md) · [Read the chronicle](docs/first-light/CHRONICLE.md) · [Development checkpoint](docs/OMNIGENESIS-STATE.md)
+
 ## Three camps at a bend in the river
 
 <img src="docs/first-light/gameplay.gif" width="39%" align="right" alt="A village and its residents in motion, recorded on an Android emulator">

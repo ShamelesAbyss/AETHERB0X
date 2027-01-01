@@ -1,4 +1,4 @@
-# First Light family records
+# Living History · Family records
 
 **Menu → Chronicle → People → Explore families** opens a snapshot of a modern Watershed world. Choose a resident to see their guardian and descendants, including those who have died. **Follow** tracks a living resident by worker ID. **Everyone** returns to the register. A favorite stays at the top even after a loss.
 
@@ -116,7 +116,9 @@ The Android Rust host produced a 1,096-byte snapshot at tick 680. The JVM reader
 | `three-generations.abj` | `891b3a4a320e9c681a103ba800b1b795e9dc035688cb6ac8d643103176e62603` |
 | `continuous-expansion.abj` | `f8bcf6faf3addb8c2f359db3f4c525239f500d2c78c24e12823aa3f6b637a79f` |
 
-A separate controlled loss test removed a town’s leader. A different living resident took office at the next decision. After the remaining residents died, the office became vacant exactly once. The register kept both the departing and incoming worker IDs. The updated Android instrumentation opens **Town history** and **Life story**, takes screenshots, follows a favorite and checks that the save bytes remain unchanged. The timeline controls still need an emulator run. The capture below is from the earlier family browser.
+A separate controlled loss test removed a town’s leader. A different living resident took office at the next decision. After the remaining residents died, the office became vacant exactly once. The register kept both the departing and incoming worker IDs.
+
+On the Android 15 x86_64 software Vulkan guest, preview `f6a5d16` imported the original backup and displayed both tick-679 records in **Town history** and both relevant **Life story** views. The wide-screen recording followed Thorn from Cairnford to Erik in Cairnreach and returned to Krag Irondelve in Cairnford. The camera returned to exactly the same map crop. The [loom and the map shield](../../../README.md#living-history--v050-in-development) are from preview `23f39c3`. Neither recording measures production phone performance.
 
 ## What the original family preview showed
 
