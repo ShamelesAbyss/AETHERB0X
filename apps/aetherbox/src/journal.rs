@@ -629,6 +629,9 @@ impl Journal {
         let seed = u64_at(bytes, 4);
         let side = u16_at(bytes, 12);
         let preset = decode_enum(&PRESETS, bytes[14])?;
+        if preset.is_forged() && independent.is_none() {
+            return Err(JournalError::Envelope);
+        }
         let tick = u64_at(bytes, 16);
         let count = u32_at(bytes, 24) as usize;
         check_budget(side, tick, frontier)?;
@@ -1322,7 +1325,7 @@ fn apply(w: &mut World, e: Entry) -> Result<Receipt, JournalError> {
 // The arrays below are ABJ1 wire definitions, not engine discriminants.
 // Append-only. A pre-Watershed reader's checked lookup rejects index 6
 // before it constructs a world or replays any player actions.
-const PRESETS: [Preset; 7] = [
+const PRESETS: [Preset; 14] = [
     Preset::Continents,
     Preset::Archipelago,
     Preset::Ring,
@@ -1330,6 +1333,14 @@ const PRESETS: [Preset; 7] = [
     Preset::Wasteland,
     Preset::Custom,
     Preset::Watershed,
+    // Worldforge v1. The recipe ID is part of the durable generator identity.
+    Preset::ShatteredSeas,
+    Preset::DrownedCrown,
+    Preset::WanderingContinents,
+    Preset::RiverKingdoms,
+    Preset::RiftCoast,
+    Preset::Emberlands,
+    Preset::BlankCanvas,
 ];
 const TOOLS: [Tool; 8] = [
     Tool::Raise,

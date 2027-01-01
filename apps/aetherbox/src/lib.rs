@@ -381,7 +381,7 @@ impl World {
         w.civilizations = civilizations::Civilizations::new_with_frontier(
             seed, side, Ruleset::V020, true,
         );
-        if preset == Preset::Watershed {
+        if preset == Preset::Watershed || preset.is_forged() {
             w.civilizations.households = Some(Default::default());
         }
         w.civic_expansion = true;
@@ -465,7 +465,7 @@ impl World {
             next_sound_id: 1,
             civilizations: {
                 let mut civ = civilizations::Civilizations::new_with_ruleset(seed, side, ruleset);
-                if preset == Preset::Watershed && ruleset == Ruleset::V020 {
+                if (preset == Preset::Watershed || preset.is_forged()) && ruleset == Ruleset::V020 {
                     civ.households = Some(Default::default());
                 }
                 civ
@@ -2162,6 +2162,23 @@ impl World {
             .map_err(WorldError::TraitRejected)
     }
 
+    // New arrivals bring a handful of households. Good food and shelter
+    // support larger groups. The roll belongs to the site, never to the UI.
+    fn founding_band(&self, x: u16, y: u16) -> usize {
+        let mut shelter = 0;
+        for v in y.saturating_sub(2)..=y.saturating_add(2) {
+            for u in x.saturating_sub(2)..=x.saturating_add(2) {
+                if self.cell(u,v).is_some_and(|c| c.water_mu <= 32 && !c.burning
+                    && c.vegetation_mu >= 120 && c.lava_mu == 0) {
+                    shelter += 1;
+                }
+            }
+        }
+        let key = self.seed() ^ 0x9bf2_5dd1_8651_28fd ^ (u64::from(y) << 16) ^ u64::from(x);
+        let roll = (key ^ (key >> 29)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        3 + (roll >> 62) as usize + usize::from(shelter >= 13)
+    }
+
     pub fn found(&mut self, culture: civilizations::Culture, x: u16, y: u16) -> Option<u32> {
         if !self.founding_cultures().contains(&culture) {
             return None;
@@ -2170,7 +2187,10 @@ impl World {
             return None;
         }
         let surface = &self.surface;
-        let id = self.civilizations.found(culture, x, y, |x, y| {
+        let band = if self.preset.is_forged() && self.is_frontier() && self.tick() == 0 {
+            self.founding_band(x, y)
+        } else if self.is_frontier() { 5 } else { 3 };
+        let id = self.civilizations.found_band(culture, x, y, band, |x, y| {
             surface.get_cell(i32::from(x), i32::from(y))
         })?;
         self.note_sound(x, soundscape::EventKind::FoundSettlement);
@@ -2721,6 +2741,13 @@ impl World {
             Preset::Wasteland => 4,
             Preset::Custom => 5,
             Preset::Watershed => 6,
+            Preset::ShatteredSeas => 7,
+            Preset::DrownedCrown => 8,
+            Preset::WanderingContinents => 9,
+            Preset::RiverKingdoms => 10,
+            Preset::RiftCoast => 11,
+            Preset::Emberlands => 12,
+            Preset::BlankCanvas => 13,
         });
         out.extend_from_slice(&self.tick().to_le_bytes());
         out.extend_from_slice(&self.age.encode());

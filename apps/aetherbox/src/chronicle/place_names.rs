@@ -112,3 +112,35 @@ mod tests {
         }
     }
 }
+
+// Separate sound inventories keep related settlements recognizable across
+// a diaspora. Permute 2048 words per language with an odd step. Neither
+// occupation, a shifted coast nor the current ruler can rename an old town.
+pub(super) fn homeland(seed: u64, id: u32, culture: usize) -> String {
+    const ROOTS: [[&str; 16]; 6] = [
+        ["Ar","Brin","Cat","Del","Es","Fal","Gris","Hal","Is","Lan","Mer","Os","Pen","Ros","Tel","Whit"],
+        ["Borg","Dur","Skal","Garn","Oth","Bar","Gim","Khar","Tor","Jarn","Keld","Thrul","Dun","Rok","Brom","Vorn"],
+        ["Ael","Cael","Dae","Eri","Fael","Ith","Leth","Lyr","Maer","Nyth","Orel","Syl","Thael","Vael","Yll","Zir"],
+        ["Az","Bash","Drak","Eth","Furg","Ghor","Har","Ish","Kruz","Mok","Nar","Orz","Rakh","Thur","Ush","Varg"],
+        ["Bel","Cil","Dew","Esh","Fen","Gill","Hym","Iri","Lum","Myr","Nim","Opal","Pell","Spor","Umb","Veil"],
+        ["Bil","Cog","Diz","Fizz","Glix","Hob","Ix","Jib","Kip","Lug","Miz","Nix","Pik","Rat","Tin","Zog"],
+    ];
+    const JOINS: [[&str; 8]; 6] = [
+        ["","a","en","i","ing","er","o","el"],["","an","um","a","ur","en","i","or"],
+        ["","ia","in","a","en","o","ie","is"],["","ag","o","ak","u","ar","an","uz"],
+        ["","e","an","i","um","a","il","un"],["","ba","it","i","el","a","er","o"],
+    ];
+    const ENDS: [[&str; 16]; 6] = [
+        ["wick","port","ford","hill","mere","ton","mouth","ley","fall","stead","bury","bridge","haven","gate","shaw","dale"],
+        ["hold","drum","vik","heim","del","kar","rum","hall","gard","fell","mund","berg","skar","deep","dal","havn"],
+        ["riel","wen","lis","dell","ne","thil","loth","wyn","dor","las","reth","nis","thel","vir","mir","lun"],
+        ["kar","ruk","dur","gor","maz","tuk","dun","zak","nash","rak","thar","kur","gar","dum","tok","vor"],
+        ["bell","mist","veil","den","mire","cap","gleam","well","moor","fen","sil","shade","wake","dew","stem","hush"],
+        ["pit","gear","weld","wat","snap","rix","bolt","town","warren","jax","gle","dock","bur","lock","bit","tack"],
+    ];
+    let key = (seed ^ (seed >> 33)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    let salt = key ^ (key >> 29);
+    let word = (salt as u32).wrapping_add(id.wrapping_mul(((salt >> 32) as u32) | 1)) as usize;
+    format!("{}{}{}", ROOTS[culture][word & 15], JOINS[culture][word >> 4 & 7],
+        ENDS[culture][word >> 7 & 15])
+}

@@ -110,6 +110,9 @@ impl World {
     /// A stable place name for each settlement, paired with the existing town ID.
     pub fn town_name(&self, id: u32) -> Option<String> {
         let town = self.civilizations().towns().iter().find(|t| t.id == id)?;
+        if self.preset.is_forged() {
+            return Some(place_names::homeland(self.seed(), id, town.culture as usize));
+        }
         Some(place_names::settlement(
             self.seed(),
             id,

@@ -15,7 +15,7 @@ const ROW: usize = 12;
 const CRC: usize = 4;
 const MAX_CHARTERS: usize = 12;
 pub const MAX_BYTES: usize = HEADER + ROW * MAX_CHARTERS + CRC;
-const PRESETS: [Preset; 7] = [
+const PRESETS: [Preset; 14] = [
     Preset::Continents,
     Preset::Archipelago,
     Preset::Ring,
@@ -23,6 +23,14 @@ const PRESETS: [Preset; 7] = [
     Preset::Wasteland,
     Preset::Custom,
     Preset::Watershed,
+    // Worldforge v1. The recipe ID is part of the durable generator identity.
+    Preset::ShatteredSeas,
+    Preset::DrownedCrown,
+    Preset::WanderingContinents,
+    Preset::RiverKingdoms,
+    Preset::RiftCoast,
+    Preset::Emberlands,
+    Preset::BlankCanvas,
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -8,7 +8,7 @@ impl World {
     /// Only the new preset gets automatic seed purchases. Old ABJ worlds
     /// retain player-directed crops and exactly the original command timing.
     pub(crate) fn sow_valley_fields(&mut self, tick: u64) {
-        if self.preset != crate::Preset::Watershed || tick % 4 != 0 {
+        if (self.preset != crate::Preset::Watershed && !self.preset.is_forged()) || tick % 4 != 0 {
             return;
         }
         for i in 0..self.civilizations.towns().len() {

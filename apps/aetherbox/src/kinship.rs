@@ -238,7 +238,7 @@ impl World {
     /// ABJ8 and ABJ9 reopen via complete replay, including every birth.
     /// Unsupported or incomplete worlds have no family view.
     pub fn families(&self) -> Option<Vec<Resident>> {
-        if self.preset != Preset::Watershed || self.ruleset() != Ruleset::V020 {
+        if (self.preset != Preset::Watershed && !self.preset.is_forged()) || self.ruleset() != Ruleset::V020 {
             return None;
         }
         let civ = self.civilizations();

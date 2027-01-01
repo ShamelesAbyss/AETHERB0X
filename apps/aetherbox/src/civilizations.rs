@@ -1169,10 +1169,21 @@ impl Civilizations {
         y: u16,
         terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
     ) -> Option<u32> {
-        if culture == Culture::Rivetkin && self.heritage.is_none() {
+        let founders = if self.is_frontier() { 5 } else { 3 };
+        self.found_band(culture, x, y, founders, terrain)
+    }
+
+    pub(crate) fn found_band(
+        &mut self,
+        culture: Culture,
+        x: u16,
+        y: u16,
+        founders: usize,
+        terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
+    ) -> Option<u32> {
+        if !(3..=7).contains(&founders) || (culture == Culture::Rivetkin && self.heritage.is_none()) {
             return None;
         }
-        let founders = if self.is_frontier() { 5 } else { 3 };
         if !self.can_found_at((x, y))
             || self.workers.len() + founders > self.cortex.max_agents()
             || x >= self.side
