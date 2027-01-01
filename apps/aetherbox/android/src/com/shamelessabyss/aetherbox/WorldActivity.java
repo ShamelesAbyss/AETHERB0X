@@ -300,8 +300,22 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             announce(enable?"Sound enabled":"Sound muted");
         });
     }
+    static final class FirstLightHint {
+        static final String WELCOME="First Light  ·  Press Play to wake the valley";
+
+        static String afterPlayback(String note,boolean started){
+            return started&&WELCOME.equals(note)?"First Light  ·  Menu → Find & follow":note;
+        }
+    }
+
+    private void updateFirstLightHint(boolean started){
+        String next=FirstLightHint.afterPlayback(baseNote,started);
+        if(!next.equals(baseNote))announce(next);
+    }
+
     private void updatePlay() {
         final boolean running=playing;
+        updateFirstLightHint(running);
         ui.post(()->{
             if(destroyed)return;
             play.setText(running?"Pause":"Play");
@@ -414,7 +428,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             try {
                 slots=new WorldSlots(getFilesDir());
                 announce(nativeHost==0?"Rust world or procedural atlas unavailable":
-                        slots.list().isEmpty()?(living?"First Light  ·  Press Play to wake the valley":"New world · not saved"):"Saved worlds  ·  World → Load");
+                        slots.list().isEmpty()?(living?FirstLightHint.WELCOME:"New world · not saved"):"Saved worlds  ·  World → Load");
             }catch(IOException unavailable) {
                 announce("World storage unavailable · gameplay remains temporary");
             }
@@ -567,6 +581,8 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                         announce(new String(outcome,StandardCharsets.UTF_8));
                     }
                 }
+                // A single step from Menu or the map dock can advance a paused world.
+                if(op==0||response==4)updateFirstLightHint(true);
                 if(response==5){
                     int token=inspectedTile(nativeHost);
                     if(token>0) {
@@ -793,7 +809,29 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             String history=new String(data,StandardCharsets.UTF_8);
             ui.post(()->{
                 if(!foreground||destroyed||revision!=worldRevision||storagePending)return;
-                new ChronicleReader(this,history).show(this::showDirectory,()->worldChronicle(false));
+                new ChronicleReader(this,history).show(this::showDirectory,()->worldChronicle(false),
+                        ()->showFamilies(revision));
+            });
+        });
+    }
+
+    private void showFamilies(long revision){
+        work.post(()->{
+            if(!active()||studioOpen||revision!=worldRevision||storagePending)return;
+            FamilyBook book=FamilyBook.read(prepareExport(nativeHost,9));
+            if(book==null){announce("Family records are available in First Light worlds");return;}
+            if(book.people.isEmpty()){announce("Found a town to begin a family register");return;}
+            final int pinned=-favorite;
+            // Keep a lost favorite visible too. The rest stay in registration order.
+            if(pinned>0){
+                for(int i=0;i<book.people.size();i++)if(book.people.get(i).id==pinned){
+                    book.people.add(0,book.people.remove(i));
+                    break;
+                }
+            }
+            ui.post(()->{
+                if(!foreground||destroyed||revision!=worldRevision||storagePending)return;
+                new FamilyReader(this,book,pinned,(id,name)->navigate(-id,name,revision)).show();
             });
         });
     }

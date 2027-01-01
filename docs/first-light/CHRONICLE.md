@@ -34,6 +34,12 @@ That is why the field guide includes the moment *before* the choice as a playabl
 
 The first hosted Android run reached Save but timed out before the cold reopen finished. We separated the time limits for video and gameplay, reduced the portrait size to the tested 864 × 1728 and allowed the resident dialog to settle. The second runner lacked room for the default virtual disk. The emulator now uses a 3 GiB data partition. The [final Android checks](https://github.com/ShamelesAbyss/AETHERB0X/actions/runs/53093257117) and [hosted engine checks](https://github.com/ShamelesAbyss/AETHERB0X/actions/runs/53093257109) passed. In the last local Android run, the signed QA update retained the tick 26 journal byte for byte. A second journal, saved at tick 16, survived the wider display with the favorite intact.
 
-### Where the story goes next
+### Beyond First Light · A smaller population had the longer family line
 
-A favorite can be found after reopening a world. What happens when that person is gone? The next investigation will distinguish households, descent and historical memory. Each claim about a relationship must be traceable to an event in that world's history. Existing worlds must remain recoverable.
+The [kinship experiment](../../apps/aetherbox/docs/kinship.md) begins after the First Light release. It records an adoption only when a town pays for a birth and an eligible resident is there to welcome the child. The world journal already has the history needed to reconstruct these moments.
+
+Two versions of seed 9181 shared their first 120 ticks. With continuous expansion, twelve settlements held 44 people by tick 680. There were no grandchildren. When settlement expansion paused from tick 120 to 640, the seven towns held 21 people. In that smaller world, Krag Irondelve #6 had welcomed Krag Slate #18. At tick 680, Krag Slate welcomed Thorn Slate #22.
+
+The difference was timing. The last birth in the larger world came at tick 384. Nobody born in the valley had yet reached the age of 16 civic years required to adopt. In the smaller world, Krag Slate was 584 ticks old when Thorn arrived. Those extra seasons let a second generation become guardians. Both histories are reproducible from the same starting journal.
+
+The next question is whether a household can carry a town’s memory through a change of leadership. Natural aging, biological inheritance and succession remain open work.

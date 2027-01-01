@@ -371,6 +371,10 @@ public final class PlayerJourney extends Instrumentation {
         check(Arrays.equals(original,saveBytes(9181)),"Reopen modified the world");
         press("Menu");press("Find & follow");expect("★");shot("favorite-reopened");
         press("Close");ready();
+        press("Menu");press("Chronicle");press("People");press("Explore families");
+        expect("Adoptive families");click(node("+★"));expect("Everyone");shot("family");
+        press("Follow");expect("Following ");ready();
+        check(Arrays.equals(original,saveBytes(9181)),"Reading families modified the save");
         results.putString("watershed",digest(original));
     }
 
