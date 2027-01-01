@@ -806,12 +806,20 @@ pub(crate) fn build_studio_frame_with_relief(
     let leaders = ranks.iter().filter(|s| matches!(equipped.get(&s.1),
         Some((_,crate::presentation::settlement::Gear::Infantry{commander:true,..})))).count();
     let mut reserve = battle::Reserve::new(ranks.len(), leaders);
+    // Ranks paint last. Keep their clothes ahead of optional accessories
+    // while preserving the existing 200 clothing and 320 weapon budgets.
+    let mut tailoring = 200;
+    let mut badges = dressed.values().filter(|(_, l)| l.distinguished()).take(24).count() * 7;
     for (_, id, q) in sprites.into_iter().chain(ranks) {
-        // Keep 500 slots for actual parcels and campaign equipment.
-        if let Some(&(actor, look)) = dressed.get(&id).filter(|_| fittings >= 507) {
+        if let Some(&(actor, look)) = dressed.get(&id).filter(|(_, l)| {
+            fittings >= 327 && tailoring >= 7 + if l.distinguished() { 0 } else { badges }
+        }) {
+            if look.distinguished() { badges = badges.saturating_sub(7); }
             let start = ground.len();
             stage.draw(actor, look, &mut ground);
-            fittings -= ground.len().saturating_sub(start + 1);
+            let used = ground.len().saturating_sub(start + 1);
+            fittings -= used;
+            tailoring -= used;
         } else {
             ground.push(q);
         }

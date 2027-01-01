@@ -6,7 +6,8 @@ use super::{
     settlement::{colors, heraldry, Gear, Window},
 };
 use crate::{
-    civilizations::{CampaignPhase, EventKind, Relation},
+    civilizations::{CampaignPhase, Culture, EventKind, Relation},
+    industry::WorkshopTier,
     studio::StudioFrame as F,
     studio_view::{Drawing, StudioOverlay},
     World,
@@ -24,6 +25,8 @@ pub(crate) struct Pose {
     parry: f32,
     bearing: [i8; 2],
     axe: bool,
+    school: Option<Culture>,
+    tier: WorkshopTier,
     return_home: bool,
 }
 
@@ -71,6 +74,7 @@ pub(super) fn marshal(
             continue;
         };
         let realm = state.capital_of(home.id);
+        let tier = state.industry().tier(home.id);
         let colors = if state.realm_size(home.id) > 1 {
             heraldry(realm)
         } else {
@@ -145,6 +149,8 @@ pub(super) fn marshal(
                 parry: if defend { pulse } else { 0. },
                 bearing,
                 axe: realm % 2 == 0,
+                school: Some(home.culture),
+                tier,
                 return_home: returning,
             };
             gear.insert(
@@ -325,10 +331,31 @@ impl Reserve {
         }
         let shield_y = 9.5 + pose.beat * 0.6 + pose.thrust * 1.3 - pose.parry * 2.1;
         let guard = pose.parry * 2.4;
+        // Weapon shape is a cultural motif. The colors on the shield
+        // and standard always follow the actual sovereign, even after war.
+        let (broad, shield_cut, span, height, haft) = match pose.school {
+            Some(Culture::Stonekin) => (true, 21., 18., 17., 24.),
+            Some(Culture::Mycelial) => (true, 23., 16., 14., 28.),
+            Some(Culture::Emberborn) => (false, 24., 15., 15., 22.),
+            Some(Culture::Verdant) => (false, 26., 13., 18., 31.),
+            _ => (false, 26., 16., 17., 28.),
+        };
+        let metal = match pose.tier {
+            WorkshopTier::None => [0.94, 0.90, 0.84, 1.],
+            WorkshopTier::Fieldcraft => [1., 0.78, 0.51, 1.],
+            WorkshopTier::Stonewright => [0.79, 0.95, 1., 1.],
+            WorkshopTier::Kilnworks => [1., 0.97, 0.72, 1.],
+        };
+        let shoulder = 8. + guard;
         if let Some(q) = brush.cut(
             weapon.frame,
-            [0., 9., 16., 26.],
-            [guard, shield_y, 15. + guard, shield_y + 16.],
+            [0., 9., 16., shield_cut],
+            [
+                shoulder - span / 2.,
+                shield_y,
+                shoulder + span / 2.,
+                shield_y + height,
+            ],
             coat,
         ) {
             ground.push(q);
@@ -344,30 +371,38 @@ impl Reserve {
         } else {
             0
         };
+        let u = if broad { 16. } else { 24. };
+        let width = if broad { 14. } else { 11. };
         let (crop, bounds, tip) = if reach > 0.16 && angle == 0 {
             let extension = if pose.bearing == [0, 0] { 4. } else { 10. } * reach;
             let y = 17. - 4. * reach;
+            let edge = 13. + extension + haft;
+            let v = if broad { 0. } else { 16. };
+            let h = if broad { 10. } else { 6. };
             (
-                [0., 26., 32., 32.],
-                [11. + extension, y, 39. + extension, y + 6.],
-                [38. + extension, y + 3.],
+                [v, 26., v + 16., 32.],
+                [13. + extension, y - h / 2. + 3., edge, y + h / 2. + 3.],
+                [edge - 2., y + if broad { 0. } else { 3. }],
             )
         } else if reach > 0.16 && angle == 1 {
+            let end = 31. + 10. * reach;
             (
-                [16., 26., 32., 0.],
-                [16., 12. + 3. * reach, 32., 31. + 10. * reach],
-                [26., 30. + 10. * reach],
+                [u, 26., u + 8., 0.],
+                [20., 12. + 3. * reach, 20. + width, end],
+                [20. + width * 0.64, end - 1.],
             )
         } else {
-            let y = pose.beat - 9. * reach;
-            let x = pose.beat * 0.7;
+            let carry = if pose.return_home { 3. } else { 0. };
+            let y = pose.beat - 9. * reach + carry;
+            let x = 20. + pose.beat * 0.7;
+            let top = 26. + y - haft;
             (
-                [16., 0., 32., 26.],
-                [16. + x, y, 32. + x, 26. + y],
-                [28. + x, 1. + y],
+                [u, 0., u + 8., 26.],
+                [x, top, x + width, 26. + y],
+                [x + width * 0.64, top + 1.],
             )
         };
-        if let Some(q) = brush.cut(weapon.frame, crop, bounds, [1.; 4]) {
+        if let Some(q) = brush.cut(weapon.frame, crop, bounds, metal) {
             ground.push(q);
             *free -= 1;
         }
@@ -464,6 +499,9 @@ mod tests {
                     .unwrap();
                 assert_eq!(commander, army.roster.first() == Some(&id));
                 assert_eq!(army.roster[pose.rank], id);
+                let home_town = &civ.towns()[(army.origin - 1) as usize];
+                assert_eq!(pose.school, Some(home_town.culture));
+                assert_eq!(pose.tier, world.industry().tier(army.origin));
                 let strike = |a, b| {
                     civ.events().any(|e| {
                         e.tick == world.tick()
