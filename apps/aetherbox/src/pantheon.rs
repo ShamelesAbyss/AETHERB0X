@@ -14,6 +14,19 @@ use std::{
     fmt::Write,
 };
 
+/// A town's current public circle. Names are owned by this snapshot and
+/// labels are static. The count excludes its speaker. No forbidden name,
+/// private grievance or prediction about an upcoming rite leaves the observer.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PrayerCircle {
+    pub town: u32,
+    pub name: String,
+    pub speaker: String,
+    pub devotees: u32,
+    pub domain: &'static str,
+    pub sign: &'static str,
+}
+
 #[derive(Default)]
 pub struct Pantheon {
     listening: bool,
@@ -544,6 +557,65 @@ impl Pantheon {
     pub fn listening(&self) -> bool {
         self.listening
     }
+    /// Snapshot for the current world and listening session, in town order.
+    /// A speaker reveals the public deity when copying its signs. Discovery
+    /// refers to a separate forbidden name, which stays off this map. The
+    /// caller must refresh after a roster change or an observer reset.
+    pub fn map_circles(&self, w: &World) -> Vec<PrayerCircle> {
+        let civ = w.civilizations();
+        if !self.listening
+            || !w.is_frontier()
+            || civ.peaceful()
+            || self.last.is_none_or(|t| t > w.tick())
+        {
+            return Vec::new();
+        }
+        let roster = civ.workers();
+        // This is a read between meetings. Recheck residents rather than
+        // waiting for the council to notice a death or a change of town.
+        self.circles
+            .iter()
+            .filter_map(|(&town, circle)| {
+                let t = civ.towns().get(town.checked_sub(1)? as usize)?;
+                if t.id != town || t.residents == 0 {
+                    return None;
+                }
+                let resident = |id| {
+                    roster
+                        .binary_search_by_key(&id, |a| a.id)
+                        .ok()
+                        .is_some_and(|i| roster[i].hp > 0 && roster[i].town == town)
+                };
+                if !resident(circle.speaker) {
+                    return None;
+                }
+                // Enrollment already guarantees unique IDs. Suppress solitary
+                // researchers and circles scattered by a seizure.
+                let devotees = circle
+                    .devotees
+                    .iter()
+                    .filter(|&&id| id != circle.speaker && resident(id))
+                    .count() as u32;
+                if devotees == 0 {
+                    return None;
+                }
+                Some(PrayerCircle {
+                    town,
+                    name: deity(w.seed(), circle.domain),
+                    speaker: circle.name.clone(),
+                    devotees,
+                    domain: match circle.domain {
+                        Domain::Harvest => "Harvest",
+                        Domain::Embers => "Embers",
+                        Domain::Tides => "Tides",
+                        Domain::Silence => "Silence",
+                    },
+                    sign: circle.domain.sign(),
+                })
+            })
+            .collect()
+    }
+
     /// Return the most urgent living speakers first. Resolve identity
     /// against the current roster, since flight or death can end a circle
     /// between meetings. The Android player rechecks the ID on selection.
@@ -747,6 +819,77 @@ mod tests {
             ),
             None
         );
+    }
+
+    // Use ordinary Landfall positions and the same observer as the Android host.
+    fn observed_settlements() -> (Pantheon, World, Journal) {
+        let mut w = World::new_dominion(9181, Preset::Watershed, 64, false, true).unwrap();
+        let mut j = Journal::new_dominion(9181, Preset::Watershed, 64, false, true).unwrap();
+        for (culture, x, y) in [(Culture::Verdant, 16, 19), (Culture::Stonekin, 48, 48)] {
+            j.commit(&mut w, Command::Found { culture, x, y }).unwrap();
+        }
+        let mut p = Pantheon::default();
+        assert!(p.map_circles(&w).is_empty());
+        assert!(!p.listening());
+        assert!(p.set_listening(&w, true));
+        assert!(p.map_circles(&w).is_empty());
+        for _ in 0..8 {
+            j.advance(&mut w).unwrap();
+            p.observe(&mut w, &mut j);
+        }
+        (p, w, j)
+    }
+
+    #[test]
+    fn circle_map_shows_only_public_current_prayers_and_never_reawakens_them() {
+        let (mut p, w, j) = observed_settlements();
+        let history = p.account(&w);
+        let saved = j.encode();
+        let state = w.canonical_bytes().unwrap();
+        let circles = p.map_circles(&w);
+        assert_eq!(circles.len(), 2);
+        assert_eq!(circles[0].town, 1);
+        assert_eq!(circles[1].town, 2);
+        for row in &circles {
+            let c = &p.circles[&row.town];
+            assert!(!c.discovery);
+            assert_eq!(row.devotees, 1);
+            assert_eq!(row.speaker, c.name);
+            assert_eq!(row.domain, "Harvest");
+            assert_eq!(row.sign, "the split ear of grain");
+            assert_eq!(row.name, deity(w.seed(), c.domain));
+            assert!(history.contains(&format!("{} · {}", row.name, row.sign)));
+            assert!(!format!("{row:?}").contains(&forbidden_name(w.seed(), c.speaker, c.domain)));
+        }
+        assert_eq!(p.map_circles(&w), circles);
+        assert_eq!(p.account(&w), history);
+        assert_eq!(j.encode(), saved);
+        assert_eq!(w.canonical_bytes().unwrap(), state);
+        assert!(p.set_listening(&w, false));
+        assert!(p.map_circles(&w).is_empty());
+        assert!(!p.listening());
+        let (_, reopened) = Journal::reopen(&saved).unwrap();
+        let mut reset = Pantheon::default();
+        assert!(reset.set_listening(&reopened, true));
+        assert!(reset.map_circles(&reopened).is_empty());
+        assert_eq!(reopened.canonical_bytes().unwrap(), state);
+    }
+
+    #[test]
+    fn map_filters_stale_rosters_between_turns_and_suppresses_scattered_circles() {
+        let (mut p, w, _) = observed_settlements();
+        let first = p.map_circles(&w)[0].clone();
+        let other = p.circles[&2].speaker;
+        // Simulate stale meeting records without editing the world's residents.
+        let old = p.circles.get_mut(&1).unwrap();
+        old.devotees.extend([other, old.speaker, u32::MAX]);
+        assert_eq!(p.map_circles(&w)[0], first);
+        p.circles.get_mut(&2).unwrap().speaker = u32::MAX;
+        assert_eq!(p.map_circles(&w), vec![first]);
+        p.circles.get_mut(&1).unwrap().devotees.clear();
+        assert!(p.map_circles(&w).is_empty());
+        p.circles.get_mut(&1).unwrap().devotees.push(other);
+        assert!(p.map_circles(&w).is_empty());
     }
 
     #[test]

@@ -368,6 +368,11 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     static final class FirstLightHint {
         static final String WELCOME="First Light  ·  Press Play to wake the valley";
 
+        // Keep the native outcome intact for diagnostics and the details sheet.
+        static String statusLine(String note){
+            return note.startsWith("OK: ") ? note.substring(4) : note;
+        }
+
         static String afterPlayback(String note,boolean started){
             if(!started)return note;
             if(WELCOME.equals(note))return "First Light  ·  Menu → Find & follow";
@@ -469,7 +474,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private void publishStatus() {
         final String presentation=proof?" · Vulkan queue accepted":hasSurface&&resumed
                 ? retries==0?" · Vulkan unproven":" · Waiting for Vulkan":"";
-        final String line=baseNote, detail=baseNote+presentation;
+        final String line=FirstLightHint.statusLine(baseNote), detail=baseNote+presentation;
         final int resident=trailRevision==worldRevision?trailResident:0;
         final int[] stitch=resident>0?trailStitch:null;
         final long revision=worldRevision;
@@ -485,7 +490,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 mark.setBounds(0,0,status.getLineHeight(),status.getLineHeight());
             }
             status.setCompoundDrawablesRelative(mark,null,null,null);
-            status.setContentDescription(detail+(resident==0?". Tap for details.":
+            status.setContentDescription(line+presentation+(resident==0?". Tap for details.":
                     stitch!=null?". Tap to return to the loom.":". Tap for relatives or drag the map to release."));
             status.setOnClickListener(v->{
                 if(resident>0)openTrail(resident,revision,stitch!=null);

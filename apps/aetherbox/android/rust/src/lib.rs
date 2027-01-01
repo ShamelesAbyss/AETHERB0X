@@ -1487,7 +1487,8 @@ pub unsafe extern "C" fn ab_android_action(
         let Some(host) = (unsafe { own(p) }) else {
             return 0;
         };
-        if action == 8 {
+        // Taps and brush releases each announce only their own outcome.
+        if matches!(action, 3 | 8) {
             host.ui.clear_outcome();
         }
         if action == 9 {
@@ -2218,6 +2219,43 @@ mod tests {
         impl Drop for AbiWorld {
             fn drop(&mut self) {
                 unsafe { ab_android_destroy(self.0) };
+            }
+        }
+
+        #[test]
+        fn goblin_tools_export_the_named_town_or_dispatch_once() {
+            for (pages, column, expected, towns) in [
+                (4, 230., "OK: Rivetkin goblins founded Brasshollow", 5),
+                (5, 80., "OK: Rivetkin goblins set out northeast of Sunford", 4),
+            ] {
+                let raw = ab_android_create_sized(9181, 0x2709, false, 64);
+                assert!(!raw.is_null());
+                let mut game = AbiWorld(raw);
+                assert_eq!(game.owner().world.civilizations().towns().len(), 4);
+                // In this compact pane Found goblins ends the fifth page.
+                // Send goblins is the only item on the next page.
+                assert_eq!(game.action(3, 50., 420.), 1);
+                for _ in 0..pages {
+                    assert_eq!(game.action(3, 268., 364.), 1);
+                }
+                assert_eq!(game.action(3, column, 340.), 1);
+                assert_eq!(game.action(3, 50., 420.), 1);
+                let camera = *game.owner().camera(PANE);
+                let [x, y] = camera.origin(PANE);
+                assert_eq!(game.action(3, x + 31.5 * camera.pitch(), y + 33.5 * camera.pitch()), 4);
+                let saved = game.save();
+                assert_eq!(game.owner().world.civilizations().towns().len(), towns);
+                unsafe {
+                    let n = ab_android_prepare_export(raw, LAST_OUTCOME_TEXT);
+                    assert!((1..=512).contains(&n));
+                    let mut text = vec![0; n];
+                    assert_eq!(ab_android_take_export(raw, text.as_mut_ptr(), n), n);
+                    assert_eq!(std::str::from_utf8(&text).unwrap(), expected);
+                    // Opening the drawer must not repeat a successful order.
+                    assert_eq!(game.action(3, 50., 420.), 1);
+                    assert_eq!(ab_android_prepare_export(raw, LAST_OUTCOME_TEXT), 0);
+                }
+                assert_eq!(game.save(), saved);
             }
         }
 

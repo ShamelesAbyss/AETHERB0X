@@ -6017,6 +6017,14 @@ mod living_bestiary_normal_world_tests {
                 assert!(matches!((action, result),
                     (Action::Found(_), Tap::Action(Receipt::Found(1))) |
                     (Action::SendSettlers(_), Tap::Action(Receipt::Settlers(_)))));
+                let text = ui.last_outcome().unwrap();
+                assert!(text.accepted);
+                if matches!(action, Action::Found(_)) {
+                    assert_eq!(text.summary, "Rivetkin goblins founded Brasswash");
+                } else {
+                    assert_eq!(text.summary, "Rivetkin goblins set out near the center");
+                    assert!(w.civilizations().towns().is_empty());
+                }
                 for _ in 0..8 {
                     j.advance(&mut w).unwrap();
                 }
