@@ -68,7 +68,8 @@ final class LanternYears {
         StringBuilder text=new StringBuilder();
         for(PatternAtlas.Town t:towns) {
             if(text.length()>0)text.append("     ");
-            text.append(present[t.id]==0?"◇ ":"◆ ").append(t.name).append(" · ").append(present[t.id]);
+            text.append(present[t.id]==0?"◇\u00a0":"◆\u00a0")
+                    .append(t.name.replace(' ','\u00a0')).append("\u00a0·\u00a0").append(present[t.id]);
         }
         return text.toString();
     }

@@ -875,7 +875,19 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             ui.post(()->{
                 if(!foreground||destroyed||revision!=worldRevision||storagePending)return;
                 new ChronicleReader(this,history).show(this::showDirectory,()->worldChronicle(false),
-                        ()->showFamilies(revision));
+                        ()->showFamilies(revision),()->showTrade(revision));
+            });
+        });
+    }
+
+    private void showTrade(long revision){
+        work.post(()->{
+            if(!active()||studioOpen||revision!=worldRevision||storagePending)return;
+            TradeBook book=TradeBook.read(prepareExport(nativeHost,10));
+            if(book==null){announce("Exchange records unavailable in this world");return;}
+            ui.post(()->{
+                if(!foreground||destroyed||revision!=worldRevision||storagePending)return;
+                new TradeDialog(this,book).open();
             });
         });
     }

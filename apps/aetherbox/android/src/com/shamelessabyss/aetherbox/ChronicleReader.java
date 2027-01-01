@@ -18,11 +18,12 @@ final class ChronicleReader {
     private final Button[] tabs=new Button[3];
     private final ScrollView scroll;
     private final TextView text;
-    private final Button families;
+    private final Button families,trade;
 
     ChronicleReader(Activity owner,String source){
         this.owner=owner;
         families=new Button(owner);
+        trade=new Button(owner);
         int a=source.indexOf("\nPopulation\n"),b=source.indexOf("\nSettlements\n"),c=source.indexOf("\nAnnals\n");
         if(a<0||b<=a||c<=b){
             heading="World chronicle";
@@ -53,10 +54,11 @@ final class ChronicleReader {
         }
         text.setText(sections[i]);
         families.setVisibility(i==2?android.view.View.VISIBLE:android.view.View.GONE);
+        trade.setVisibility(i==1?android.view.View.VISIBLE:android.view.View.GONE);
         scroll.scrollTo(0,0);
     }
 
-    void show(Runnable directory,Runnable receipts,Runnable explore){
+    void show(Runnable directory,Runnable receipts,Runnable explore,Runnable exchanges){
         LinearLayout page=new LinearLayout(owner),bar=new LinearLayout(owner);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setBackgroundColor(0xff101d22);
@@ -87,11 +89,16 @@ final class ChronicleReader {
         families.setText("Explore families");
         families.setMinimumHeight(dp(48));
         page.addView(families);
+        trade.setText("Trade Winds");
+        trade.setAllCaps(false);
+        trade.setMinimumHeight(dp(48));
+        page.addView(trade);
         select(0);
         AlertDialog dialog=new AlertDialog.Builder(owner).setView(page)
             .setPositiveButton("Done",null).setNeutralButton("Find",(d,i)->directory.run())
             .setNegativeButton("Log",(d,i)->receipts.run()).create();
         families.setOnClickListener(v->{dialog.dismiss();explore.run();});
+        trade.setOnClickListener(v->{dialog.dismiss();exchanges.run();});
         dialog.show();
         dialog.getWindow().setLayout(Math.min(dp(560),Math.round(owner.getWindow().getDecorView().getWidth()*0.96f)),
             Math.round(owner.getWindow().getDecorView().getHeight()*0.85f));
