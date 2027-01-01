@@ -711,3 +711,12 @@ the original route, crew, fort damage, stock and continuation. Invalid
 binding/route/phase data is rejected without mutating the detached owner.
 This is a typed component proof alongside CVX1, not a production import,
 new supported ABJ format, or complete V020 world restore.
+
+A separate closed-file fixture on a generated 128×128 V020 Box World
+bakes the same native grove into a post-rollover anchor. After reopening,
+Awaken Grove matures the same ID and spends 40 vegetation exactly once.
+The fixture replays that receipt, compacts the paid state into another
+anchor, rejects a truncated candidate, and preserves exact continuation
+for three more ticks. This proof uses an early forced rollover, not the
+4,096-tick boundary or live Android storage. Compatible detached profiles
+001 and 002 reject the test receipt format.

@@ -230,6 +230,7 @@ impl LocalSegment {
                 } | Command::Spawn { .. }
             )
             && !Self::is_default_rain(command)
+            && !matches!(command, Command::AwakenGrove { .. })
         {
             return Err(SegmentError::Binding);
         }
@@ -761,7 +762,18 @@ mod closed_file_fixture {
                 .entries
                 .iter()
                 .any(|r| LocalSegment::is_default_rain(r.entry.command));
-        let has_receipt_data = spawn || rain;
+        // This new receipt form is a disposable qualification fixture.
+        // Neither feature-gated detached compatibility profile authorizes it.
+        let awakening = cfg!(test)
+            && local.anchor.ruleset == Ruleset::V020
+            && local
+                .entries
+                .iter()
+                .any(|r| matches!(r.entry.command, Command::AwakenGrove { .. }));
+        if awakening && rain {
+            return Err(SegmentError::Binding);
+        }
+        let has_receipt_data = spawn || rain || awakening;
         let row_size = if has_receipt_data {
             ACTOR_ROW
         } else {
@@ -770,7 +782,9 @@ mod closed_file_fixture {
         let mut f = Vec::with_capacity(
             HEADER + local.anchor.bytes.len() + row_size * local.entries.len() + CRC,
         );
-        f.extend_from_slice(if rain {
+        f.extend_from_slice(if awakening {
+            b"ALS3"
+        } else if rain {
             b"ALS2"
         } else if spawn {
             b"ALS1"
@@ -804,6 +818,18 @@ mod closed_file_fixture {
                 {
                     (3, u64::from(r.changed))
                 }
+                (
+                    Command::AwakenGrove { id, .. },
+                    Receipt::GroveAwakened {
+                        id: actual,
+                        vegetation_spent,
+                    },
+                ) if awakening
+                    && actual == id
+                    && vegetation_spent == crate::field_specimens::AWAKEN_VEGETATION_COST =>
+                {
+                    (4, id)
+                }
                 _ => return Err(SegmentError::Binding),
             };
             f.extend_from_slice(&encode_entry(row.entry));
@@ -818,13 +844,14 @@ mod closed_file_fixture {
 
     #[cfg(test)]
     fn recover_frame(bytes: &[u8], expected: Expected) -> Result<LocalSegment, SegmentError> {
-        recover_frame_for_profile(bytes, expected, false)
+        recover_frame_for_profile(bytes, expected, false, false)
     }
 
     fn recover_frame_for_profile(
         bytes: &[u8],
         expected: Expected,
         allow_default_rain: bool,
+        allow_awakening_fixture: bool,
     ) -> Result<LocalSegment, SegmentError> {
         let bad = || SegmentError::Binding;
         if !(HEADER + CRC..=MAX_FILE).contains(&bytes.len()) {
@@ -834,6 +861,11 @@ mod closed_file_fixture {
             b"ALS0" => PAINT_ROW,
             b"ALS1" => ACTOR_ROW,
             b"ALS2" if allow_default_rain && expected.ruleset == Ruleset::V020 => ACTOR_ROW,
+            b"ALS3"
+                if cfg!(test) && allow_awakening_fixture && expected.ruleset == Ruleset::V020 =>
+            {
+                ACTOR_ROW
+            }
             _ => return Err(bad()),
         };
         let end = bytes.len() - CRC;
@@ -905,6 +937,22 @@ mod closed_file_fixture {
                         changed: id as u16,
                         blocked: false,
                     })
+                }
+                (
+                    Command::AwakenGrove {
+                        id: expected_id, ..
+                    },
+                    4,
+                    id,
+                ) if cfg!(test)
+                    && allow_awakening_fixture
+                    && &bytes[..4] == b"ALS3"
+                    && expected_id == id =>
+                {
+                    Receipt::GroveAwakened {
+                        id,
+                        vegetation_spent: crate::field_specimens::AWAKEN_VEGETATION_COST,
+                    }
                 }
                 _ => return Err(bad()),
             };
@@ -984,8 +1032,8 @@ mod closed_file_fixture {
             preset: descriptor.preset,
             generation: descriptor.generation,
         };
-        let recovered =
-            recover_frame_for_profile(bytes, expected, allow_default_rain).map_err(|_| Rejected)?;
+        let recovered = recover_frame_for_profile(bytes, expected, allow_default_rain, false)
+            .map_err(|_| Rejected)?;
         let stats = recovered.stats();
         if (stats.anchor_tick, stats.tick, stats.rollovers)
             != (
@@ -1050,12 +1098,188 @@ mod closed_file_fixture {
 
     #[cfg(test)]
     fn read_closed(path: &Path, expected: Expected) -> Result<LocalSegment, SegmentError> {
+        recover_frame(&read_closed_bytes(path)?, expected)
+    }
+
+    #[cfg(test)]
+    fn read_closed_bytes(path: &Path) -> Result<Vec<u8>, SegmentError> {
         let file = fs::File::open(path).map_err(|_| SegmentError::Binding)?;
         let mut bytes = Vec::new();
         file.take(MAX_FILE as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(|_| SegmentError::Binding)?;
-        recover_frame(&bytes, expected)
+        Ok(bytes)
+    }
+
+    #[test]
+    fn closed_post_rollover_spawn_awakens_once_and_cold_continues_without_losing_older_file() {
+        use crate::{
+            bestiary::BiomeProfile::TemperateCanopy,
+            calamity_tape::CalamityTape,
+            field_specimens::{FieldMotion, AWAKEN_VEGETATION_COST},
+            journal::Journal,
+            specimen_studio::CatalogEntry,
+        };
+        use eidolith_ethelia::{
+            blueprint::DevelopmentalStage::{Dormant, MatureAdult},
+            taxonomy::{BodyPlan, KingdomId},
+        };
+        const SEED: u64 = 4507;
+        const SIDE: u16 = 128;
+        let expected = Expected {
+            side: SIDE,
+            ruleset: Ruleset::V020,
+            seed: SEED,
+            preset: Preset::BoxWorld,
+            generation: 0,
+        };
+        let new = || {
+            let mut w =
+                World::new_with_ruleset(SEED, expected.preset, SIDE, expected.ruleset).unwrap();
+            w.calamities = CalamityTape::new_v020_proof(SIDE).unwrap();
+            w
+        };
+        let mut owner = new();
+        let mut probe = new();
+        for _ in 0..9 {
+            probe.advance().unwrap();
+        }
+        let (x, y) = (8..SIDE - 8)
+            .flat_map(|y| (8..SIDE - 8).map(move |x| (x, y)))
+            .find(|&(x, y)| {
+                owner.cell(x, y).is_some_and(|c| TemperateCanopy.admits(c))
+                    && probe.cell(x, y).is_some_and(|c| {
+                        c.ice_mu == 0
+                            && c.vegetation_mu >= 180 + AWAKEN_VEGETATION_COST
+                            && TemperateCanopy.admits(c)
+                    })
+            })
+            .expect("generated realm has a real funded canopy");
+        drop(probe);
+        let mut abj =
+            Journal::new_with_ruleset(SEED, expected.preset, SIDE, expected.ruleset).unwrap();
+        let entry = CatalogEntry {
+            kingdom: KingdomId::VerdantWoodlands,
+            plan: BodyPlan::BotanicalAmbulatory,
+        };
+        let Receipt::SpecimenDeployed(id) = abj
+            .commit(
+                &mut owner,
+                Command::DeploySpecimen {
+                    x,
+                    y,
+                    entry,
+                    stage: Dormant,
+                    design: 97,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("actual ETHELIA deployment")
+        };
+        for _ in 0..8 {
+            abj.advance(&mut owner).unwrap();
+        }
+        let mut hot = LocalSegment::capture(&owner).unwrap();
+        drop(owner);
+        hot.advance().unwrap();
+        let files = Scratch::new();
+        let zero = files.0.join("zero");
+        let one = files.0.join("one");
+        let two = files.0.join("two");
+        let old = fixture_frame(&hot).unwrap();
+        closed_file(&zero, &old);
+        hot.rollover().unwrap();
+        let gen1 = Expected {
+            generation: 1,
+            ..expected
+        };
+        let initial = fixture_frame(&hot).unwrap();
+        closed_file(&one, &initial);
+        let mut hot = read_closed(&one, gen1).unwrap();
+        let before = hot.world().cell(x, y).unwrap();
+        let source = hot.world().field().unwrap().get(id).unwrap().clone();
+        assert_eq!(
+            (source.motion(), source.tile(), source.age_ticks()),
+            (FieldMotion::Rooted, (x, y), 9)
+        );
+        assert_eq!(source.organism().blueprint.stage, Dormant);
+        let denied = hot.world().canonical_bytes().unwrap();
+        assert!(hot
+            .commit(Command::AwakenGrove { id, x: x + 1, y })
+            .is_err());
+        assert_eq!(hot.world().canonical_bytes().unwrap(), denied);
+        assert_eq!(hot.stats().actions, 0);
+
+        let cmd = Command::AwakenGrove { id, x, y };
+        let receipt = Receipt::GroveAwakened {
+            id,
+            vegetation_spent: AWAKEN_VEGETATION_COST,
+        };
+        assert_eq!(hot.commit(cmd).unwrap(), receipt);
+        let once = hot.world().canonical_bytes().unwrap();
+        assert!(hot.commit(cmd).is_err());
+        assert_eq!(hot.world().canonical_bytes().unwrap(), once);
+        assert_eq!(hot.stats().actions, 1);
+        let check = |realm: &LocalSegment| {
+            let actor = realm.world().field().unwrap().get(id).unwrap();
+            assert_eq!(actor.id(), source.id());
+            assert_eq!(actor.tile(), source.tile());
+            assert_eq!(actor.age_ticks(), source.age_ticks());
+            assert_eq!(actor.health(), source.health());
+            assert_eq!(actor.motion(), FieldMotion::Ground);
+            assert_eq!(actor.organism().blueprint.stage, MatureAdult);
+            let mut same = actor.organism().blueprint.clone();
+            same.stage = Dormant;
+            assert_eq!(&same.to_compact_bytes(), source.card());
+            let mut paid = before;
+            paid.vegetation_mu -= AWAKEN_VEGETATION_COST;
+            assert_eq!(realm.world().cell(x, y), Some(paid));
+        };
+        check(&hot);
+        let suffix = fixture_frame(&hot).unwrap();
+        assert_eq!(&suffix[..4], b"ALS3");
+        closed_file(&two, &suffix);
+        let saved = read_closed_bytes(&two).unwrap();
+        // Both grandfathered profile gate combinations reject ALS3.
+        assert!(recover_frame_for_profile(&saved, gen1, false, false).is_err());
+        assert!(recover_frame_for_profile(&saved, gen1, true, false).is_err());
+        let mut cold = recover_frame_for_profile(&saved, gen1, false, true).unwrap();
+        check(&cold);
+        assert_eq!(cold.world().canonical_bytes().unwrap(), once);
+        assert_eq!(fixture_frame(&cold).unwrap(), suffix);
+
+        cold.rollover().unwrap();
+        let gen2 = Expected {
+            generation: 2,
+            ..expected
+        };
+        let paid_anchor = fixture_frame(&cold).unwrap();
+        assert_eq!(&paid_anchor[..4], b"ALS0");
+        let later = Scratch::new();
+        let good = later.0.join("zero");
+        let torn = later.0.join("one");
+        closed_file(&good, &paid_anchor);
+        // Model a truncated latest candidate without replacing any generation.
+        closed_file(&torn, &paid_anchor[..paid_anchor.len() - 2]);
+        assert!(read_closed(&torn, gen2).is_err());
+        let mut resumed = read_closed(&torn, gen2)
+            .or_else(|_| read_closed(&good, gen2))
+            .unwrap();
+        check(&resumed);
+        assert_eq!(resumed.stats().actions, 0);
+        assert_eq!(resumed.world().canonical_bytes().unwrap(), once);
+        assert_eq!(read_closed_bytes(&zero).unwrap(), old);
+        assert_eq!(read_closed_bytes(&one).unwrap(), initial);
+        assert_eq!(read_closed_bytes(&two).unwrap(), suffix);
+        for _ in 0..3 {
+            hot.advance().unwrap();
+            cold.advance().unwrap();
+            resumed.advance().unwrap();
+            let next = hot.world().canonical_bytes().unwrap();
+            assert_eq!(cold.world().canonical_bytes().unwrap(), next);
+            assert_eq!(resumed.world().canonical_bytes().unwrap(), next);
+        }
     }
 
     #[cfg(feature = "private-durable-preview")]
@@ -1283,7 +1507,7 @@ mod closed_file_fixture {
             preview_authenticated_durable_slot(descriptor, &wrong_receipt, |_, _| true),
             Err(DurablePreviewError::Rejected)
         );
-        let mut cold = recover_frame_for_profile(&bytes, expected, true).unwrap();
+        let mut cold = recover_frame_for_profile(&bytes, expected, true, false).unwrap();
         assert_eq!(cold.world().cell(x, 32), Some(wet));
         assert_eq!(cold.world().canonical_bytes().unwrap(), invariant);
         for _ in 0..3 {
