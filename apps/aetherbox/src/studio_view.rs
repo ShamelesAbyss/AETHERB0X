@@ -501,13 +501,17 @@ pub(crate) fn build_studio_frame_with_relief(
             if detail.relief && pitch >= SILT_MIN_PITCH {
                 silt_bank(&grid, [x, y], c, bounds, pane, &mut silt);
             }
-            let key = StudioFrame::terrain(&c);
-            let color = art_shade(&grid, x, y, c);
-            let mut top_color = terrain_gradient(&grid, x, y, c, color, -1);
-            let mut bottom_color = terrain_gradient(&grid, x, y, c, color, 1);
+            // A shallow film is traversable at up to 32 units. Show the wet
+            // substrate through the film without changing the simulated cell.
+            let wet = frontier && countryside::wet_ground(&c);
+            let sample = if wet { EntropyCell { water_mu: 0, ..c } } else { c };
+            let key = StudioFrame::terrain(&sample);
+            let color = art_shade(&grid, x, y, sample);
+            let mut top_color = terrain_gradient(&grid, x, y, sample, color, -1);
+            let mut bottom_color = terrain_gradient(&grid, x, y, sample, color, 1);
             let mut uv = terrain_uv(atlas, key, x, y);
             if frontier {
-                countryside::light([x,y], key, &mut top_color, &mut bottom_color);
+                countryside::light([x,y], stride, key, wet, &mut top_color, &mut bottom_color);
             }
             if let Some(tide) = detail.tide {
                 if matches!(key, StudioFrame::DeepWater | StudioFrame::Shallows) && !c.burning {
@@ -636,10 +640,15 @@ pub(crate) fn build_studio_frame_with_relief(
     if !frontier && pitch < MIN_SPRITE_PITCH {
         return ground;
     }
-    let quota = if frontier { 13_000usize.saturating_sub(ground.len()).min(3600) } else { OVERLAY_QUOTA };
+    let quota = if frontier { 12_550usize.saturating_sub(ground.len()).min(3600) } else { OVERLAY_QUOTA };
     let mut sprites = Vec::new();
-    for o in overlays.into_iter().take(OVERLAY_SCAN) {
+    let mut equipped = std::collections::BTreeMap::new();
+    let scan_limit = if frontier { usize::MAX } else { OVERLAY_SCAN };
+    for o in overlays.into_iter().take(scan_limit) {
         if let Some(q) = world_sprite(atlas, origin, pitch, pane, side, o) {
+            if let Some(gear) = detail.streets.and_then(|s| s.gear.get(&o.stable_id)) {
+                equipped.insert(o.stable_id, (o,*gear));
+            }
             sprites.push(q);
         }
         if sprites.len() == quota && !frontier {
@@ -650,7 +659,7 @@ pub(crate) fn build_studio_frame_with_relief(
         // Never spend the whole allowance on the first settlement. Preserve
         // halls and active voyages, then decimate ordinary offers by stable ID.
         sprites.select_nth_unstable_by_key(quota, |&(_, id, _)| {
-            let important = matches!(id >> 60, 2 | 5 | 6 | 14);
+            let important = matches!(id >> 60, 2 | 5 | 6 | 14) || equipped.contains_key(&id);
             (!important, id.wrapping_mul(0x9e37_79b9_7f4a_7c15))
         });
         sprites.truncate(quota);
@@ -664,13 +673,19 @@ pub(crate) fn build_studio_frame_with_relief(
     // a crowded settlement can never discard a person to admit a shadow.
     if detail.relief && detail.tide.is_some() && pitch >= 15.0 {
         let mut budget = (left - flora.len()).min(if frontier { 512 } else { 160 });
+        let mut feet_in_shadow = std::collections::BTreeSet::new();
         for &(feet, id, q) in sprites.iter().chain(&flora) {
             if budget == 0 {
                 break;
             }
+            if frontier && id >> 60 == 3 {
+                let area = (((q.x0 + q.x1) / pitch).round() as i32, (feet * 2. / pitch).round() as i32);
+                if !feet_in_shadow.insert(area) { continue; }
+            }
             let (reach, offset, alpha) = match id >> 60 {
                 2 | 12 => (0.25, 0.14, 0.39), // settlement
                 14 => (0.19, 0.09, 0.46), // wagons
+                3 if frontier => (0.22, 0.055, 0.29),
                 3 => (0.32, 0.045, 0.40), // inhabitant
                 8 => (0.30, 0.13, 0.35), // tree
                 _ => continue,
@@ -689,7 +704,23 @@ pub(crate) fn build_studio_frame_with_relief(
     }
     // Keep the interactive inhabitants readable even at the foot of a canopy.
     ground.extend(flora.into_iter().map(|(_, _, q)| q));
-    ground.extend(sprites.into_iter().map(|(_, _, q)| q));
+    let mut fittings = 700;
+    let mut standards = Vec::new();
+    for (_, id, q) in sprites {
+        ground.push(q);
+        if let Some(&(actor,gear))=equipped.get(&id) {
+            for (layer, extra) in gear.layers(actor).into_iter().enumerate() {
+                let Some(extra)=extra else {continue};
+                if fittings==0 {break}
+                if let Some((_,_,piece))=world_sprite(atlas,origin,pitch,pane,side,extra){
+                    if layer==1 { standards.push(piece); } else { ground.push(piece); }
+                    fittings-=1;
+                }
+            }
+        }
+    }
+    // Standards rise above the marching ranks, including the next row.
+    ground.extend(standards);
     ground
 }
 

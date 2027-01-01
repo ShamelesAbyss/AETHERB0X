@@ -4,12 +4,27 @@ use super::settlement::hash;
 use crate::{studio::StudioFrame as F, studio_view::StudioOverlay};
 use eidolith::entropy::EntropyCell;
 
+pub(crate) fn wet_ground(c: &EntropyCell) -> bool {
+    c.material.is_solid()
+        && (1..=32).contains(&c.water_mu)
+        && c.lava_mu == 0
+        && c.ice_mu == 0
+        && !c.burning
+}
+
 /// Low frequency variation across several cells. Both sides of a horizontal
 /// seam share the same zenith and the same transmitted light.
-pub(crate) fn light([x, y]: [u16; 2], k: F, north: &mut [f32; 4], south: &mut [f32; 4]) {
+pub(crate) fn light(
+    [x, y]: [u16; 2],
+    stride: u16,
+    k: F,
+    wet: bool,
+    north: &mut [f32; 4],
+    south: &mut [f32; 4],
+) {
     let x = f32::from(x);
     let y = f32::from(y);
-    for (line, col) in [(y, north), (y + 1., south)] {
+    for (line, col) in [(y, north), (y + f32::from(stride), south)] {
         let warm =
             0.5 + 0.26 * (0.17 * x + 0.21 * line).sin() + 0.24 * (0.39 * line - 0.11 * x).cos();
         let gain = match k {
@@ -18,10 +33,11 @@ pub(crate) fn light([x, y]: [u16; 2], k: F, north: &mut [f32; 4], south: &mut [f
             F::DeepWater => [0.54 + 0.14 * warm, 1.06 + 0.1 * warm, 1.27],
             F::Shallows => [0.75, 1.12, 1.15],
             F::Sand => [1.16, 1.10, 1.05],
-            _ => return,
+            _ => [1.; 3],
         };
         for i in 0..3 {
-            col[i] = (col[i] * gain[i]).min(1.)
+            let filter = if wet { [0.73, 0.92, 1.08][i] } else { 1. };
+            col[i] = (col[i] * gain[i] * filter).min(1.)
         }
     }
 }
@@ -67,16 +83,21 @@ pub(crate) fn detail(
             ];
             (frame, 1.11 + 0.70 * scatter + breeze)
         }
-        F::Snow | F::Stone if c.elevation_cm >= 170 && odds < 23300 => {
-            (F::Crag, 1.55 + 0.65 * scatter)
+        F::Snow | F::Stone if c.elevation_cm >= 170 && odds < 16000 => {
+            tint = [0.83 + scatter * 0.17, 0.89 + scatter * 0.11, 1., 1.];
+            (F::Crag, 1.30 + 1.18 * scatter)
         }
-        F::Stone if odds < 6600 => (F::Crag, 0.55 + 0.27 * scatter),
+        F::Stone if odds < 4200 => (F::Crag, 0.55 + 0.27 * scatter),
         F::Sand if pitch > 18. && c.vegetation_mu > 0 && odds < 6500 => (F::DuneGrass, 0.89),
         F::Meadow if pitch > 12. && c.vegetation_mu > 0 && odds < 8000 => (
             if h % 4 == 0 { F::Bloom } else { F::Tuft },
             0.55 + scatter * 0.58 + breeze,
         ),
-        F::DeepWater | F::Shallows if pitch >= 8. && odds < 4700 && c.water_mu > 32 => {
+        F::Shallows if wet_ground(&c) && pitch > 9. && odds < 28000 => {
+            tint = [0.69, 0.96, 1., 0.54 + breeze * 4.];
+            (F::Ripple, 0.68)
+        }
+        F::DeepWater | F::Shallows if pitch >= 8. && odds < 6600 && c.water_mu > 32 => {
             let sparkle = ((breeze * 32. + 0.15).clamp(0., 1.)).powi(3);
             tint = [0.91, 1., 1., 0.20 + sparkle * 0.76];
             if h & 3 == 0 {
@@ -97,7 +118,7 @@ pub(crate) fn detail(
             f32::from(y) + 0.57 + ((h >> 10) & 15) as f32 * 0.026,
         ],
         size_tiles: size,
-        facing_left: false,
+        facing_left: frame == F::Crag && h & 1 == 1,
         tint,
         stable_id: (8u64 << 60) | (u64::from(y) << 16) | u64::from(x),
     })

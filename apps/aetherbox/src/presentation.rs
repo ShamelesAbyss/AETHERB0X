@@ -4,6 +4,8 @@ use eidolith::lumen_aion::LumenQuadInstance;
 
 mod follow;
 pub(crate) mod countryside;
+#[cfg(test)]
+mod proof;
 pub(crate) mod settlement;
 pub(crate) mod woodcut;
 
@@ -711,8 +713,7 @@ fn append_banners(
         let [r, g, b] = if united {
             // Shared heraldry crosses culture boundaries without repainting
             // houses or residents. Only the actual capital carries the crown.
-            [[0.99,0.25,0.32],[0.17,0.76,0.97],[0.99,0.67,0.12],
-             [0.19,0.85,0.54],[0.81,0.35,1.0],[0.94,0.35,0.70]][capital as usize % 6]
+            settlement::heraldry(capital)
         } else { match town.culture {
             Culture::Dawnfolk => [0.94, 0.66, 0.29],
             Culture::Stonekin => [0.36, 0.70, 0.87],
@@ -869,7 +870,11 @@ fn phased_overlays_with_facing(
     }
     let town_cultures: std::collections::BTreeMap<_, _> = civ.towns().iter().map(|t| (t.id, t.culture)).collect();
     for unit in civ.workers() {
-        if frontier && window.is_some_and(|w| w.pitch < 4.2 || !w.sees(unit.x, unit.y)) {
+        if frontier && window.is_some_and(|w| !w.sees(unit.x, unit.y)) {
+            continue;
+        }
+        let orders = civ.campaign_role(unit.id);
+        if frontier && orders.is_none() && window.is_some_and(|w| w.pitch < 4.2) {
             continue;
         }
         if unit.hp == 0 || civ.voyages().iter().any(|v| v.passenger == unit.id) {
@@ -906,14 +911,21 @@ fn phased_overlays_with_facing(
         });
         let pose = track.frame(progress, progress >= 1.0);
         // Occupants sharing a tile can stand abreast without crossing its boundary.
-        let lane = if frontier { (unit.id % 3) as f32 * 0.19 - 0.19 } else { 0.0 };
+        let (lane, depth) = if frontier {
+            [(-0.26,0.42), (0.,0.46), (0.26,0.42), (-0.14,0.19), (0.14,0.19)][unit.id as usize % 5]
+        } else { (0.,0.45) };
         overlays.push(StudioOverlay {
             frame,
             motion: if frontier { Some(F::ALL[frame as usize + 1]) } else { frame.citizen_motion() },
             moving: pose.moving,
             phase: pose.phase,
-            feet: [pose.feet[0] + lane, pose.feet[1] + 0.45],
-            size_tiles: if frontier { window.map_or(0.64, |w| (9.0 / w.pitch).clamp(0.64, 0.99)) } else { 0.90 },
+            feet: [pose.feet[0] + lane, pose.feet[1] + depth],
+            size_tiles: if let Some((_, command)) = orders {
+                let desired = if command { 18. } else { 13. };
+                window.map_or(0.88, |w| (desired / w.pitch).clamp(0.88, if command { 3.3 } else { 1.8 }))
+            } else if frontier {
+                window.map_or(0.64, |w| (9.0 / w.pitch).clamp(0.64, 0.99))
+            } else { 0.90 },
             facing_left: pose.facing_left,
             tint: [1.0; 4],
             stable_id: id,

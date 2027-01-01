@@ -11,6 +11,52 @@ use crate::{
 use std::collections::{BTreeMap, BTreeSet};
 
 type Tile = (u16, u16);
+pub(super) fn heraldry(capital: u32) -> [f32; 3] {
+    [
+        [0.99, 0.25, 0.32],
+        [0.17, 0.76, 0.97],
+        [0.99, 0.67, 0.12],
+        [0.19, 0.85, 0.54],
+        [0.81, 0.35, 1.0],
+        [0.94, 0.35, 0.70],
+    ][capital as usize % 6]
+}
+
+/// Equipment is emitted only after the existing worker has survived
+/// clipping and the frame budget. A rejected worker cannot leave an
+/// independent shield or standard behind.
+#[derive(Clone, Copy)]
+pub(crate) enum Gear {
+    Infantry { commander: bool, colors: [f32; 3] },
+}
+
+impl Gear {
+    pub(crate) fn layers(self, actor: StudioOverlay) -> [Option<StudioOverlay>; 2] {
+        match self {
+            Gear::Infantry {
+                commander,
+                colors: [r, g, b],
+            } => {
+                let weapon = StudioOverlay {
+                    frame: F::Pike,
+                    motion: None,
+                    ..actor
+                };
+                let mut standard = StudioOverlay {
+                    frame: F::Standard,
+                    motion: None,
+                    size_tiles: (actor.size_tiles * 1.24).min(4.95),
+                    tint: [r, g, b, 1.],
+                    ..actor
+                };
+                let dir = if actor.facing_left { -1. } else { 1. };
+                standard.feet[0] += dir * actor.size_tiles * 0.44;
+                standard.feet[1] -= actor.size_tiles * 0.24;
+                [Some(weapon), commander.then_some(standard)]
+            }
+        }
+    }
+}
 pub(super) fn hash(x: u16, y: u16) -> u32 {
     let a = (u32::from(y) << 16) | u32::from(x);
     let b = (a ^ (a >> 16)).wrapping_mul(0x7feb352d);
@@ -172,6 +218,7 @@ pub(super) fn townscape(
 pub(crate) struct Streets {
     pub ground: BTreeMap<Tile, (F, f32)>,
     pub roofs: BTreeSet<Tile>,
+    pub gear: BTreeMap<u64, Gear>,
 }
 
 fn join(lanes: &mut BTreeMap<Tile, (usize, u16)>, a: Tile, b: Tile, passes: u16) {
@@ -199,6 +246,22 @@ impl Streets {
         let mut streets = Self::default();
         let window = Window::new(camera, pane);
         let civ = state.civilizations();
+        for army in civ.campaigns() {
+            for &worker in &army.roster {
+                let Some((target, commander)) = civ.campaign_role(worker) else {
+                    continue;
+                };
+                if target == army.target {
+                    streets.gear.insert(
+                        (3u64 << 60) | u64::from(worker),
+                        Gear::Infantry {
+                            commander,
+                            colors: heraldry(army.ruler),
+                        },
+                    );
+                }
+            }
+        }
         streets.roofs.extend(
             civ.buildings()
                 .iter()
@@ -218,7 +281,7 @@ impl Streets {
                     c.material.is_solid()
                         && !c.burning
                         && c.ice_mu == 0
-                        && c.water_mu == 0
+                        && c.water_mu <= 32
                         && c.lava_mu == 0
                         && c.temp_d10 <= 360
                 })
@@ -241,7 +304,7 @@ impl Streets {
             }
         }
         for (tile, (mask, n)) in lanes {
-            let wear = 0.60 + f32::from(n.min(10)) * 0.04;
+            let wear = 0.20 + f32::from(n.min(8)) * 0.10;
             streets
                 .ground
                 .insert(tile, (F::ALL[F::Lane1 as usize + mask - 1], wear));
@@ -250,12 +313,12 @@ impl Streets {
             let Some(c) = state.cell(f.x, f.y) else {
                 continue;
             };
-            if c.burning || c.lava_mu > 0 || c.ice_mu > 0 || c.water_mu >= 32 {
+            if c.burning || c.lava_mu > 0 || c.ice_mu > 0 || c.water_mu > 32 {
                 continue;
             }
             let crop = match f.growth {
                 0..=8 => F::Furrows,
-                _ if c.soil_moisture_mu == 0 => F::Wilt,
+                _ if c.soil_moisture_mu < 12 && c.vegetation_mu < 5 => F::Wilt,
                 9..=68 => F::Sprouts,
                 _ => F::Barley,
             };
@@ -268,6 +331,39 @@ impl Streets {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn weapon_is_bound_to_the_marching_actor_and_only_commanders_carry_the_standard() {
+        let actor = StudioOverlay {
+            frame: F::EmberCitizen,
+            motion: Some(F::EmberStride),
+            moving: true,
+            phase: 1,
+            feet: [3.5, 4.2],
+            size_tiles: 0.9,
+            facing_left: true,
+            tint: [1.; 4],
+            stable_id: (3u64 << 60) | 72,
+        };
+        for commander in [false, true] {
+            let [shield, banner] = Gear::Infantry {
+                commander,
+                colors: heraldry(4),
+            }
+            .layers(actor);
+            let shield = shield.unwrap();
+            assert_eq!(shield.frame, F::Pike);
+            assert_eq!(shield.stable_id, actor.stable_id);
+            assert_eq!(shield.feet, actor.feet);
+            assert_eq!(shield.facing_left, actor.facing_left);
+            assert!(shield.motion.is_none());
+            assert_eq!(banner.is_some(), commander);
+            if let Some(flag) = banner {
+                assert_eq!(flag.frame, F::Standard);
+                assert!(flag.feet[1] < actor.feet[1] && flag.feet[0] < actor.feet[0]);
+                assert_eq!(flag.tint[..3], heraldry(4));
+            }
+        }
+    }
     #[test]
     fn frontier_overview_and_closeup_preserve_the_journal() {
         use crate::{
