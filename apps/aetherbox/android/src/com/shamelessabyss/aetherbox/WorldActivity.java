@@ -1095,7 +1095,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         if(storagePending||studioOpen||destroyed||!foreground)return;
         new AlertDialog.Builder(this).setTitle("Menu")
             .setItems(new String[]{"Step one tick","Simulation speed",requestedAudio?"Mute sound":"Enable sound","World tools",
-                "Sound level: "+audio.soundLevel().label,"Observe fullscreen","Chronicle","Find & follow","Tool size","The Pantheon","World tour"},
+                "Sound level: "+audio.soundLevel().label,"Observe fullscreen","Chronicle","Find & follow","Tool size","The Pantheon","World tour","Deeds & titles"},
                     (d,index)->{
                         if(index==0)postInput(0,0,0,1);
                         else if(index==1)chooseSimulationSpeed();
@@ -1108,6 +1108,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                         else if(index==8)chooseToolScale();
                         else if(index==9)showPantheon();
                         else if(index==10)chooseTour();
+                        else if(index==11)showDeeds();
                     }).setNegativeButton("Close",null).show();
     }
 
@@ -1141,13 +1142,29 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                             announce(awake?"The gods fall quiet":"The gods are listening · press Play");
                     }));
                 if(people!=null&&people.length>0&&people.length<=32768)
-                    dialogBox.setNeutralButton("Speakers",(d,button)->chooseSpeaker(people,revision));
+                    dialogBox.setNeutralButton("Speakers",(d,button)->chooseResident(people,revision,"Follow a speaker"));
                 dialogBox.show();
             });
         });
     }
 
-    private void chooseSpeaker(byte[] people,long revision) {
+    private void showDeeds(){
+        final long revision=worldRevision;
+        work.post(()->{
+            if(!active()||storagePending||studioOpen||revision!=worldRevision)return;
+            byte[] deeds=prepareExport(nativeHost,14);
+            ui.post(()->{
+                if(!foreground||destroyed||storagePending||revision!=worldRevision)return;
+                if(deeds==null||deeds.length==0){
+                    showReport("Deeds & titles","No recent deeds to follow. Watch a house rise, a new town take shape or supplies reach a hungry port in Living World. Titles reflect recent deeds by living residents.");
+                    return;
+                }
+                chooseResident(deeds,revision,"Follow a recent deed");
+            });
+        });
+    }
+
+    private void chooseResident(byte[] people,long revision,String heading) {
         if(!foreground||destroyed||storagePending||revision!=worldRevision)return;
         java.util.ArrayList<String> labels=new java.util.ArrayList<>();
         java.util.ArrayList<String> names=new java.util.ArrayList<>();
@@ -1166,7 +1183,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             }catch(NumberFormatException ignored){ /* skip invalid snapshot rows */ }
         }
         if(labels.isEmpty())return;
-        new AlertDialog.Builder(this).setTitle("Follow a speaker")
+        new AlertDialog.Builder(this).setTitle(heading)
             .setItems(labels.toArray(new String[0]),(d,i)->navigate(-workers.get(i),names.get(i),revision))
             .setNegativeButton("Close",null).show();
     }

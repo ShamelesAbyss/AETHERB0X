@@ -477,7 +477,7 @@ extern "C" JNIEXPORT jintArray JNICALL APP(rehearse)(JNIEnv* env,jclass) {
 
 extern "C" JNIEXPORT jbyteArray JNICALL APP(prepareExport)(JNIEnv* env,jclass,jlong key,jint kind) {
     auto* h=host(key);
-    if(!h||kind<0||kind==3||kind>13)return nullptr;
+    if(!h||kind<0||kind==3||kind>14)return nullptr;
     if(kind>=4&&(!h->playing||!h->surface||h->gallery_pose>=0||h->fallback_renderer))return nullptr;
     try {
         const size_t n=ab_android_prepare_export(h->world,static_cast<uint32_t>(kind));

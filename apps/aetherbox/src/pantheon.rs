@@ -302,6 +302,9 @@ impl Pantheon {
         if let Some(recovery) = crate::reclamation::respond(w, j) {
             self.note(tick, recovery.describe(w));
         }
+        if let Some(appeal) = crate::renown::respond(w, j) {
+            self.note(tick, appeal.describe(w));
+        }
         let civ = w.civilizations();
         let towns = civ.towns();
         if towns.is_empty() {

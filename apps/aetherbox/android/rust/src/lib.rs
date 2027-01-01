@@ -653,6 +653,19 @@ pub unsafe extern "C" fn ab_android_prepare_export(p: *mut Host, kind: u32) -> u
             11 => Some(census::summary(&host.world).into_bytes()),
             12 => Some(host.pantheon.account(&host.world).into_bytes()),
             13 => Some(host.pantheon.speakers(&host.world).into_bytes()),
+            14 => {
+                let w=&host.world;
+                let mut text=String::new();
+                for h in aetherbox::renown::roll(w,48) {
+                    if h.worker==0 || h.worker>16_777_215 {continue;}
+                    let entry=h.describe(w);
+                    let Some((name,reason))=entry.split_once(" · ") else{continue};
+                    let row=format!("{}|{name}|{reason}\n",h.worker);
+                    if text.len()+row.len()>30*1024{break;}
+                    text.push_str(&row);
+                }
+                Some(text.into_bytes())
+            }
             HISTORY_CSV => observatory::chronicle_csv(&host.world, CHRONICLE_BYTES)
                 .ok().map(String::into_bytes),
             LAST_OUTCOME_TEXT => host.ui.last_outcome().map(|o| {
@@ -1049,6 +1062,9 @@ fn inspection_subject(world:&World, anchor_x:u16, anchor_y:u16, watched:Option<I
                 let _=writeln!(out,"{}  ·  {} culture  ·  {}",kind.name(),t.culture.name(),
                     world.industry().tier(t.id).title(t.culture));
             }
+        }
+        if let Some(deeds)=aetherbox::renown::inspect(world,worker.id) {
+            let _=writeln!(out,"{deeds}");
         }
         append_worker(&mut out, civ, worker, world.ruleset() == aetherbox::Ruleset::V020);
     }
@@ -2625,6 +2641,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn honored_resident_can_be_followed_without_changing_a_save(){
+        let owner=ab_android_create_sized(9181,FRONTIER_FLAG|RULESET_V020_FLAG|0x200|9,false,64);
+        assert!(!owner.is_null());
+        unsafe{
+            let step=|op,val|ab_android_action(owner,720,1440,op,0.,0.,val);
+            let mut n=0;
+            for _ in 0..48 {
+                assert_eq!(step(0,1.),1);
+                n=ab_android_prepare_export(owner,14);
+                if n>0 {break;}
+            }
+            assert!((1..=32768).contains(&n));
+            let before=own(owner).unwrap().journal.encode();
+            let mut data=vec![0;n];
+            assert_eq!(ab_android_take_export(owner,data.as_mut_ptr(),n),n);
+            let rows=std::str::from_utf8(&data).unwrap();
+            let mut first=rows.lines().next().unwrap().split('|');
+            let id=first.next().unwrap().parse::<u32>().unwrap();
+            assert!(!first.next().unwrap().is_empty());
+            let deed=first.next().unwrap();
+            assert!(deed.contains("at tick "));
+            assert!(first.next().is_none());
+            assert_eq!(step(12,-(id as f32)),1);
+            let h=own(owner).unwrap();
+            let [x,y]=h.follow_position(InspectionSubject::Worker(id)).unwrap();
+            let detail=inspection_subject(&h.world,x,y,Some(InspectionSubject::Worker(id))).unwrap();
+            assert!(detail.contains(deed));
+            assert_eq!(h.journal.encode(),before);
+            ab_android_destroy(owner);
+        }
+    }
     #[test]
     fn follow_circle_speaker_uses_the_real_camera_and_keeps_the_journal(){
         let owner=ab_android_create_sized(9181,FRONTIER_FLAG|RULESET_V020_FLAG|0x200|9,false,64);
