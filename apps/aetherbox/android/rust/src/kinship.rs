@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Ephemeral little-endian snapshot for FamilyBook.java, never a save.
 //! Each unique name crosses JNI once. The entire history fits in 2 MiB:
-//! at most 98,340 17-byte records plus 5 × 12 × 12 names and 12 towns.
+//! at most 98,340 17-byte records, 720 names, 12 towns, and 8,192
+//! 14-byte events. Even with all strings at 255 bytes this fits in 2 MiB.
 use super::Host;
 use aetherbox::chronicle::TICKS_PER_YEAR;
+use aetherbox::kinship::FamilyChange;
 use std::collections::{BTreeMap, BTreeSet};
 
 fn year(tick: u64) -> Option<u16> {
@@ -17,12 +19,17 @@ fn string(out: &mut Vec<u8>, s: &str) -> Option<()> {
 }
 
 pub(super) fn snapshot(host: &Host) -> Option<Vec<u8>> {
-    let rows = host.world.families()?;
-    let towns = host.world.civilizations().towns();
+    encode(&host.world)
+}
+
+fn encode(world: &aetherbox::World) -> Option<Vec<u8>> {
+    let rows = world.families()?;
+    let (omitted, history) = world.family_history()?;
+    let towns = world.civilizations().towns();
     let names: BTreeSet<&str> = rows.iter().map(|p| p.name.as_str()).collect();
-    let mut out = Vec::with_capacity(14 + rows.len() * 17);
-    out.extend_from_slice(b"ABK1");
-    out.extend_from_slice(&year(host.world.tick())?.to_le_bytes());
+    let mut out = Vec::with_capacity(24 + rows.len() * 17 + history.len() * 14);
+    out.extend_from_slice(b"ABK2");
+    out.extend_from_slice(&year(world.tick())?.to_le_bytes());
     out.extend_from_slice(&u16::try_from(names.len()).ok()?.to_le_bytes());
     out.extend_from_slice(&u16::try_from(towns.len()).ok()?.to_le_bytes());
     out.extend_from_slice(&u32::try_from(rows.len()).ok()?.to_le_bytes());
@@ -35,7 +42,7 @@ pub(super) fn snapshot(host: &Host) -> Option<Vec<u8>> {
         if t.id as usize != i + 1 {
             return None;
         }
-        string(&mut out, &host.world.town_name(t.id)?)?;
+        string(&mut out, &world.town_name(t.id)?)?;
     }
     for p in &rows {
         out.extend_from_slice(&p.id.to_le_bytes());
@@ -47,6 +54,27 @@ pub(super) fn snapshot(host: &Host) -> Option<Vec<u8>> {
         out.push(u8::try_from(p.origin).ok()?);
         out.push(u8::try_from(p.home.unwrap_or(0)).ok()?);
         out.push(u8::from(p.born) | (u8::from(p.leader) << 1));
+    }
+    out.extend_from_slice(&u32::try_from(world.tick()).ok()?.to_le_bytes());
+    out.extend_from_slice(&omitted.to_le_bytes());
+    out.extend_from_slice(&u16::try_from(history.len()).ok()?.to_le_bytes());
+    for e in history {
+        // The second ID is a resident for a birth or leadership change,
+        // the source town for migration, and absent for loss.
+        let (kind, subject, related) = match e.change {
+            FamilyChange::Leadership { previous, next } => {
+                (1, next.unwrap_or(0), previous.unwrap_or(0))
+            }
+            FamilyChange::Founded { resident, from } => (2, resident, from),
+            FamilyChange::Landed { resident, from } => (3, resident, from),
+            FamilyChange::Birth { resident, guardian } => (4, resident, guardian.unwrap_or(0)),
+            FamilyChange::Loss { resident } => (5, resident, 0),
+        };
+        out.extend_from_slice(&u32::try_from(e.tick).ok()?.to_le_bytes());
+        out.push(kind);
+        out.push(u8::try_from(e.town).ok()?);
+        out.extend_from_slice(&subject.to_le_bytes());
+        out.extend_from_slice(&related.to_le_bytes());
     }
     Some(out)
 }
@@ -79,11 +107,61 @@ mod tests {
             (680, Some(18))
         );
         assert!(resident(12).lost.is_some());
+        use aetherbox::kinship::FamilyChange;
+        let (omitted, history) = w.family_history().unwrap();
+        assert_eq!(omitted, 0);
+        let founding = history
+            .iter()
+            .find(|e| {
+                e.town == 4
+                    && e.change
+                        == FamilyChange::Founded {
+                            resident: 6,
+                            from: 2,
+                        }
+            })
+            .unwrap();
+        assert!(history.iter().any(|e| e.town == 4
+            && e.tick == founding.tick
+            && e.change
+                == FamilyChange::Leadership {
+                    previous: None,
+                    next: Some(6)
+                }));
+        assert!(history.iter().any(|e| e.tick == 680
+            && e.town == 4
+            && e.change
+                == FamilyChange::Birth {
+                    resident: 22,
+                    guardian: Some(18)
+                }));
+        assert!(history.iter().any(|e| Some(e.tick) == resident(12).lost
+            && e.change == FamilyChange::Loss { resident: 12 }));
+        println!(
+            "Founder at tick {}. {} household events",
+            founding.tick,
+            history.len()
+        );
         let bytes = j.encode();
         let (reopened, replay) = Journal::reopen(&bytes).unwrap();
         assert_eq!(reopened.encode(), bytes);
         assert_eq!(replay.families(), Some(people));
+        assert_eq!(w.family_history(), replay.family_history());
         assert!(w.canonical_bytes().unwrap() == replay.canonical_bytes().unwrap());
+        let snapshot = super::encode(&replay).unwrap();
+        assert_eq!(snapshot, super::encode(&w).unwrap());
+        // Optional cross-language witness for FamilyBookTest. Only a fresh file
+        // is allowed. The production snapshot never touches storage.
+        if let Some(path) = std::env::var_os("AETHERBOX_FAMILY_FIXTURE") {
+            use std::io::Write;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .unwrap()
+                .write_all(&snapshot)
+                .unwrap();
+        }
     }
 
     #[test]
@@ -110,7 +188,7 @@ mod tests {
             }
             let journal = save(p);
             let data = read(p);
-            assert_eq!(&data[..4], b"ABK1");
+            assert_eq!(&data[..4], b"ABK2");
             let word = |i| u16::from_le_bytes([data[i], data[i + 1]]) as usize;
             assert_eq!(word(4), 4);
             let count = u32::from_le_bytes(data[10..14].try_into().unwrap()) as usize;
@@ -118,8 +196,13 @@ mod tests {
             for _ in 0..word(6) + word(8) {
                 offset += 1 + usize::from(data[offset]);
             }
-            assert_eq!(data.len(), offset + 17 * count);
-            let child = data[offset..]
+            let events = offset + 17 * count;
+            assert_eq!(data.len(), events + 10 + 14 * word(events + 8));
+            assert_eq!(&data[events..events + 4], &96u32.to_le_bytes());
+            assert_eq!(&data[events + 4..events + 8], &[0; 4]);
+            assert!(word(events + 8) > 3);
+            assert_eq!(&data[events + 10..events + 16], &[0, 0, 0, 0, 1, 1]);
+            let child = data[offset..events]
                 .chunks_exact(17)
                 .find(|r| r[16] & 1 != 0 && r[15] != 0 && r[4..8] != [0; 4])
                 .expect("a living adopted child");
