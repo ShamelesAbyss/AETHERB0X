@@ -1247,6 +1247,45 @@ pub enum Tap {
     ReplayCapped,
 }
 
+/// The live authority used by one native tap. UI picks can read the same
+/// authoritative world that accepts commits, but cannot obtain mutable
+/// simulation access or substitute an independent preview world.
+pub trait TapOwner {
+    fn world(&self) -> &World;
+    fn commit(
+        &mut self,
+        command: crate::journal::Command,
+    ) -> Result<crate::journal::Receipt, crate::journal::JournalError>;
+    fn advance(&mut self) -> Result<(), crate::journal::JournalError>;
+    fn remaining_ticks(&self) -> u64;
+}
+
+struct PortableTapOwner<'a> {
+    world: &'a mut World,
+    journal: &'a mut crate::journal::Journal,
+}
+
+impl TapOwner for PortableTapOwner<'_> {
+    fn world(&self) -> &World {
+        self.world
+    }
+
+    fn commit(
+        &mut self,
+        command: crate::journal::Command,
+    ) -> Result<crate::journal::Receipt, crate::journal::JournalError> {
+        self.journal.commit(self.world, command)
+    }
+
+    fn advance(&mut self) -> Result<(), crate::journal::JournalError> {
+        self.journal.advance(self.world)
+    }
+
+    fn remaining_ticks(&self) -> u64 {
+        self.journal.replay_ticks_remaining()
+    }
+}
+
 impl WorldUi {
     /// Start with a collapsed tool dock on touch hosts. Categories still
     /// open the same journal-backed tools at the same touch targets.
@@ -1594,8 +1633,7 @@ impl WorldUi {
 
     fn guide_wildlife(
         &mut self,
-        state: &mut World,
-        journal: &mut crate::journal::Journal,
+        owner: &mut dyn TapOwner,
         x: u16,
         y: u16,
     ) -> Tap {
@@ -1607,7 +1645,7 @@ impl WorldUi {
         if let Some(id) = self.guided_wildlife {
             // Rebind the live position on every tap: autonomous motion or
             // natural loss never lets the old tile move another creature.
-            if let Some(actor) = state.bestiary().get(id).filter(|actor| actor.health > 0) {
+            if let Some(actor) = owner.world().bestiary().get(id).filter(|actor| actor.health > 0) {
                 if (actor.x, actor.y) == (x, y) {
                     self.guided_wildlife = None;
                     self.record_outcome(true, "Wildlife guide released");
@@ -1618,7 +1656,7 @@ impl WorldUi {
                     return Tap::Consumed;
                 }
                 let name = actor.kind.label();
-                return match journal.commit(state, Command::Relocate { id, x, y }) {
+                return match owner.commit(Command::Relocate { id, x, y }) {
                     Ok(receipt) => {
                         self.record_outcome(true, format!("Guided {name} #{id} one tile"));
                         Tap::Action(receipt)
@@ -1641,8 +1679,8 @@ impl WorldUi {
             self.record_outcome(false, "That creature is no longer here · tap another standard creature");
             return Tap::Consumed;
         }
-        if let Some(id) = crate::hud::creature_target(state, x, y) {
-            if let Some(actor) = state.bestiary().get(id) {
+        if let Some(id) = crate::hud::creature_target(owner.world(), x, y) {
+            if let Some(actor) = owner.world().bestiary().get(id) {
                 self.guided_wildlife = Some(id);
                 self.record_outcome(
                     true,
@@ -1666,6 +1704,21 @@ impl WorldUi {
         pane: [u16; 2],
         point: [f32; 2],
     ) -> Result<Tap, crate::journal::JournalError> {
+        self.tap_owned(
+            &mut PortableTapOwner { world: state, journal },
+            camera,
+            pane,
+            point,
+        )
+    }
+
+    pub fn tap_owned(
+        &mut self,
+        owner: &mut dyn TapOwner,
+        camera: Camera,
+        pane: [u16; 2],
+        point: [f32; 2],
+    ) -> Result<Tap, crate::journal::JournalError> {
         use crate::{
             hud::{Action, HudCommand, HudHit},
             journal::Command,
@@ -1678,7 +1731,7 @@ impl WorldUi {
         {
             self.last_outcome = None;
         }
-        self.hud.set_awakening_enabled(state.ruleset() == crate::Ruleset::V020);
+        self.hud.set_awakening_enabled(owner.world().ruleset() == crate::Ruleset::V020);
         let hit = self.hud.tap(pane, point[0], point[1]);
         if self.hud.selected() != Action::GuideWildlife {
             self.guided_wildlife = None;
@@ -1686,11 +1739,11 @@ impl WorldUi {
         match hit {
             HudHit::Consumed => return Ok(Tap::Consumed),
             HudHit::Command(HudCommand::NextMigrant) => {
-                self.hud.choose_migrant(state, true);
+                self.hud.choose_migrant(owner.world(), true);
                 return Ok(Tap::Consumed);
             }
             HudHit::Command(HudCommand::SelectMigrant) => {
-                self.hud.choose_migrant(state, false);
+                self.hud.choose_migrant(owner.world(), false);
                 return Ok(Tap::Consumed);
             }
             HudHit::Command(HudCommand::CancelMigrant) => {
@@ -1698,8 +1751,8 @@ impl WorldUi {
                 return Ok(Tap::Consumed);
             }
             HudHit::Command(HudCommand::ConfirmMigrant) => {
-                return match self.hud.confirm_migrant(state) {
-                    Some(command) => journal.commit(state, command).map(Tap::Action),
+                return match self.hud.confirm_migrant(owner.world()) {
+                    Some(command) => owner.commit(command).map(Tap::Action),
                     None => Ok(Tap::Consumed),
                 };
             }
@@ -1708,16 +1761,16 @@ impl WorldUi {
                 return Ok(Tap::Consumed);
             }
             HudHit::Command(HudCommand::ConfirmWardglint) => {
-                return match self.hud.confirm_wardglint(state) {
+                return match self.hud.confirm_wardglint(owner.world()) {
                     Some((request, tiles)) => {
                         use crate::{journal::Receipt, wardglint::Outcome};
-                        let receipt = journal.commit(state, Command::Wardglint(request))?;
+                        let receipt = owner.commit(Command::Wardglint(request))?;
                         if let Receipt::Wardglint(plan) = &receipt {
                             if let Outcome::Hit { victim, amount } = plan.outcome {
                                 if victim == request.hostile && amount > 0 {
                                     self.wardglint_cue = Some(WardglintCue {
                                         tiles,
-                                        tick: state.tick(),
+                                        tick: owner.world().tick(),
                                         started: std::time::Instant::now(),
                                     });
                                 }
@@ -1730,10 +1783,10 @@ impl WorldUi {
             }
             HudHit::Command(HudCommand::Step) => {
                 self.cancel_wardglint();
-                if journal.replay_ticks_remaining() == 0 {
+                if owner.remaining_ticks() == 0 {
                     return Ok(Tap::ReplayCapped);
                 }
-                journal.advance(state)?;
+                owner.advance()?;
                 return Ok(Tap::Stepped);
             }
             HudHit::Command(HudCommand::TogglePause) => {
@@ -1743,8 +1796,8 @@ impl WorldUi {
             HudHit::Command(HudCommand::ToggleCivicExpansion) => {
                 // Toggling future automatic proposals does not affect a
                 // currently traveling lease or request its recall.
-                let receipt =
-                    journal.commit(state, Command::SetCivicExpansion(!state.civic_expansion()))?;
+                let enabled = !owner.world().civic_expansion();
+                let receipt = owner.commit(Command::SetCivicExpansion(enabled))?;
                 if let crate::journal::Receipt::CivicExpansionSet(enabled) = receipt {
                     self.hud.set_civic_expansion_enabled(enabled);
                 }
@@ -1752,14 +1805,14 @@ impl WorldUi {
             }
             HudHit::Command(HudCommand::ToggleAgeCycle) => {
                 self.cancel_wardglint();
-                let enabled = state.age_cycle().is_none();
-                let receipt = journal.commit(state, Command::AgeCycle(enabled))?;
-                self.hud.set_age_cycle_enabled(state.age_cycle().is_some());
+                let enabled = owner.world().age_cycle().is_none();
+                let receipt = owner.commit(Command::AgeCycle(enabled))?;
+                self.hud.set_age_cycle_enabled(owner.world().age_cycle().is_some());
                 return Ok(Tap::Action(receipt));
             }
             HudHit::Command(HudCommand::SetAge(age)) => {
                 self.cancel_wardglint();
-                let receipt = journal.commit(state, Command::Age(age))?;
+                let receipt = owner.commit(Command::Age(age))?;
                 let changed = matches!(receipt, crate::journal::Receipt::Age(true));
                 self.record_outcome(
                     true,
@@ -1773,21 +1826,21 @@ impl WorldUi {
             }
             HudHit::Outside => {}
         }
-        let Some([x, y]) = camera.hit(state.side(), pane, point) else {
+        let Some([x, y]) = camera.hit(owner.world().side(), pane, point) else {
             self.cancel_wardglint();
             return Ok(Tap::Outside);
         };
         let selected = self.hud.selected();
-        if state.ruleset() == crate::Ruleset::V010
+        if owner.world().ruleset() == crate::Ruleset::V010
             && (matches!(
                 selected,
                 Action::MagmaVent
                     | Action::CalamityBurst
                     | Action::Naval(crate::civilizations::VoyagePurpose::Siege)
             ) || (matches!(selected, Action::Drive | Action::ReleaseControl)
-                && crate::hud::drive_target(state, x, y).is_none()
-                && crate::hud::ward_target(state, x, y).is_some_and(|id| {
-                    state.calamities().encounters().iter().any(|encounter| {
+                && crate::hud::drive_target(owner.world(), x, y).is_none()
+                && crate::hud::ward_target(owner.world(), x, y).is_some_and(|id| {
+                    owner.world().calamities().encounters().iter().any(|encounter| {
                         encounter.boss.id == id
                             && encounter.kind == crate::calamities::CalamityKind::Cindercoil
                     })
@@ -1801,10 +1854,10 @@ impl WorldUi {
         }
         let action = match selected {
             Action::Inspect => {
-                self.selected_boss = crate::hud::drive_target(state, x, y);
+                self.selected_boss = crate::hud::drive_target(owner.world(), x, y);
                 self.selected_town = crate::political::select_town(
-                    state.civilizations(),
-                    state.side(),
+                    owner.world().civilizations(),
+                    owner.world().side(),
                     camera,
                     pane,
                     point,
@@ -1830,18 +1883,15 @@ impl WorldUi {
                 tool: crate::Tool::Paint(material),
             },
             Action::Breed => {
-                let Some([parent_a, parent_b]) = self.hud.breeding_tap(state, x, y) else {
+                let Some([parent_a, parent_b]) = self.hud.breeding_tap(owner.world(), x, y) else {
                     return Ok(Tap::Consumed);
                 };
-                let receipt = journal.commit(
-                    state,
-                    Command::Breed {
-                        x,
-                        y,
-                        parent_a,
-                        parent_b,
-                    },
-                );
+                let receipt = owner.commit(Command::Breed {
+                    x,
+                    y,
+                    parent_a,
+                    parent_b,
+                });
                 if receipt.is_ok() {
                     self.hud.finish_breeding();
                 } else {
@@ -1857,7 +1907,7 @@ impl WorldUi {
                     self.record_outcome(false, "Pause the realm before awakening a rooted sprout");
                     return Ok(Tap::Consumed);
                 }
-                let target = state.field().and_then(|field| {
+                let target = owner.world().field().and_then(|field| {
                     let mut here = field.individuals().filter(|actor| actor.tile() == (x, y));
                     let actor = here.next()?;
                     (here.next().is_none() && actor.motion() == FieldMotion::Rooted)
@@ -1867,7 +1917,7 @@ impl WorldUi {
                     self.record_outcome(false, "Awaken grove: tap one dormant rooted sprout");
                     return Ok(Tap::Consumed);
                 };
-                match journal.commit(state, Command::AwakenGrove { id, x, y }) {
+                match owner.commit(Command::AwakenGrove { id, x, y }) {
                     Ok(receipt @ Receipt::GroveAwakened { vegetation_spent, .. }) => {
                         self.record_outcome(true, format!(
                             "Grove awakened · {vegetation_spent} vegetation used"
@@ -1900,18 +1950,18 @@ impl WorldUi {
                     y,
                     entry: choice.entry(),
                     stage: choice.stage(),
-                    design: choice.design(state.seed(), state.tick(), x, y),
+                    design: choice.design(owner.world().seed(), owner.world().tick(), x, y),
                 }
             }
             Action::SpawnExotic(recipe) => Command::SpawnExotic { recipe, x, y },
             Action::Uplift => {
-                let Some(id) = crate::hud::uplift_target(state, x, y) else {
+                let Some(id) = crate::hud::uplift_target(owner.world(), x, y) else {
                     return Ok(Tap::Outside);
                 };
                 Command::Uplift { id, x, y }
             }
             Action::Rune(rule, stamp) => {
-                let Some((origin, size)) = crate::hud::rune_window(state.side(), x, y) else {
+                let Some((origin, size)) = crate::hud::rune_window(owner.world().side(), x, y) else {
                     return Ok(Tap::Outside);
                 };
                 Command::SeedRunes {
@@ -1935,8 +1985,7 @@ impl WorldUi {
             Action::Siltweave => {
                 use crate::journal::{JournalError, Receipt};
                 use crate::siltweave::SiltweaveError;
-                return match journal
-                    .commit(state, Command::Siltweave(self.hud.siltweave_spec(x, y)))
+                return match owner.commit(Command::Siltweave(self.hud.siltweave_spec(x, y)))
                 {
                     Ok(Receipt::SiltweaveSettled(report)) => {
                         self.hud.set_silt_status(Ok(report));
@@ -1951,16 +2000,16 @@ impl WorldUi {
             }
             Action::Aethermire => Command::Aethermire { x, y },
             Action::ShepherdPull => Command::ShepherdPull { x, y },
-            Action::GuideWildlife => return Ok(self.guide_wildlife(state, journal, x, y)),
+            Action::GuideWildlife => return Ok(self.guide_wildlife(owner, x, y)),
             Action::RuneOfChance => Command::RuneOfChance { x, y },
             Action::Diplomacy(_) => {
                 use crate::hud::DiplomacyTap;
-                return match self.hud.diplomacy_tap(state, x, y) {
+                return match self.hud.diplomacy_tap(owner.world(), x, y) {
                     DiplomacyTap::Inactive | DiplomacyTap::MissingTown => Ok(Tap::Outside),
                     DiplomacyTap::Origin(_) => Ok(Tap::Consumed),
                     DiplomacyTap::Destination { decree, a, b } => {
                         let receipt =
-                            journal.commit(state, Command::Decree { a, b, kind: decree })?;
+                            owner.commit(Command::Decree { a, b, kind: decree })?;
                         self.hud.finish_diplomacy();
                         Ok(Tap::Action(receipt))
                     }
@@ -1968,34 +2017,31 @@ impl WorldUi {
             }
             Action::Caravan => {
                 use crate::hud::CaravanTap;
-                return match self.hud.caravan_tap(state, x, y) {
+                return match self.hud.caravan_tap(owner.world(), x, y) {
                     CaravanTap::Inactive | CaravanTap::MissingTown => Ok(Tap::Outside),
                     CaravanTap::Origin(_) => Ok(Tap::Consumed),
                     CaravanTap::Destination {
                         origin,
                         destination,
                     } => {
-                        let receipt = journal.commit(
-                            state,
-                            Command::LandCaravan {
-                                origin,
-                                destination,
-                            },
-                        )?;
+                        let receipt = owner.commit(Command::LandCaravan {
+                            origin,
+                            destination,
+                        })?;
                         self.hud.finish_naval();
                         Ok(Tap::Action(receipt))
                     }
                 };
             }
             Action::BuildFootbridge(_) => {
-                let Some(spec) = self.hud.footbridge_spec(state, x, y) else {
+                let Some(spec) = self.hud.footbridge_spec(owner.world(), x, y) else {
                     return Ok(Tap::Outside);
                 };
                 Command::BuildFootbridge(spec)
             }
             Action::BridgeCaravan => {
                 use crate::hud::BridgeCaravanTap;
-                return match self.hud.bridge_caravan_tap(state, x, y) {
+                return match self.hud.bridge_caravan_tap(owner.world(), x, y) {
                     BridgeCaravanTap::Inactive
                     | BridgeCaravanTap::MissingBridge
                     | BridgeCaravanTap::MissingTown => Ok(Tap::Outside),
@@ -2005,28 +2051,25 @@ impl WorldUi {
                         destination,
                         bridge,
                     } => {
-                        let receipt = journal.commit(
-                            state,
-                            Command::BridgeCaravan {
-                                origin,
-                                destination,
-                                bridge,
-                            },
-                        )?;
+                        let receipt = owner.commit(Command::BridgeCaravan {
+                            origin,
+                            destination,
+                            bridge,
+                        })?;
                         self.hud.finish_bridge_caravan();
                         Ok(Tap::Action(receipt))
                     }
                 };
             }
             Action::RecallCaravan => {
-                let Some(id) = crate::hud::caravan_target(state, x, y) else {
+                let Some(id) = crate::hud::caravan_target(owner.world(), x, y) else {
                     return Ok(Tap::Outside);
                 };
                 Command::CancelLandCaravan(id)
             }
             Action::Naval(_) => {
                 use crate::{civilizations::VoyagePurpose, hud::NavalTap};
-                return match self.hud.naval_tap(state, x, y) {
+                return match self.hud.naval_tap(owner.world(), x, y) {
                     NavalTap::Inactive | NavalTap::MissingTown => Ok(Tap::Outside),
                     NavalTap::Origin(_) => Ok(Tap::Consumed),
                     NavalTap::Destination {
@@ -2052,7 +2095,7 @@ impl WorldUi {
                                 destination,
                             },
                         };
-                        let receipt = journal.commit(state, command)?;
+                        let receipt = owner.commit(command)?;
                         self.hud.finish_naval();
                         Ok(Tap::Action(receipt))
                     }
@@ -2060,32 +2103,32 @@ impl WorldUi {
             }
             Action::SendSettlers(culture) => Command::SendSettlers { x, y, culture },
             Action::Wardglint => {
-                self.hud.wardglint_tile(state, x, y);
+                self.hud.wardglint_tile(owner.world(), x, y);
                 return Ok(Tap::Consumed);
             }
             Action::Fortify => {
-                let Some(town) = crate::hud::town_target(state, x, y) else {
+                let Some(town) = crate::hud::town_target(owner.world(), x, y) else {
                     return Ok(Tap::Outside);
                 };
                 Command::Fortify(town)
             }
             Action::PlantCrop => {
-                let Some(town) = crate::hud::crop_town_target(state, x, y) else {
+                let Some(town) = crate::hud::crop_town_target(owner.world(), x, y) else {
                     return Ok(Tap::Outside);
                 };
                 Command::PlantCrop { town, x, y }
             }
             Action::MigrateWorker | Action::RecallMigrant => {
-                self.hud.migrant_tile(state, x, y);
+                self.hud.migrant_tile(owner.world(), x, y);
                 return Ok(Tap::Consumed);
             }
             Action::AssignFarmhand => {
-                let Some((town, plot)) = crate::hud::farmhand_plot_pick(state, x, y) else {
+                let Some((town, plot)) = crate::hud::farmhand_plot_pick(owner.world(), x, y) else {
                     self.hud
                         .farmhand_feedback(None, Some("Farmhand: Tap one owned crop plot."));
                     return Ok(Tap::Consumed);
                 };
-                return match journal.commit(state, Command::AssignFarmhand(plot)) {
+                return match owner.commit(Command::AssignFarmhand(plot)) {
                     Ok(receipt) => {
                         self.hud.farmhand_feedback(Some(town), None);
                         Ok(Tap::Action(receipt))
@@ -2106,17 +2149,17 @@ impl WorldUi {
                 };
             }
             Action::ClearFarmhand => {
-                let Some(town) = crate::hud::farmhand_town_pick(state, x, y) else {
+                let Some(town) = crate::hud::farmhand_town_pick(owner.world(), x, y) else {
                     self.hud
                         .farmhand_feedback(None, Some("Farmhand: Tap an ordered town center."));
                     return Ok(Tap::Consumed);
                 };
-                let receipt = journal.commit(state, Command::ClearFarmhand(town))?;
+                let receipt = owner.commit(Command::ClearFarmhand(town))?;
                 self.hud.farmhand_feedback(Some(town), None);
                 return Ok(Tap::Action(receipt));
             }
             Action::HarvestCrop => {
-                let Some(id) = crate::hud::crop_target(state, x, y) else {
+                let Some(id) = crate::hud::crop_target(owner.world(), x, y) else {
                     return Ok(Tap::Outside);
                 };
                 Command::HarvestCrop(id)
@@ -2124,20 +2167,20 @@ impl WorldUi {
             Action::Found(culture) => Command::Found { x, y, culture },
             Action::Summon(kind) => Command::Summon { kind, x, y },
             Action::Ward => {
-                let Some(id) = crate::hud::ward_target(state, x, y) else {
+                let Some(id) = crate::hud::ward_target(owner.world(), x, y) else {
                     return Ok(Tap::Outside);
                 };
                 Command::Ward { id, x, y }
             }
             Action::Drive => {
-                if let Some(id) = crate::hud::drive_target(state, x, y) {
+                if let Some(id) = crate::hud::drive_target(owner.world(), x, y) {
                     self.selected_boss = Some(id);
                     Command::DriveCalamity { id, dx: 0, dy: 0 }
                 } else {
                     let Some(id) = self.selected_boss else {
                         return Ok(Tap::Outside);
                     };
-                    let Some(boss) = state
+                    let Some(boss) = owner.world()
                         .calamities()
                         .encounters()
                         .iter()
@@ -2163,7 +2206,7 @@ impl WorldUi {
             Action::ReleaseControl => {
                 let Some(id) = self
                     .selected_boss
-                    .or_else(|| crate::hud::drive_target(state, x, y))
+                    .or_else(|| crate::hud::drive_target(owner.world(), x, y))
                 else {
                     self.record_outcome(false, "Release boss rejected: no calamity selected");
                     return Ok(Tap::Outside);
@@ -2188,12 +2231,12 @@ impl WorldUi {
             Action::CalamityBurst => {
                 let Some(id) = self
                     .selected_boss
-                    .or_else(|| crate::hud::drive_target(state, x, y))
+                    .or_else(|| crate::hud::drive_target(owner.world(), x, y))
                 else {
                     self.record_outcome(false, "Calamity burst rejected: possess a calamity first");
                     return Ok(Tap::Outside);
                 };
-                let Some(enc) = state
+                let Some(enc) = owner.world()
                     .calamities()
                     .encounters()
                     .iter()
@@ -2217,7 +2260,7 @@ impl WorldUi {
                 Command::CalamityBurst { id, dx, dy }
             }
             Action::EditTrait(slot) => {
-                let Some(id) = crate::hud::creature_target(state, x, y) else {
+                let Some(id) = crate::hud::creature_target(owner.world(), x, y) else {
                     return Ok(Tap::Outside);
                 };
                 Command::Trait {
@@ -2227,13 +2270,13 @@ impl WorldUi {
                 }
             }
             Action::Afflict(effect) => {
-                let Some(id) = crate::hud::creature_target(state, x, y) else {
+                let Some(id) = crate::hud::creature_target(owner.world(), x, y) else {
                     return Ok(Tap::Outside);
                 };
                 Command::Affliction { id, effect }
             }
         };
-        match journal.commit(state, action) {
+        match owner.commit(action) {
             Ok(receipt) => {
                 let summary = match receipt {
                     crate::journal::Receipt::MagmaVent(r) => {
@@ -2293,6 +2336,118 @@ mod citizen_projection_tests {
         ui.append_skyfront_aim(south, 64, camera, pane, 20, &mut out);
         assert!(!out.is_empty() && out.len() < 14);
         assert!(out.iter().all(|q| q.y1 <= ui.hud.backing_top(pane)));
+    }
+
+    #[test]
+    fn tap_owned_routes_real_commits_and_ticks_with_exact_portable_parity() {
+        use crate::{
+            hud::{Action, Category, Hud, HudCommand, HudHit},
+            journal::{Command, Journal, JournalError, Receipt},
+            powers::Power,
+            soundscape::EventKind,
+            Preset, Ruleset,
+        };
+
+        struct ObservedOwner<'a> {
+            portable: PortableTapOwner<'a>,
+            commands: Vec<Command>,
+            steps: usize,
+        }
+        impl TapOwner for ObservedOwner<'_> {
+            fn world(&self) -> &World {
+                self.portable.world()
+            }
+            fn commit(&mut self, command: Command) -> Result<Receipt, JournalError> {
+                self.commands.push(command);
+                self.portable.commit(command)
+            }
+            fn advance(&mut self) -> Result<(), JournalError> {
+                self.steps += 1;
+                self.portable.advance()
+            }
+            fn remaining_ticks(&self) -> u64 {
+                self.portable.remaining_ticks()
+            }
+        }
+
+        let pane = [540, 720];
+        let camera = Camera::fit(64, pane);
+        let origin = camera.origin(pane);
+        let pitch = camera.pitch();
+        let target = [origin[0] + 24.5 * pitch, origin[1] + 20.5 * pitch];
+        let control = |hud: Hud, want| {
+            for y in (400..720).step_by(2) {
+                for x in (6..534).step_by(4) {
+                    let p = [x as f32, y as f32];
+                    let mut probe = hud;
+                    if probe.tap(pane, p[0], p[1]) == HudHit::Command(want) {
+                        return p;
+                    }
+                }
+            }
+            panic!("control {want:?} not reachable");
+        };
+        for ruleset in [Ruleset::V010, Ruleset::V020] {
+            let mut old_world = World::new_with_ruleset(4507, Preset::BoxWorld, 64, ruleset).unwrap();
+            let mut old_journal = Journal::new_with_ruleset(4507, Preset::BoxWorld, 64, ruleset).unwrap();
+            let mut world = World::new_with_ruleset(4507, Preset::BoxWorld, 64, ruleset).unwrap();
+            let mut journal = Journal::new_with_ruleset(4507, Preset::BoxWorld, 64, ruleset).unwrap();
+            let mut owned = ObservedOwner {
+                portable: PortableTapOwner { world: &mut world, journal: &mut journal },
+                commands: Vec::new(),
+                steps: 0,
+            };
+            let mut before_ui = WorldUi::compact();
+            let mut owned_ui = WorldUi::compact();
+            let weather = before_ui.hud.category_center(pane, Category::Weather).unwrap();
+            assert_eq!(before_ui.tap(&mut old_world, &mut old_journal, camera, pane, weather).unwrap(),
+                Tap::Consumed);
+            assert_eq!(owned_ui.tap_owned(&mut owned, camera, pane, weather).unwrap(), Tap::Consumed);
+            let rain = before_ui.hud.action_center(pane, Action::Power(Power::RainHalo)).unwrap();
+            assert_eq!(before_ui.tap(&mut old_world, &mut old_journal, camera, pane, rain).unwrap(),
+                Tap::Consumed);
+            assert_eq!(owned_ui.tap_owned(&mut owned, camera, pane, rain).unwrap(), Tap::Consumed);
+            assert!(owned.commands.is_empty());
+            let baseline = before_ui.tap(&mut old_world, &mut old_journal, camera, pane, target).unwrap();
+            assert!(matches!(baseline, Tap::Action(Receipt::Power(r)) if r.changed > 0));
+            assert_eq!(owned_ui.tap_owned(&mut owned, camera, pane, target).unwrap(), baseline);
+            assert_eq!(owned.commands.len(), 1);
+            assert!(matches!(
+                owned.commands[0],
+                Command::Power { x: 24, y: 20, power: Power::RainHalo, brush: None, .. }
+            ));
+            let a = before_ui.last_outcome().unwrap();
+            let b = owned_ui.last_outcome().unwrap();
+            assert_eq!((&a.summary, a.accepted), (&b.summary, b.accepted));
+            let event_identity = |w: &mut World| w.take_sound_events().into_iter()
+                .map(|e| (e.id, e.kind, e.pan.to_bits(), e.at_ms)).collect::<Vec<_>>();
+            let original = event_identity(&mut old_world);
+            assert!(original.iter().any(|e| e.1 == EventKind::Water));
+            assert_eq!(event_identity(owned.portable.world), original);
+
+            let inspect = before_ui.hud.category_center(pane, Category::Inspect).unwrap();
+            before_ui.tap(&mut old_world, &mut old_journal, camera, pane, inspect).unwrap();
+            owned_ui.tap_owned(&mut owned, camera, pane, inspect).unwrap();
+            for (want, expected) in [
+                (HudCommand::TogglePause, Tap::Paused(false)),
+                (HudCommand::Step, Tap::Stepped),
+                (HudCommand::TogglePause, Tap::Paused(true)),
+            ] {
+                let button = control(before_ui.hud, want);
+                assert_eq!(before_ui.tap(&mut old_world, &mut old_journal, camera, pane, button).unwrap(),
+                    expected);
+                assert_eq!(owned_ui.tap_owned(&mut owned, camera, pane, button).unwrap(), expected);
+            }
+            assert_eq!(owned.steps, 1);
+            assert_eq!(owned.commands.len(), 1);
+            assert_eq!(owned.world().tick(), 1);
+            assert_eq!(owned.portable.journal.encode(), old_journal.encode());
+            let canonical = owned.world().canonical_bytes().unwrap();
+            assert_eq!(canonical, old_world.canonical_bytes().unwrap());
+            let (cold_j, cold_w) = Journal::reopen(&old_journal.encode()).unwrap();
+            assert_eq!(cold_j.encode(), old_journal.encode());
+            assert_eq!(cold_w.canonical_bytes().unwrap(), canonical);
+        }
     }
 
     #[test]
