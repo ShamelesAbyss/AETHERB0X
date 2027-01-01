@@ -6,6 +6,14 @@ import com.shamelessabyss.aetherbox.WorldActivity.FirstLightHint;
 /** Host JVM regression. The nested hint class has no Android or JNI dependencies. */
 public final class FirstLightHintTest {
     public static void main(String[] args) {
+        for (String text : new String[]{"Rivetkin goblins founded Brasshollow",
+                "Rivetkin goblins set out northeast of Sunford", "Recall requested · Len back to Sunford"}) {
+            assert FirstLightHint.statusLine("OK: " + text).equals(text);
+            assert FirstLightHint.statusLine(text).equals(text);
+        }
+        for (String original : new String[]{"REJECTED: blocked", "World saved", "A note · OK: unchanged"}) {
+            assert FirstLightHint.statusLine(original).equals(original);
+        }
         String welcome = FirstLightHint.WELCOME;
         assert welcome.contains("Press Play");
         assert FirstLightHint.afterPlayback(welcome, false).equals(welcome);

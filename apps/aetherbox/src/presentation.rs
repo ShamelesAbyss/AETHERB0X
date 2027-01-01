@@ -4222,7 +4222,7 @@ mod migrate_hud_tests {
         let town = world.town_name(paid.id).unwrap();
         assert_eq!(
             ui.last_outcome().unwrap().summary,
-            format!("{name} set out from {town} for ({}, {})", destination.0, destination.1)
+            format!("{name} set out for land east of {town}")
         );
         assert_eq!((stock.food - paid.food, stock.wood - paid.wood), (8, 4));
         assert_eq!(stock.residents, paid.residents);

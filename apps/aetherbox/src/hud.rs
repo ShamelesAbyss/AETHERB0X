@@ -6017,7 +6017,7 @@ mod living_bestiary_normal_world_tests {
                 if matches!(action, Action::Found(_)) {
                     assert_eq!(text.summary, "Rivetkin goblins founded Brasswash");
                 } else {
-                    assert_eq!(text.summary, "Rivetkin goblins set out from (31, 33)");
+                    assert_eq!(text.summary, "Rivetkin goblins set out near the center");
                     assert!(w.civilizations().towns().is_empty());
                 }
                 for _ in 0..8 {

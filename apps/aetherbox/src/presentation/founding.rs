@@ -32,6 +32,57 @@ pub(super) fn founded(world: &World, id: u32) -> String {
     }
 }
 
+type Tile = (u16, u16);
+
+// Map north is up. Small differences on the shorter axis should not turn a
+// nearly horizontal or vertical bearing into a diagonal.
+fn bearing(from: Tile, to: Tile) -> Option<&'static str> {
+    let dx = i32::from(to.0) - i32::from(from.0);
+    let dy = i32::from(to.1) - i32::from(from.1);
+    match (dx, dy) {
+        (0, 0) => None,
+        _ if dx.abs() > 2 * dy.abs() => Some(if dx > 0 { "east" } else { "west" }),
+        _ if dy.abs() > 2 * dx.abs() => Some(if dy > 0 { "south" } else { "north" }),
+        _ => Some(match (dx > 0, dy > 0) {
+            (true, true) => "southeast",
+            (true, false) => "northeast",
+            (false, true) => "southwest",
+            (false, false) => "northwest",
+        }),
+    }
+}
+
+fn starting_place(world: &World, tile: Tile) -> String {
+    // Free parties have no sponsor. A nearby occupied hall is a landmark
+    // only, even if it belongs to the same culture.
+    let nearest = world
+        .civilizations()
+        .towns()
+        .iter()
+        .filter(|t| t.residents > 0)
+        .min_by_key(|t| {
+            let x = u64::from(t.x.abs_diff(tile.0));
+            let y = u64::from(t.y.abs_diff(tile.1));
+            (x * x + y * y, t.id)
+        });
+    if let Some(t) = nearest {
+        if let Some(name) = world.town_name(t.id) {
+            return match bearing((t.x, t.y), tile) {
+                Some(way) => format!("{way} of {name}"),
+                None => format!("at {name}"),
+            };
+        }
+    }
+    let mid = world.side() / 2;
+    if tile.0.abs_diff(mid).max(tile.1.abs_diff(mid)) <= world.side() / 6 {
+        return "near the center".into();
+    }
+    match bearing((mid, mid), tile) {
+        Some(way) => format!("in the {way}"),
+        None => "near the center".into(),
+    }
+}
+
 pub(super) fn settlers(world: &World, id: u64) -> String {
     let Some(party) = world
         .settlers()
@@ -39,8 +90,16 @@ pub(super) fn settlers(world: &World, id: u64) -> String {
     else {
         return "Settlers dispatched".into();
     };
-    let (x, y) = party.tile();
-    format!("{} set out from ({x}, {y})", people(world, party.culture()))
+    let start = party
+        .path()
+        .first()
+        .copied()
+        .unwrap_or_else(|| party.tile());
+    format!(
+        "{} set out {}",
+        people(world, party.culture()),
+        starting_place(world, start)
+    )
 }
 
 pub(super) fn migrant(world: &World, lease: u32, recall: bool) -> String {
@@ -68,8 +127,10 @@ pub(super) fn migrant(world: &World, lease: u32, recall: bool) -> String {
     if recall {
         format!("Recall requested · {worker} back to {home}")
     } else {
-        let (x, y) = e.destination;
-        format!("{worker} set out from {home} for ({x}, {y})")
+        match bearing(e.origin, e.destination) {
+            Some(way) => format!("{worker} set out for land {way} of {home}"),
+            None => format!("{worker} set out from {home}"),
+        }
     }
 }
 
@@ -80,6 +141,39 @@ mod tests {
         journal::{Command, Journal, Receipt},
         Preset,
     };
+
+    #[test]
+    fn landmarks_describe_the_real_departure_without_conferring_ownership() {
+        let mut w = World::new_dominion(9181, Preset::Watershed, 64, false, true).unwrap();
+        assert_eq!(starting_place(&w, (31, 33)), "near the center");
+        assert_eq!(starting_place(&w, (60, 56)), "in the southeast");
+        assert_eq!(starting_place(&w, (32, 0)), "in the north");
+        let mut j = Journal::new_dominion(9181, Preset::Watershed, 64, false, true).unwrap();
+        for (culture, x, y) in [
+            (Culture::Verdant, 16, 19),
+            (Culture::Stonekin, 48, 48),
+            (Culture::Emberborn, 48, 16),
+            (Culture::Dawnfolk, 16, 45),
+        ] {
+            j.commit(&mut w, Command::Found { culture, x, y }).unwrap();
+        }
+        assert_eq!(starting_place(&w, (16, 45)), "at Sunford");
+        assert_eq!(starting_place(&w, (48, 28)), "south of Ashstead");
+        assert_eq!(starting_place(&w, (30, 19)), "east of Willowwash");
+        let send = Command::SendSettlers {
+            culture: Culture::Rivetkin,
+            x: 31,
+            y: 33,
+        };
+        let Receipt::Settlers(id) = j.commit(&mut w, send).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            settlers(&w, id),
+            "Rivetkin goblins set out northeast of Sunford"
+        );
+        assert_eq!(w.civilizations().towns().len(), 4);
+    }
 
     #[test]
     fn messages_use_the_committed_founder_without_changing_the_save() {

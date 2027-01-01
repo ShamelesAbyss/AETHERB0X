@@ -2223,7 +2223,7 @@ mod tests {
         fn goblin_tools_export_the_named_town_or_dispatch_once() {
             for (pages, column, expected, towns) in [
                 (4, 230., "OK: Rivetkin goblins founded Brasshollow", 5),
-                (5, 80., "OK: Rivetkin goblins set out from (31, 33)", 4),
+                (5, 80., "OK: Rivetkin goblins set out northeast of Sunford", 4),
             ] {
                 let raw = ab_android_create_sized(9181, 0x2709, false, 64);
                 assert!(!raw.is_null());
