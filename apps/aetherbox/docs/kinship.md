@@ -4,7 +4,25 @@
 
 ## Replaying three generations
 
-The Android host test starts First Light at seed **9181**, size **64 × 64**. It commits `SetCivicExpansion(false)` after 120 ticks and `SetCivicExpansion(true)` after 640 ticks. All other changes follow from the simulation.
+From `apps/aetherbox`, give the example a new directory name. It creates two ordinary ABJ8 backups. Both start from the same recorded First Light opening on seed **9181**, size **64 × 64**, through tick 120.
+
+```sh
+cargo run --release --locked --offline -j 2 --example three_generations -- kin-demo
+```
+
+1. Import `kin-demo/three-generations.abj` with **World → Import world backup as new slot**. Import leaves the current world open. Choose **World → Load saved world** and open the new Watershed realm. Keep it paused at tick 680, in civic year 22.
+2. Open **Menu → Chronicle → People → Explore families**. Select **Krag Irondelve #6**. Find **Thorn Slate #22** under **Grandchild via #18**. Open Thorn’s record and choose the guardian **Krag Slate #18** to walk back up the family.
+3. Choose **Everyone** and open **Hilda Irondelve #5**. Her adopted child **Boric Slate #12** still has a record after death. Select any living relative and use **Follow** to find them on the map.
+4. Note the first realm’s short ID, then import and load `kin-demo/continuous-expansion.abj`. Both slots show Watershed and seed 9181. Compare Krag Irondelve’s descendants in the two registers. Worker numbers identify individuals within a single history and can refer to different births after the histories diverge.
+
+The three-generation run commits `SetCivicExpansion(false)` after 120 ticks and `SetCivicExpansion(true)` after 640 ticks. The simulation keeps running throughout. The other run leaves expansion on. The example reads both files back and checks the journal bytes, canonical state, Chronicle and family register against the live simulations.
+
+| History at tick 680 | Towns founded | Living | Lost | Adoptions | Grandchildren | ABJ8 bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Expansion paused and resumed | 7 | 21 | 1 | 13 | 1 | 992 |
+| Continuous expansion | 12 | 44 | 1 | 14 | 0 | 928 |
+
+The smaller population has the longer family line. Krag Slate was 584 ticks old when Thorn arrived, past the 512-tick threshold for adoption. The continuous run had reached its last birth by tick 384, while every first-generation child was still too young to adopt.
 
 | Resident | Recorded history by tick 680 |
 | --- | --- |
@@ -13,7 +31,7 @@ The Android host test starts First Light at seed **9181**, size **64 × 64**. It
 | Thorn Slate #22 | Born at tick 680, adopted by #18 |
 | Boric Slate #12 | Adopted by Hilda Irondelve #5, retained after death |
 
-With expansion left on, the same seed produced nine founders at tick zero and ten adoptions by tick 96. The first two adoptions occurred at tick 8. Brial Briar #1 welcomed Syla Briar #10 in Willowwash. The uninterrupted run reached 45 records, 14 adoptions and one loss by tick 384, with no grandchildren through tick 4096. The timings of new settlements and births matter.
+Both histories start with nine founders. The first two adoptions occurred at tick 8. Brial Briar #1 welcomed Syla Briar #10 in Willowwash. The uninterrupted run reached 45 records, 14 adoptions and one loss by tick 384, with no grandchildren through tick 4096.
 
 ## Identity and storage
 
