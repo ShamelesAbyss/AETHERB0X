@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Top-down frontier projection. Every roof, field and street depends on a
 //! current simulation record. No inference from town radius or population.
+use super::architecture;
 use crate::{
-    civilizations::{BuildStage, Cargo, CivicBuilding, CivicBuildingKind, CivicRole, Culture, Job},
+    civilizations::{BuildStage, Cargo, CivicBuilding, CivicBuildingKind, CivicRole, Culture, Job, SettlementStage},
     studio::StudioFrame as F,
     studio_view::StudioOverlay,
     view::Camera,
@@ -109,7 +110,14 @@ pub(super) fn hash(x: u16, y: u16) -> u32 {
     let c = (b ^ (b >> 15)).wrapping_mul(0x846ca68b);
     c ^ (c >> 16)
 }
-fn roof(site: CivicBuilding, culture: Culture, in_use: bool, fortified: bool) -> F {
+fn building_id(site: CivicBuilding) -> u64 {
+    if site.kind == CivicBuildingKind::Hall {
+        (2u64 << 60) | u64::from(site.town)
+    } else {
+        (12u64 << 60) | (u64::from(site.y) << 16) | u64::from(site.x)
+    }
+}
+fn roof(site: CivicBuilding, culture: Culture, in_use: bool, fortified: bool, style: u32) -> F {
     if !in_use {
         return F::Ruin;
     }
@@ -122,7 +130,7 @@ fn roof(site: CivicBuilding, culture: Culture, in_use: bool, fortified: bool) ->
             let v = match site.kind {
                 CivicBuildingKind::Hall => 0,
                 CivicBuildingKind::House => {
-                    1 + ((hash(site.x, site.y) ^ site.ordinal) % 3) as usize
+                    1 + ((style ^ site.ordinal) % 3) as usize
                 }
             };
             F::ALL[F::DawnHall as usize + 4 * culture as usize + v]
@@ -175,21 +183,24 @@ pub(super) fn townscape(
         };
         let occupied = civ.population(site.town) > 0;
         let hall = site.kind == CivicBuildingKind::Hall;
-        let h = hash(site.x, site.y);
-        let frame = roof(site, culture, occupied, fort);
-        let (size, id) = if hall {
-            (
-                (10. / pitch).clamp(1.57, 4.8),
-                (2u64 << 60) | u64::from(site.town),
-            )
+        let h = architecture::style(state.seed(), site.x, site.y);
+        let frame = roof(site, culture, occupied, fort, h);
+        let id = building_id(site);
+        let size = if hall {
+            let tier = state.industry().tier(site.town);
+            let scale = match civ.town_stage(site.town, tier) {
+                Some(SettlementStage::Stronghold) => 1.85,
+                Some(SettlementStage::Town) => 1.65,
+                Some(SettlementStage::Hamlet) => 1.54,
+                _ => 1.45,
+            };
+            (10. / pitch).clamp(scale, 4.8)
         } else {
             let height = 1.08 + ((h >> 12) & 15) as f32 * 0.008;
-            (
-                (3.5 / pitch).clamp(height, 1.75),
-                (12u64 << 60) | (u64::from(site.y) << 16) | u64::from(site.x),
-            )
+            (3.5 / pitch).clamp(height, 1.75)
         };
-        let shade = 0.90 + ((h >> 22) & 15) as f32 * 0.006;
+        let lit = hall || site.stage.is_some() || civ.occupancy(site.town, site.ordinal).is_some_and(|(people, _)| people > 0);
+        let cell = state.cell(site.x, site.y);
         out.push(StudioOverlay {
             frame,
             motion: None,
@@ -198,7 +209,7 @@ pub(super) fn townscape(
             feet: [f32::from(site.x) + 0.5, f32::from(site.y) + 0.88],
             size_tiles: size,
             facing_left: false,
-            tint: [1., shade, (shade * shade).max(0.85), 1.],
+            tint: architecture::climate(cell, h, lit && occupied),
             stable_id: id,
         });
         // Chimney positions correspond to the roof variant. A cold hearth
@@ -208,10 +219,9 @@ pub(super) fn townscape(
             && site.stage.is_none()
             && !hall
             && !matches!(culture, Culture::Mycelial | Culture::Verdant)
+            && lit
             && h % 4 == 1
-            && state
-                .cell(site.x, site.y)
-                .is_some_and(|c| !c.burning && c.water_mu == 0)
+            && cell.is_some_and(|c| !c.burning && c.water_mu == 0)
         {
             let v = ((frame as usize - F::DawnHall as usize) % 4) - 1;
             let rise = (((state.tick() % 24) as f32 + progress + (h % 24) as f32) / 24.).fract();
@@ -260,6 +270,7 @@ pub(crate) struct Streets {
     pub surface_phase: f32,
     pub ground: BTreeMap<Tile, (F, f32)>,
     pub roofs: BTreeSet<Tile>,
+    pub architecture: BTreeMap<u64, architecture::Detail>,
     pub gear: BTreeMap<u64, Gear>,
     pub uniforms: BTreeMap<u64, super::figures::Look>,
 }
@@ -312,12 +323,14 @@ impl Streets {
                 }
             }
         }
-        streets.roofs.extend(
-            civ.buildings()
-                .iter()
-                .filter(|s| window.sees(s.x, s.y))
-                .map(|s| (s.x, s.y)),
-        );
+        for &b in civ.buildings().iter().filter(|s| window.sees(s.x, s.y)) {
+            streets.roofs.insert((b.x, b.y));
+            if window.pitch >= 12. && (b.kind == CivicBuildingKind::Hall || b.stage.is_some()) {
+                if let Some(details) = architecture::Detail::at(state, b) {
+                    streets.architecture.insert(building_id(b), details);
+                }
+            }
+        }
         // Crop the carried good from its existing atlas art. A worker with an
         // assigned gathering trip has no payload until delivery actually starts.
         if window.pitch >= 16. {
@@ -395,7 +408,7 @@ impl Streets {
             }
         }
         for (tile, (mask, n)) in lanes {
-            let wear = 0.20 + f32::from(n.min(8)) * 0.10;
+            let wear = 0.17 + f32::from(n.min(12)) * 0.068;
             streets
                 .ground
                 .insert(tile, (F::ALL[F::Lane1 as usize + mask - 1], wear));
@@ -570,9 +583,9 @@ mod tests {
             stage: None,
             ordinal: 0,
         };
-        assert_eq!(roof(b, Culture::Dawnfolk, false, true), F::Ruin);
-        assert_eq!(roof(b, Culture::Dawnfolk, true, true), F::Citadel);
-        assert_eq!(roof(b, Culture::Verdant, true, false), F::LeafHall);
+        assert_eq!(roof(b, Culture::Dawnfolk, false, true, 0), F::Ruin);
+        assert_eq!(roof(b, Culture::Dawnfolk, true, true, 0), F::Citadel);
+        assert_eq!(roof(b, Culture::Verdant, true, false, 0), F::LeafHall);
         b.kind = CivicBuildingKind::House;
         for (stage, frame) in [
             (BuildStage::Foundation, F::StonePad),
@@ -580,7 +593,7 @@ mod tests {
             (BuildStage::Finishing, F::RoofFrame),
         ] {
             b.stage = Some(stage);
-            assert_eq!(roof(b, Culture::Stonekin, true, true), frame);
+            assert_eq!(roof(b, Culture::Stonekin, true, true, 0), frame);
         }
     }
 }
