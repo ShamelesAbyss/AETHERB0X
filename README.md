@@ -1,7 +1,8 @@
 <h1 align="center">AETHERB0X</h1>
-<p align="center"><b>Pandæmonium · Android · Vulkan</b><br>Follow a courier. Witness a forbidden rite. Watch old enemies come to each other’s aid.</p>
+<p align="center"><b>Dominion · Android · Vulkan</b><br>Follow four founding courts from their first harvest to the battle for a river crossing.</p>
 <p align="center">
   <a href="https://github.com/ShamelesAbyss/AETHERB0X/releases/latest"><b>Download the latest stable Android build</b></a> &nbsp; · &nbsp;
+  <a href="apps/aetherbox/RELEASE_NOTES_v0.8.0.md">Dominion notes</a> &nbsp; · &nbsp;
   <a href="apps/aetherbox/RELEASE_NOTES_v0.7.0.md">Pandæmonium notes</a> &nbsp; · &nbsp;
   <a href="apps/aetherbox/RELEASE_NOTES_v0.5.0.md">Living History notes</a> &nbsp; · &nbsp;
   <a href="apps/aetherbox/RELEASE_NOTES_v0.6.0.md">Rise of Empires notes</a>
@@ -12,7 +13,22 @@
 | [First Light](https://github.com/ShamelesAbyss/AETHERB0X/releases/tag/v0.4.0) | 5 | Published |
 | [Living History](apps/aetherbox/RELEASE_NOTES_v0.5.0.md) | 6 | [Published](https://github.com/ShamelesAbyss/AETHERB0X/releases/tag/v0.5.0) · [ARM64 APK](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.5.0/AETHERB0X-v0.5.0-arm64.apk) |
 | [Rise of Empires](apps/aetherbox/RELEASE_NOTES_v0.6.0.md) | 7 | [Published](https://github.com/ShamelesAbyss/AETHERB0X/releases/tag/v0.6.0) · [ARM64 APK](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.6.0/AETHERB0X-v0.6.0-arm64.apk) · [Player guide](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.6.0/AETHERB0X-v0.6.0-Player-Guide.html) |
-| [Pandæmonium](apps/aetherbox/RELEASE_NOTES_v0.7.0.md) | 8 | [Release and verification status](https://github.com/ShamelesAbyss/AETHERB0X/releases) · [World tour](apps/aetherbox/docs/world-tour.md) |
+| [Pandæmonium](apps/aetherbox/RELEASE_NOTES_v0.7.0.md) | 8 | [Published](https://github.com/ShamelesAbyss/AETHERB0X/releases/tag/v0.7.0) · [ARM64 APK](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.7.0/AETHERB0X-v0.7.0-arm64.apk) · [Player guide](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.7.0/AETHERB0X-v0.7.0-Player-Guide.html) |
+| [Dominion](apps/aetherbox/RELEASE_NOTES_v0.8.0.md) | 9 | [Release and verification status](https://github.com/ShamelesAbyss/AETHERB0X/releases) · [World guide](apps/aetherbox/docs/dominion.md) |
+
+## Dominion · v0.8.0
+
+| Four courts on the river | Orders from Ashwood |
+| :---: | :---: |
+| [![Four independent capitals on a forested island](apps/aetherbox/docs/dominion/four-courts.png)](apps/aetherbox/docs/dominion/four-courts.png) | [![Ashwood sends six marchers to Sunreach over a disputed border](apps/aetherbox/docs/dominion/field-orders.png)](apps/aetherbox/docs/dominion/field-orders.png) |
+
+**Choose a court.** In a new Living World on Watershed 9181, the rivers separate four founding peoples. Hold **−** to fit the island. Tap a shield in **Map → Kingdoms** to meet the ruler. Switch to **Cities** to see who lives in each town, or turn off the overlay to watch farms spread along the outskirts.
+
+**Follow an army.** In Copper Pass, an orcish court sent six guards with thirty provisions to the disputed border near Sunreach. Other rivals included two elven courts and two dwarven ones. [Try four worlds at founding or on the eve of war](apps/aetherbox/docs/dominion.md). For a quieter start, choose [Everbloom](apps/aetherbox/docs/everbloom.md).
+
+[![A six-person column from Ashhold meets the dwarves on Iron Coast](apps/aetherbox/docs/dominion/iron-coast.png)](apps/aetherbox/docs/dominion/iron-coast.png)
+
+These three images are unedited Android 15 emulator captures from development revision `043ddc3`. These tests used x86_64 SwiftShader. Physical Fold performance remains unmeasured.
 
 ## Pandæmonium · v0.7.0
 

@@ -1,5 +1,12 @@
 # AETHERB0X changelog
 
+## 0.8.0 · Dominion · Android build 9
+
+- Independent founding populations, inherited lineage, optional mixed settlement and two ways to found a Rivetkin Goblin town.
+- Read sovereign borders, contested ground and sea influence. Follow live formations, check their orders and see which court controls each district.
+- New regional architecture, distinct colony names, four rotating crops, wildlife corridors and harvest celebrations in Everbloom.
+- Preserve established world rules and rebuild outdated development caches from portable journals. [Full notes, play instructions and eight compatible saves](apps/aetherbox/RELEASE_NOTES_v0.8.0.md)
+
 ## 0.7.0 · Pandæmonium · Android build 8
 
 - Follow a resident from an unanswered petition to a public hearing or a breach. Towns can answer with a truce, a relief ship or a paid fort.

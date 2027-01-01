@@ -2,6 +2,10 @@
 
 A standalone, original god-sandbox prototype on EIDOLITH v0.8.0 ETHELIA. This checkout adds only the opt-in app. No existing engine workspaces, native targets, save codecs or release tags are changed.
 
+## Dominion · Android 0.8.0
+
+Open the [map and campaign guide](docs/dominion.md) for four pairs of playable worlds. [Read the full notes](RELEASE_NOTES_v0.8.0.md) for independent founding peoples, the Rivetkin, provincial borders, Everbloom and save compatibility.
+
 ## Pandæmonium · Android 0.7.0
 
 Start with [World tour](docs/world-tour.md). The first chapter brings forbidden rites, visible monster injuries, defensive alliances, paid recovery and earned titles into the Android player. [Read the full notes and upgrade guidance](RELEASE_NOTES_v0.7.0.md).
