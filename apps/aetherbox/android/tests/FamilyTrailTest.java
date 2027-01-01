@@ -85,6 +85,12 @@ public final class FamilyTrailTest {
     }
 
     private static void evolvingFamily() {
+        FamilyBook twinTowns=season(2,false,false);
+        PatternAtlas atlas=new PatternAtlas(twinTowns,twinTowns.people.get(1));
+        assert atlas.reach==2 && atlas.depth==2 && atlas.stops.size()==2;
+        assert atlas.stops.get(0).name.equals(atlas.stops.get(1).name);
+        assert atlas.stops.get(0).id!=atlas.stops.get(1).id;
+        assert atlas.stops.get(0).taught==1 && atlas.stops.get(0).local==0;
         HouseholdCloth.Visits v=new HouseholdCloth.Visits();
         HouseholdCloth before=v.open(1,FamilyTrail.from(season(1,false,false),2));
         HouseholdCloth after=v.open(1,FamilyTrail.from(season(2,false,false),2));
@@ -111,7 +117,10 @@ public final class FamilyTrailTest {
         b.put(new byte[]{65,66,75,49}).putShort((short)1).putShort((short)1)
                 .putShort((short)1).putInt(n).put(new byte[]{1,65,1,66});
         for(int i=1;i<=n;i++)row(b,i,i-1,1,i==n?0:1,i==n?1:0);
-        HouseholdCloth c=new HouseholdCloth.Visits().open(1,FamilyTrail.from(FamilyBook.read(b.array()),n));
+        FamilyBook deep=FamilyBook.read(b.array());
+        PatternAtlas trace=new PatternAtlas(deep,deep.people.get(n-1));
+        assert trace.reach==1 && trace.depth==n && trace.root.id==1;
+        HouseholdCloth c=new HouseholdCloth.Visits().open(1,FamilyTrail.from(deep,n));
         assert c.complete() && c.woven==n && c.focus==n-1;
         assert WovenBand.draw(c,n-1).length==WovenBand.WIDTH*WovenBand.HEIGHT;
         assert !Arrays.equals(WovenBand.draw(c,0),WovenBand.draw(c,n-1));
@@ -122,6 +131,14 @@ public final class FamilyTrailTest {
         byte[] original=packet.clone();
         FamilyBook book=FamilyBook.read(packet);
         assert book!=null && book.year==22;
+        PatternAtlas dawn=new PatternAtlas(book,FamilyTrail.from(book,22).subject);
+        assert dawn.root.id==6 && dawn.depth==3 && dawn.reach==2 && dawn.similar==3;
+        assert dawn.stops.stream().anyMatch(t->t.name.equals("Cairnford") && t.living.size()==4
+                && t.local==3 && t.taught==4);
+        PatternAtlas fir=new PatternAtlas(book,FamilyTrail.from(book,5).subject);
+        assert fir.stops.stream().anyMatch(t->t.name.equals("Cairnwatch") && t.living.isEmpty()
+                && t.witness().id==12 && t.departure.tick==224 && t.detail().contains("lost"));
+        System.out.println(dawn.heading()+" / "+fir.heading());
         HouseholdCloth.Visits v=new HouseholdCloth.Visits();
         int[] route={6,22,14,16}, expected={1,3,4,5};
         for(int i=0;i<route.length;i++) {
