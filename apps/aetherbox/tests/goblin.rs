@@ -68,7 +68,9 @@ fn new_people_keep_ancestry_workshops_dwellings_and_government() {
     assert_eq!(w.lineage(1), Some(Lineage::Goblin));
     assert!(w.town_name(1).unwrap().starts_with("Brass"));
     assert_eq!(w.founding_house(1), Some(1));
-    for _ in 0..192 {
+    // Preserve the original seed and let the paid expeditions continue
+    // through the first successful handoff at tick 256.
+    for _ in 0..288 {
         j.advance(&mut w).unwrap();
     }
     let civ = w.civilizations();
