@@ -1,7 +1,7 @@
 <h1 align="center">AETHERB0X</h1>
-<p align="center"><b>Rise of Empires · v0.6.0</b><br>Shape a river. Watch cities rise along its banks.</p>
+<p align="center"><b>Living History · v0.5.0 available now</b><br>Shape a river. Watch cities rise along its banks.</p>
 <p align="center">
-  <a href="https://github.com/ShamelesAbyss/AETHERB0X/releases/latest"><b>Download the latest stable release</b></a> &nbsp; · &nbsp;
+  <a href="https://github.com/ShamelesAbyss/AETHERB0X/releases/latest"><b>Get Living History for Android</b></a> &nbsp; · &nbsp;
   <a href="apps/aetherbox/RELEASE_NOTES_v0.5.0.md">Living History notes</a> &nbsp; · &nbsp;
   <a href="apps/aetherbox/RELEASE_NOTES_v0.6.0.md">Rise of Empires notes</a>
 </p>
@@ -9,10 +9,10 @@
 | Android version | Code | Status |
 | :--- | ---: | :--- |
 | [First Light](https://github.com/ShamelesAbyss/AETHERB0X/releases/tag/v0.4.0) | 5 | Published |
-| [Living History](apps/aetherbox/RELEASE_NOTES_v0.5.0.md) | 6 | [Merged gameplay](https://github.com/ShamelesAbyss/AETHERB0X/pull/8) · Separate release qualification |
+| [Living History](apps/aetherbox/RELEASE_NOTES_v0.5.0.md) | 6 | [Published](https://github.com/ShamelesAbyss/AETHERB0X/releases/tag/v0.5.0) · [ARM64 APK](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.5.0/AETHERB0X-v0.5.0-arm64.apk) |
 | [Rise of Empires](apps/aetherbox/RELEASE_NOTES_v0.6.0.md) | 7 | Signed candidate · Long-world restoration work in progress |
 
-## Four halls beside a river
+## In development · Rise of Empires
 
 <p align="center"><img src="docs/rise-of-empires/first-minute.png" width="100%" alt="The same river bend at ticks 0, 65, 248 and 464. Fields, houses and roads spread from the four founding halls."></p>
 
@@ -43,7 +43,7 @@ The largest continuous map is 256 × 256. Living World saves replay from foundin
 
 ## Living History · 0.5.0
 
-[Read the game release notes](apps/aetherbox/RELEASE_NOTES_v0.5.0.md) · [Watch the Android test on GitHub](https://github.com/ShamelesAbyss/AETHERB0X/actions/runs/53106237854)
+[Read the game release notes](apps/aetherbox/RELEASE_NOTES_v0.5.0.md) · [Interactive guide](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.5.0/Living-History.html) · [Two playable worlds](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.5.0/Playable-worlds.zip) · [Android gameplay](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.5.0/Android-gameplay.mp4) · [Upgrade test](https://github.com/ShamelesAbyss/AETHERB0X/actions/runs/53123195750)
 
 At tick 679, Erik Slate founded Cairnreach. One tick later his sibling Krag welcomed Thorn into the family. Their stories started in the same valley. You can now trace the journey between them.
 
