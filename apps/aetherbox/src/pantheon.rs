@@ -31,6 +31,9 @@ struct Circle {
     research: u16,
     resentment: u16,
     prayers: u16,
+    unanswered: u16,
+    last_loss: Option<u32>,
+    discovery: bool,
     omen: bool,
     domain: Domain,
 }
@@ -83,6 +86,7 @@ fn deity(seed: u64, d: Domain) -> String {
 #[derive(Clone, Copy, Default)]
 struct Strain {
     deaths: u16,
+    mourning: bool,
     hunger: bool,
     war: bool,
     fire: bool,
@@ -120,12 +124,15 @@ impl Strain {
     }
     fn pain(self) -> u16 {
         self.deaths * 3
+            + u16::from(self.mourning) * 5
             + u16::from(self.hunger) * 2
             + u16::from(self.war) * 2
             + u16::from(self.fire || self.flood) * 4
     }
     fn motive(self) -> &'static str {
-        if self.fire {
+        if self.mourning {
+            "for someone lost at home"
+        } else if self.fire {
             "after witnessing fire"
         } else if self.flood {
             "after a flood"
@@ -145,10 +152,56 @@ impl Strain {
 enum Outcome {
     Study,
     Silence,
+    Discover,
     Warning,
     Reconcile,
     Bless,
     Breach,
+}
+
+/// Witnesses act on their own dispositions. A brave skeptic can appeal
+/// to a leader, but grief, loyalty and a busy wartime council change the odds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Petition {
+    Ignored,
+    Hearing,
+    Seizure,
+}
+
+fn challenge(witness: u64, leader: u64, danger: Strain) -> Option<Petition> {
+    let courage = (witness >> 12) % 8;
+    let doubt = (witness >> 32) % 8;
+    let loyalty = (witness >> 40) % 8;
+    if courage + doubt <= loyalty + 5 + u64::from(danger.mourning) * 2 {
+        return None;
+    }
+    let compassion = ((leader >> 8) & 255) % 7;
+    let authority = ((leader >> 24) & 255) % 7;
+    let pressure = u64::from(danger.war) * 3 + u64::from(danger.hunger) * 2;
+    Some(if compassion >= 4 && compassion >= pressure {
+        Petition::Hearing
+    } else if authority >= 4 + pressure / 3 {
+        Petition::Seizure
+    } else {
+        Petition::Ignored
+    })
+}
+
+fn forbidden_name(seed: u64, speaker: u32, domain: Domain) -> String {
+    let code = mix(seed ^ u64::from(speaker).rotate_left(35) ^ ((domain as u64) << 6));
+    let root = ["Elun", "Veh", "Ul", "Sael", "Ara", "Moro", "Vath", "Naer"];
+    let end = ["vyr", "hess", "oath", "weth", "lyr", "dren", "senn", "kesh"];
+    format!(
+        "{}{} the {}",
+        root[(code & 7) as usize],
+        end[((code >> 8) & 7) as usize],
+        match domain {
+            Domain::Harvest => "Hollow Seed",
+            Domain::Tides => "Breath Below",
+            Domain::Silence => "Last Witness",
+            Domain::Embers => "Cold Flame",
+        }
+    )
 }
 
 impl Circle {
@@ -173,6 +226,7 @@ impl Circle {
         {
             self.omen = false;
             self.resentment /= 3;
+            self.unanswered = 0;
             return Outcome::Reconcile;
         }
         if self.devotees.len() < 2 || self.research < 10 {
@@ -183,9 +237,16 @@ impl Circle {
             self.omen = false;
             self.research = 0;
             self.resentment = 0;
+            self.unanswered = 0;
             return Outcome::Breach;
         }
-        if !restrained
+        if !self.discovery && self.unanswered > 0 && self.resentment >= 12 && self.research >= 16 {
+            self.discovery = true;
+            return Outcome::Discover;
+        }
+        if self.discovery
+            && self.unanswered > 0
+            && !restrained
             && self.resentment >= 20
             && self.research >= 18
             && self.prayers >= 2
@@ -195,10 +256,12 @@ impl Circle {
             return Outcome::Warning;
         }
         if answer % 10 < u64::from(2 + mercy / 2) {
+            self.unanswered = 0;
             self.resentment = self.resentment.saturating_sub(8);
             self.research = 0;
             Outcome::Bless
         } else {
+            self.unanswered = self.unanswered.saturating_add(1);
             self.resentment = self.resentment.saturating_add(fervour);
             Outcome::Silence
         }
@@ -293,13 +356,28 @@ impl Pantheon {
                     research: 0,
                     resentment: 0,
                     prayers: 0,
+                    unanswered: 0,
+                    last_loss: None,
+                    discovery: false,
                     omen: false,
                     domain: d,
                 },
             );
         }
         let c = self.circles.get_mut(&t.id).unwrap();
-        let strain = Strain::read(w, t, c.speaker);
+        let mut strain = Strain::read(w, t, c.speaker);
+        if let Some((lost, role, person)) = w.mourning(c.speaker) {
+            strain.mourning = true;
+            if c.last_loss != Some(lost) {
+                c.last_loss = Some(lost);
+                let name = c.name.clone();
+                self.note(
+                    tick,
+                    format!("{name} left a lamp in {city} for their {role}, {person}."),
+                );
+                return;
+            }
+        }
         let memories = civ
             .neural_snapshot(c.speaker)
             .map_or(0, |b| b.memory_total_records.min(4) as u16);
@@ -314,6 +392,52 @@ impl Pantheon {
         let mind = trait_key(c.speaker);
         let oracle = mix(seed ^ tick.rotate_left(22) ^ mind);
         let sheltered = civ.is_fortified(t.id) && t.food > 20;
+        let forbidden = forbidden_name(seed, c.speaker, c.domain);
+        let mut report = None;
+        if c.omen && !sheltered && strain.pain() > 0 && c.devotees.len() >= 2 {
+            if let Some(leader) = civ
+                .leader(t.id)
+                .map(|l| l.worker_id)
+                .filter(|&id| id != c.speaker)
+            {
+                let objector = c
+                    .devotees
+                    .iter()
+                    .filter(|&&id| id != leader)
+                    .find_map(|&id| {
+                        challenge(trait_key(id), trait_key(leader), strain)
+                            .map(|decision| (id, decision))
+                    });
+                if let Some((id, decision)) = objector {
+                    let witness = worker_name(id, t.culture);
+                    let ruler = worker_name(leader, t.culture);
+                    let name = c.name.clone();
+                    match decision {
+                        Petition::Ignored => {
+                            report = Some(format!(
+                            "{ruler} dismissed {witness}’s warning about {forbidden} in {city}."
+                        ))
+                        }
+                        Petition::Hearing | Petition::Seizure => {
+                            c.omen = false;
+                            c.unanswered = 0;
+                            let response = if decision == Petition::Hearing {
+                                c.resentment = 0;
+                                format!("{ruler} heard {name} before the council. The circle put away the seal of {forbidden}.")
+                            } else {
+                                c.research = 0;
+                                c.discovery = false;
+                                c.resentment = c.resentment.saturating_add(6);
+                                c.devotees.clear();
+                                format!("{ruler} seized {name}’s pages. The circle scattered, but the anger remains.")
+                            };
+                            self.note(tick, format!("{witness} spoke out in {city}. {response}"));
+                            return;
+                        }
+                    }
+                }
+            }
+        }
         let result = c.deliberate(strain, mind, 1 + memories, oracle, sheltered);
         let god = deity(seed, c.domain);
         let name = c.name.clone();
@@ -324,7 +448,8 @@ impl Pantheon {
             .is_some_and(|prev| tick.saturating_sub(prev) < 96);
         let msg=match result{
             Outcome::Study=>return,
-            Outcome::Warning=>format!("{name} gathered {} followers in {city}. A forbidden rite is forming. Peace, food or a stocked fort can turn them back.",c.devotees.len()),
+            Outcome::Discover=>format!("After {} unanswered petitions, {name} found the name of {forbidden} beneath a prayer to {god} in {city}.",c.unanswered),
+            Outcome::Warning=>format!("{name} gathered {} followers in {city}. A forbidden rite for {forbidden} is forming. Peace, food or a stocked fort can turn them back.",c.devotees.len()),
             Outcome::Reconcile=>format!("{name} abandoned the rite. The circle in {city} reconciled."),
             Outcome::Silence=>format!("{name} prayed {}. {god} stayed silent.",strain.motive()),
             Outcome::Breach|Outcome::Bless if within_truce=>format!("The last answer still echoes. {god} passed over {city}."),
@@ -346,10 +471,13 @@ impl Pantheon {
                 }
                 if landed{
                     self.answered_at=Some(tick);
-                    format!("{} emerged in {city} after {name} broke the seal of {god}.",beast.label())
+                    format!("{} emerged in {city} after {name} broke the seal of {forbidden}.",beast.label())
                 }else{format!("The ground in {city} rejected {name}’s rite.")}
             }
         };
+        if let Some(warning) = report {
+            self.note(tick, warning);
+        }
         self.note(tick, msg);
     }
 
@@ -388,6 +516,31 @@ impl Pantheon {
                 );
             }
         }
+        // Keep dangerous circles discoverable even when the town list is full.
+        let mut notices = self
+            .circles
+            .iter()
+            .filter(|(_, c)| c.omen || c.discovery)
+            .collect::<Vec<_>>();
+        notices.sort_by_key(|(id, c)| (!c.omen, std::cmp::Reverse(c.resentment), **id));
+        if !notices.is_empty() {
+            let _ = writeln!(out, "\nHidden names · {} circles", notices.len());
+            for (&id, c) in notices.into_iter().take(4) {
+                let city = w.town_name(id).unwrap_or_else(|| format!("Town {id}"));
+                let _ = writeln!(
+                    out,
+                    "{city} · {} · {} · {} unanswered · {}",
+                    c.name,
+                    forbidden_name(w.seed(), c.speaker, c.domain),
+                    c.unanswered,
+                    if c.omen {
+                        "rite at the next meeting"
+                    } else {
+                        "studying"
+                    }
+                );
+            }
+        }
         for event in self.events.iter().rev().take(8) {
             let _ = write!(out, "\n{event}\n");
         }
@@ -416,15 +569,53 @@ mod tests {
                 research: 24,
                 resentment: 22,
                 prayers: 0,
+                unanswered: 0,
+                last_loss: None,
+                discovery: false,
                 omen: false,
                 domain: Domain::Silence,
             };
             assert_eq!(c.deliberate(strain, mind, 3, 9, false), Outcome::Study);
             c.devotees.push(3);
             assert_eq!(c.deliberate(strain, mind, 3, 9, false), Outcome::Silence);
+            assert_eq!(c.deliberate(strain, mind, 3, 9, false), Outcome::Discover);
             assert_eq!(c.deliberate(strain, mind, 3, 9, false), Outcome::Warning);
             assert_eq!(c.deliberate(strain, mind, 3, 9, defended), result);
         }
+    }
+
+    #[test]
+    fn a_witness_needs_a_voice_and_the_leader_can_refuse() {
+        let doubt = (7 << 32) | (6 << 12);
+        assert_eq!(challenge(0, 6 << 8, Strain::default()), None);
+        assert_eq!(
+            challenge(doubt, 6 << 8, Strain::default()),
+            Some(Petition::Hearing)
+        );
+        assert_eq!(
+            challenge(doubt, 6 << 24, Strain::default()),
+            Some(Petition::Seizure)
+        );
+        assert_eq!(
+            challenge(doubt, 0, Strain::default()),
+            Some(Petition::Ignored)
+        );
+        let marginal = (4 << 32) | (3 << 12);
+        assert_eq!(
+            challenge(marginal, 6 << 8, Strain::default()),
+            Some(Petition::Hearing)
+        );
+        assert_eq!(
+            challenge(
+                marginal,
+                6 << 8,
+                Strain {
+                    mourning: true,
+                    ..Default::default()
+                }
+            ),
+            None
+        );
     }
 
     #[test]
@@ -448,7 +639,11 @@ mod tests {
         assert!(p.set_listening(&w, true));
         for _ in 0..512 {
             j.advance(&mut w).unwrap();
+            let prior = p.events.back().cloned();
             p.observe(&mut w, &mut j);
+            if p.events.back() != prior.as_ref() {
+                eprintln!("{}", p.events.back().unwrap());
+            }
             let n = p.events.len();
             p.observe(&mut w, &mut j);
             assert_eq!(n, p.events.len());
