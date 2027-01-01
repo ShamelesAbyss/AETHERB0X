@@ -256,13 +256,13 @@ impl MemoryStore {
     }
 
     pub fn ensure_agent(&mut self, owner_id: u64) -> Result<&mut AgentMemory, MnemosyneError> {
-        if !self.agents.contains_key(&owner_id) {
-            if self.agents.len() >= self.budget.max_agents {
-                return Err(MnemosyneError::PopulationCapExceeded);
-            }
-            self.agents.insert(owner_id, AgentMemory::new(owner_id));
+        use std::collections::btree_map::Entry;
+        let full = self.agents.len() >= self.budget.max_agents;
+        match self.agents.entry(owner_id) {
+            Entry::Occupied(entry) => Ok(entry.into_mut()),
+            Entry::Vacant(_) if full => Err(MnemosyneError::PopulationCapExceeded),
+            Entry::Vacant(entry) => Ok(entry.insert(AgentMemory::new(owner_id))),
         }
-        Ok(self.agents.get_mut(&owner_id).unwrap())
     }
 
     /// Strict owner-checked read access (Agent A cannot read Agent B's private memory).
@@ -1143,6 +1143,22 @@ pub fn write_checkpoint_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_bank_accepts_existing_owners_and_declines_new_ones_without_mutation() {
+        let mut store = MemoryStore::new(MemoryBudgetConfig {
+            max_agents: 1,
+            ..MemoryBudgetConfig::compact()
+        });
+        let entry = WorkingEntry { tick: 1, goal_id: 2, priority: 3, signal: 0.5 };
+        store.push_working(5, entry).unwrap();
+        let before = store.state_hash();
+        assert_eq!(store.push_working(6, entry), Err(MnemosyneError::PopulationCapExceeded));
+        assert_eq!(store.agent_count(), 1);
+        assert_eq!(store.state_hash(), before);
+        store.push_working(5, WorkingEntry { tick: 2, ..entry }).unwrap();
+        assert_eq!(store.read_owned(5, 5).unwrap().working.len(), 2);
+    }
 
     #[test]
     fn deterministic_eviction_associations_and_privacy() {

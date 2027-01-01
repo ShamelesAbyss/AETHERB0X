@@ -826,6 +826,17 @@ impl EnvironmentalMemory {
     }
 }
 
+// A one-use digest of just the native brain and memory owners at the
+// civic flight recorder boundary. It never enters a save or a later tick.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct NeuralDigest {
+    tick: u64,
+    next_id: u32,
+    live: usize,
+    cortex: u64,
+    memory: u64,
+}
+
 fn incident_near(
     tile: Tile,
     side: u16,
@@ -2573,9 +2584,9 @@ impl Civilizations {
         crossed: impl FnMut((u16, u16), (u16, u16)),
         bridge_paths: Option<BridgePermissions<'_>>,
         civic_order: impl Fn(u32, u32) -> Option<CivicWorkOrder>,
-    ) {
+    ) -> Option<NeuralDigest> {
         if tick <= self.tick {
-            return;
+            return None;
         }
         self.tick = tick;
         self.expire_accords();
@@ -2705,8 +2716,8 @@ impl Civilizations {
                 .cortex
                 .observe_snapshot(worker.brain, &inputs)
                 .ok()
-                .and_then(|_| self.cortex.infer_single(worker.brain, tick, &mask).ok())
-                .map_or(4, |p| p.selected_action);
+                .and_then(|_| self.cortex.infer_action(worker.brain, &mask).ok())
+                .unwrap_or(4);
             let (goal_w, goal_s) = if v020 {
                 let (hw, hs) = t.culture.house_recipe_for(t.houses);
                 (hw.max(12), hs.max(16))
@@ -2925,14 +2936,16 @@ impl Civilizations {
             self.flight_history =
                 civic_history_checkpoint::FlightHistory::from_latest(self.flight.latest());
         }
+        let brains = self.neural_digest();
         let observation = FlightRecord {
             tick,
-            state_hash: self.state_hash(),
+            state_hash: self.hash_from_brains(&brains),
             entities: self.workers.len() as u32,
             sim_us: 0,
         };
         self.flight.record(observation);
         self.flight_history.push(observation);
+        Some(brains)
     }
 
     fn step_construction(&mut self, terrain: &impl Fn(u16, u16) -> Option<EntropyCell>) {
@@ -3371,12 +3384,40 @@ impl Civilizations {
         }
     }
 
+    fn neural_digest(&self) -> NeuralDigest {
+        NeuralDigest {
+            tick: self.tick,
+            next_id: self.next_id,
+            live: self.cortex.live_agents(),
+            cortex: self.cortex.state_hash(),
+            memory: self.memory.state_hash(),
+        }
+    }
+
+    /// After the flight record, the rest of World::advance can hire
+    /// settlers or lose defenders. Neither the decision loop nor memory
+    /// recording runs again before the world digest. Recompute on any
+    /// change to the roster, including equal numbers gained and lost.
+    pub(crate) fn finish_step_hash(&self, previous: Option<NeuralDigest>) -> u64 {
+        if let Some(d) = previous {
+            if d.tick == self.tick && d.next_id == self.next_id && d.live == self.cortex.live_agents() {
+                debug_assert_eq!(d, self.neural_digest());
+                return self.hash_from_brains(&d);
+            }
+        }
+        self.state_hash()
+    }
+
     pub fn state_hash(&self) -> u64 {
-        let mut h = self.seed ^ self.tick ^ self.cortex.state_hash();
+        self.hash_from_brains(&self.neural_digest())
+    }
+
+    fn hash_from_brains(&self, d: &NeuralDigest) -> u64 {
+        let mut h = self.seed ^ self.tick ^ d.cortex;
         let mut mix = |v: u64| {
             h = (h ^ v).wrapping_mul(0x1000_0000_01b3);
         };
-        mix(self.memory.state_hash());
+        mix(d.memory);
         if let Some(f)=&self.frontier {
             self.councils.hash(&mut mix);
             f.hash(&mut mix);
@@ -3631,6 +3672,39 @@ mod tests {
             harvested,
             "the actual job must reach and use the original harvest callback"
         );
+    }
+
+    #[test]
+    fn step_digest_rechecks_lost_replaced_and_new_controllers() {
+        for frontier in [false, true] {
+            let mut civ = Civilizations::new_with_frontier(9181, 64, crate::Ruleset::V020, frontier);
+            civ.found(Culture::Verdant, 26, 28, meadow).unwrap();
+            let step = civ.step_with_farmhands(
+                1, meadow, |_| Default::default(), |_, _, _, _| 0, |_, _| {}, None, |_, _| None,
+            );
+            let original = civ.state_hash();
+            assert_eq!(civ.finish_step_hash(step), original);
+            // Town stores remain part of both hashes even without any neural update.
+            let stable = civ.neural_digest();
+            civ.towns[0].food += 1;
+            assert_ne!(civ.finish_step_hash(Some(stable)), original);
+
+            let before = civ.neural_digest();
+            for worker in civ.workers.clone() {
+                let prior = civ.neural_digest();
+                assert!(civ.apply_calamity_hit(worker.id, 200, 1));
+                assert_eq!(civ.finish_step_hash(Some(prior)), civ.state_hash());
+            }
+            let vacant = civ.neural_digest();
+            civ.found(Culture::Stonekin, 32, 30, meadow).unwrap();
+            assert_eq!(civ.finish_step_hash(Some(vacant)), civ.state_hash());
+            assert_eq!(civ.cortex.live_agents(), before.live);
+            assert_ne!(before.next_id, civ.next_id);
+            assert_eq!(civ.finish_step_hash(Some(before)), civ.state_hash());
+            let previous_tick = civ.neural_digest();
+            civ.step(2, meadow);
+            assert_eq!(civ.finish_step_hash(Some(previous_tick)), civ.state_hash());
+        }
     }
 
     #[test]

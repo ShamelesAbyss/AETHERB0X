@@ -2402,7 +2402,7 @@ impl World {
             }
             self.extinctions.push_back((tick, kind));
         }
-        {
+        let civic_brains = {
             self.previous_workers = self
                 .civilizations
                 .workers()
@@ -2432,7 +2432,7 @@ impl World {
             let council = self
                 .civic_rendezvous
                 .filter(|a| self.civic_expansion && a.last_tick >= tick);
-            self.civilizations.step_with_farmhands(
+            let brains = self.civilizations.step_with_farmhands(
                 tick,
                 |x, y| terrain.borrow().get_cell(i32::from(x), i32::from(y)),
                 |id| industry.equipment(id),
@@ -2477,7 +2477,8 @@ impl World {
             if let Some(error) = road_error {
                 return Err(WorldError::RoadTrafficRejected(error));
             }
-        }
+            brains
+        };
         self.step_settlers(tick)?;
         self.step_crops(tick)?;
         self.prune_farmhands();
@@ -2633,7 +2634,7 @@ impl World {
         }
         let digest = self.surface.state_hash()
             ^ self.clock.state_hash()
-            ^ self.civilizations.state_hash()
+            ^ self.civilizations.finish_step_hash(civic_brains)
             ^ self.calamities().state_hash();
         self.nexus.advance_tick(digest)?;
         self.last_nexus_digest = Some(digest);
