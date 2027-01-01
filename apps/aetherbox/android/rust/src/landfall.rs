@@ -85,10 +85,18 @@ impl Host {
             let _=writeln!(out,"{}|{}  ·  {}  ·  {} residents  ·  {} homes",t.id,self.world.town_name(t.id).unwrap_or_default(),t.culture.name(),t.residents,t.houses);
         }
         // Stable IDs only. A dead worker must never transfer a watch to a replacement.
+        let migrants:std::collections::BTreeMap<_,_>=civ.expeditions().map(|m|(m.worker_id,m)).collect();
         for a in civ.workers().iter().filter(|a| a.hp > 0) {
-            let Some(t) = civ.towns().iter().find(|t|t.id==a.town) else {continue};
+            let Some(t) = civ.towns().get(a.town as usize-1) else {continue};
             let crown = if civ.leader(t.id).is_some_and(|l| l.worker_id==a.id) {"  ·  Leader"} else {""};
-            let _=writeln!(out,"-{}|{}  ·  {} {}  ·  {:?}{}",a.id,worker_name(a.id,t.culture),t.culture.name(),t.id,a.job,crown);
+            let duty=if let Some((to,commander))=civ.campaign_role(a.id) {
+                format!("{} → #{to}",if commander{"Standard"}else{"Soldier"})
+            }else if let Some(m)=migrants.get(&a.id){
+                format!("Settler → {}, {}",m.destination.0,m.destination.1)
+            }else if civ.is_hauling(a.id) {
+                "Hauling".to_owned()
+            }else{format!("{:?}",a.job)};
+            let _=writeln!(out,"-{}|{}  ·  {} {}  ·  {}{}",a.id,worker_name(a.id,t.culture),t.culture.name(),t.id,duty,crown);
             if out.len()>=30*1024 {break;}
         }
         out

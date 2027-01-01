@@ -920,7 +920,7 @@ impl World {
 
     fn consider_civic_expansion(&mut self, tick: u64) -> Option<u32> {
         const COUNCIL_INTERVAL: u64 = 32;
-        if !self.civic_expansion || self.migration_status().is_some() {
+        if !self.civic_expansion || (!self.is_frontier() && self.migration_status().is_some()) {
             self.civic_rendezvous = None;
             return None;
         }
@@ -960,10 +960,19 @@ impl World {
         if tick == 0 || tick % interval != 0 {
             return None;
         }
+        let mut first = None;
+        let mut launched_count=0;
+        let surveys=1+self.civilizations.towns().len()/8;
         for (sponsor, worker) in self.civic_candidates(true) {
             let launched = self.survey_civic_expansion(sponsor, worker);
-            if launched.is_some() || !self.is_frontier() {return launched;}
+            if !self.is_frontier(){return launched;}
+            if let Some(id)=launched{
+                first.get_or_insert(id);
+                launched_count+=1;
+                if launched_count>=surveys{break;}
+            }
         }
+        if first.is_some(){return first;}
         let (sponsor, worker) = self.civic_candidates(false).into_iter().next()?;
         // No reservation, escrow, transfer, or launch receipt exists yet.
         self.civilizations

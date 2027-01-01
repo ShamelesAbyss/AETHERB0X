@@ -1055,6 +1055,18 @@ impl Civilizations {
     }
 
     fn remember(&mut self, town: u32, other: u32, kind: EventKind, value: u32) {
+        if self.is_frontier(){
+            // The Chronicle closes at the start of the next tick. Census
+            // readers must see this tick too, even after the event ring wraps.
+            let slot=match kind {
+                EventKind::Birth=>Some(0),
+                EventKind::Lost=>Some(1),
+                EventKind::Trade=>Some(2),
+                EventKind::War=>Some(3),
+                _=>None,
+            };
+            if let Some(i)=slot{self.councils.totals[i]+=1;}
+        }
         if self.events.len() == MAX_EVENTS {
             self.events.pop_front();
         }
@@ -2061,6 +2073,10 @@ impl Civilizations {
 
     pub fn migration_status(&self) -> Option<MigrationStatus> {
         self.migration.status(self)
+    }
+
+    pub fn expeditions(&self) -> impl Iterator<Item=MigrationStatus> + '_ {
+        self.migration.all(self)
     }
 
     pub(crate) fn recall_migration(&mut self, id: u32) -> Result<(), MigrationError> {

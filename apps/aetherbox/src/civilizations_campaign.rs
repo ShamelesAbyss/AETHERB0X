@@ -37,6 +37,7 @@ pub struct Campaign {
 
 #[derive(Default)]
 pub(super) struct Councils {
+    pub(super) totals: [usize;4],
     pub(super) peaceful: bool,
     contacts: BTreeSet<Pair>,
     claims: BTreeMap<Pair, u16>,
@@ -62,6 +63,10 @@ impl Civilizations {
     }
     pub fn known_pairs(&self) -> usize {
         self.councils.contacts.len()
+    }
+    pub(crate) fn live_totals(&self)->(usize,usize,usize,usize,usize){
+        let [births,losses,trades,wars]=self.councils.totals;
+        (births,losses,self.known_pairs(),trades,wars)
     }
     pub fn peaceful(&self) -> bool {
         self.councils.peaceful
@@ -437,6 +442,7 @@ impl Councils {
     pub(super) fn hash(&self, mut mix: impl FnMut(u64)) {
         mix(self.peaceful as u64);
         mix(self.orders);
+        for &n in &self.totals { mix(n as u64); }
         mix(self.finishes);
         for &(a, b) in &self.contacts {
             mix(a.into());

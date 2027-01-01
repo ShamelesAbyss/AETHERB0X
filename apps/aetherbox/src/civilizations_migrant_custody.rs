@@ -74,6 +74,9 @@ pub(super) struct Lease {
 pub(super) struct MigrationCustody {
     next: u32,
     active: Option<Lease>,
+    // Held in immutable admission order. The oldest contract stays the
+    // default selection for clients that can only display one expedition.
+    additional: Vec<Lease>,
     last_terminal: Option<(u32, u64, Outcome)>,
 }
 
@@ -82,6 +85,7 @@ impl Default for MigrationCustody {
         Self {
             next: 1,
             active: None,
+            additional: Vec::new(),
             last_terminal: None,
         }
     }
@@ -132,7 +136,8 @@ pub(super) fn rendezvous_step(
         .iter()
         .find(|w| w.id == worker && w.town == source && w.hp >= 70)?;
     let leader = civ.leader(source)?;
-    if civ.migration.active().is_some()
+    if (!civ.is_frontier() && civ.migration.active().is_some())
+        || civ.migration.away_from(source).is_some()
         || actor.id == leader.worker_id
         || civ.cortex.stable_id(actor.brain) != Ok(u64::from(worker))
         || civ.worker_away(worker)
@@ -232,17 +237,26 @@ impl MigrationCustody {
     }
 
     pub(super) fn worker_away(&self, worker: u32) -> bool {
-        self.active()
-            .is_some_and(|a| a.route.charter().worker == worker)
+        self.leases().any(|a| a.route.charter().worker == worker)
+    }
+
+    fn leases(&self) -> impl Iterator<Item=&Lease> {
+        self.active.iter().chain(self.additional.iter())
     }
 
     pub(super) fn away_from(&self, town: u32) -> Option<u32> {
-        let charter = self.active()?.route.charter();
-        (charter.source == town).then_some(charter.worker)
+        self.leases().map(|a|a.route.charter()).find(|ch|ch.source == town).map(|ch|ch.worker)
     }
 
     pub(super) fn status(&self, civ: &Civilizations) -> Option<MigrationStatus> {
-        let lease = self.active()?;
+        self.all(civ).next()
+    }
+
+    pub(super) fn all<'a>(&'a self, civ:&'a Civilizations) -> impl Iterator<Item=MigrationStatus>+'a {
+        self.leases().map(move |lease| Self::describe(civ,lease))
+    }
+
+    fn describe(civ:&Civilizations,lease:&Lease)->MigrationStatus {
         let ch = lease.route.charter();
         let position = civ
             .workers
@@ -265,7 +279,7 @@ impl MigrationCustody {
         } else {
             MigrationPhase::Outbound
         };
-        Some(MigrationStatus {
+        MigrationStatus {
             lease_id: lease.id,
             worker_id: ch.worker,
             town_id: ch.source,
@@ -273,7 +287,7 @@ impl MigrationCustody {
             destination: ch.destination,
             position,
             phase,
-        })
+        }
     }
 
     pub(super) fn preflight(
@@ -283,7 +297,14 @@ impl MigrationCustody {
         terrain: impl Fn(u16, u16) -> TerrainCell,
     ) -> Result<(u32, usize, MigrantRoute), MigrationError> {
         use MigrationError::*;
-        if self.active().is_some() || other_transport(civ, charter.source, charter.worker) {
+        if (!civ.is_frontier() && self.active().is_some())
+            || self.leases().any(|lease|{
+                let other=lease.route.charter();
+                other.source==charter.source || other.worker==charter.worker
+                    || distance(other.destination,charter.destination)<6
+            })
+            || civ.campaign_role(charter.worker).is_some()
+            || other_transport(civ, charter.source, charter.worker) {
             return Err(Busy);
         }
         let id = self.next;
@@ -333,13 +354,16 @@ impl MigrationCustody {
         terrain: impl Fn(u16, u16) -> TerrainCell,
     ) -> Result<u32, MigrationError> {
         let (next, src, route) = self.preflight(civ, charter, terrain)?;
+        if self.active.is_some() {
+            self.additional.try_reserve(1).map_err(|_|MigrationError::Capacity)?;
+        }
         let id = self.next;
         // The entire route and sole native worker/transport have been proven.
         // No fallible operation follows this debit.
         civ.towns[src].food -= MIGRATION_FOOD;
         civ.towns[src].wood -= MIGRATION_WOOD;
         self.next = next;
-        self.active = Some(Lease {
+        let admitted=Lease {
             id,
             route,
             launched_at: civ.tick,
@@ -349,15 +373,17 @@ impl MigrationCustody {
             quarantined: false,
             recalled: false,
             waiting_or_held: false,
-        });
+        };
+        if self.active.is_none(){self.active=Some(admitted);}else{self.additional.push(admitted);}
         Ok(id)
     }
 
     pub(super) fn recall(&mut self, id: u32) -> Result<(), MigrationError> {
         let lease = self
             .active
-            .as_mut()
-            .filter(|lease| {
+            .iter_mut()
+            .chain(self.additional.iter_mut())
+            .find(|lease| {
                 lease.id == id
                     && !lease.recalled
                     && !lease.quarantined
@@ -373,6 +399,24 @@ impl MigrationCustody {
         civ: &mut Civilizations,
         terrain: impl Fn(u16, u16) -> TerrainCell,
     ) {
+        self.step_one(civ,&terrain);
+        if self.additional.is_empty(){return;}
+        // Serialize competing handoffs. Reserve the destination again in
+        // step() after each earlier settlement changes ownership.
+        let mut oldest=self.active.take();
+        let mut later=Vec::with_capacity(self.additional.len());
+        for lease in std::mem::take(&mut self.additional) {
+            self.active=Some(lease);
+            self.step_one(civ,&terrain);
+            if let Some(survivor)=self.active.take() {
+                if oldest.is_none(){oldest=Some(survivor);}else{later.push(survivor);}
+            }
+        }
+        self.active=oldest;
+        self.additional=later;
+    }
+
+    fn step_one(&mut self,civ:&mut Civilizations,terrain:impl Fn(u16,u16)->TerrainCell){
         let Some(active) = self.active.as_mut() else {
             return;
         };
@@ -415,7 +459,11 @@ impl MigrationCustody {
         let mut out = b"MIG0".to_vec();
         out.extend(self.next.to_le_bytes());
         out.push(u8::from(self.active.is_some()));
-        if let Some(active) = self.active() {
+        if !self.additional.is_empty(){
+            out.extend(b"PAR1");
+            out.extend((self.additional.len() as u32).to_le_bytes());
+        }
+        for active in self.leases() {
             let route = &active.route;
             let ch = route.charter();
             for value in [active.id, ch.source, ch.worker] {
@@ -500,8 +548,9 @@ impl MigrationCustody {
             && w.hp >= 70
             && civ.leader(home.id).is_some_and(|l| l.worker_id != w.id)
             && eligible_site(civ, home, ch.destination, ch.worker, &terrain);
+        let pantry = if civ.is_frontier(){super::frontier::PANTRY}else{MAX_STOCK};
         let origin_ok = home.residents > 0
-            && home.food <= MAX_STOCK - lease.food
+            && home.food <= pantry - lease.food
             && home.wood <= MAX_STOCK - lease.wood
             && terrain(ch.origin.0, ch.origin.1).is_some_and(|c| route_ground(&c, home));
         let proposal = lease
@@ -612,6 +661,34 @@ mod tests {
                 destination: (16, 10),
             },
         )
+    }
+
+    #[test]
+    fn two_frontier_charters_move_independently_and_only_one_is_recalled() {
+        use super::super::Culture;
+        let field=|_,_|dry(10,10);
+        let mut c=Civilizations::new_with_frontier(41,64,crate::Ruleset::V020,true);
+        for y in [10,30] {c.found(Culture::Verdant,10,y,field).unwrap();}
+        let mut ids=vec![];
+        for (town,y) in [(1,10),(2,30)]{
+            let worker=c.workers.iter().find(|w|w.town==town && w.id!=c.leader(town).unwrap().worker_id).unwrap().id;
+            let id=c.launch_migration(town,worker,(16,y),field).unwrap();
+            assert!(c.worker_away(worker));
+            ids.push((id,worker));
+        }
+        assert_eq!(c.expeditions().count(),2);
+        let before=c.canonical_migration().unwrap();
+        assert!(c.launch_migration(2,ids[1].1,(20,30),field).is_err());
+        assert_eq!(before,c.canonical_migration().unwrap());
+        c.step(1,field);
+        assert!(c.expeditions().all(|m|m.position.map(|p|p.0)==Some(11)));
+        c.recall_migration(ids[1].0).unwrap();
+        for tick in 2..=7 {c.step(tick,field);}
+        assert_eq!(c.towns.len(),3);
+        assert_eq!(c.expeditions().count(),0);
+        assert_eq!(c.address(ids[0].1).unwrap().town,3);
+        assert_eq!(c.address(ids[1].1).unwrap().town,2);
+        assert_eq!(c.workers.len(),10);
     }
 
     #[test]
