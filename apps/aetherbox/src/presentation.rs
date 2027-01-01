@@ -11,6 +11,7 @@ pub(crate) mod bloom;
 pub use bloom::garden_view;
 pub mod harvest;
 pub(crate) mod countryside;
+mod doorsteps;
 pub(crate) mod figures;
 mod monsters;
 #[cfg(test)]
@@ -928,6 +929,8 @@ fn phased_overlays_with_facing(
         settlement::townscape(state, window, progress, &mut overlays);
     }
     let town_cultures: std::collections::BTreeMap<_, _> = civ.towns().iter().map(|t| (t.id, t.culture)).collect();
+    let mut rest = (frontier && window.is_some_and(|w| w.pitch >= 20.))
+        .then(doorsteps::Doorsteps::default);
     for unit in civ.workers() {
         if frontier && window.is_some_and(|w| !w.sees(unit.x, unit.y)) {
             continue;
@@ -970,6 +973,9 @@ fn phased_overlays_with_facing(
             ..from
         });
         let pose = track.frame(progress, progress >= 1.0);
+        if let Some(row) = &mut rest {
+            row.observe(civ, unit, old, orders.is_none(), overlays.len());
+        }
         // Occupants sharing a tile can stand abreast without crossing its boundary.
         let identity=unit.id.wrapping_mul(0x9e37_79b9);
         let warmth=((identity>>18)&15) as f32/15.;
@@ -995,6 +1001,9 @@ fn phased_overlays_with_facing(
             } else { [1.0;4] },
             stable_id: id,
         });
+    }
+    if let Some(row) = rest {
+        row.place(&mut overlays);
     }
     for voyage in civ.voyages() {
         let (x, y) = voyage.position;
