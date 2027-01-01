@@ -67,7 +67,14 @@ fields!(Frontier {
 });
 
 impl Frontier {
-    pub(in crate::civilizations) fn validate_checkpoint(&self, c: &Civilizations) -> Option<()> {
+    pub(in crate::civilizations) fn validate_checkpoint(
+        &self,
+        c: &Civilizations,
+        forged: bool,
+    ) -> Option<()> {
+        // A founding hall keeps its original beds as people move or die.
+        // Only Worldforge admits six- and seven-person founding parties.
+        let hall_limit = if forged { 7 } else { 5 };
         let n = c.towns.len();
         let inside = |(x, y): Tile| x < c.side && y < c.side;
         if self.districts.len() != n
@@ -139,7 +146,7 @@ impl Frontier {
                 || t.residents != d.population.min(255) as u8
                 || d.incoming != incoming[i]
                 || d.homes.is_empty()
-                || !(4..=5).contains(&d.hall_beds)
+                || !(4..=hall_limit).contains(&d.hall_beds)
                 || d.supply.is_some() != d.project.is_some()
                 || d.project.is_some() != c.construction[i].is_some()
             {

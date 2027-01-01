@@ -174,7 +174,12 @@ macro_rules! civic_body {
                 Some(out)
             }
 
+            #[cfg(test)]
             pub(crate) fn thaw_frontier(bytes:&[u8])->Option<Self> {
+                Self::thaw_frontier_for_world(bytes, false)
+            }
+
+            pub(crate) fn thaw_frontier_for_world(bytes:&[u8], forged: bool)->Option<Self> {
                 if !(42..=MAX_BYTES).contains(&bytes.len()){return None;}
                 let (body,crc)=bytes.split_at(bytes.len()-4);
                 if (!body.starts_with(MAGIC) && !body.starts_with(DOMINION)) || crc!=crc32_ieee(body).to_le_bytes(){return None;}
@@ -188,7 +193,8 @@ macro_rules! civic_body {
                 let mut owner=Self::new_with_frontier(seed,side,crate::Ruleset::V020,true);
                 owner.tick=tick;
                 $(owner.$field=Wire::get(&mut r)?;)+
-                owner.validate_frame()?;
+                if forged && !body.starts_with(DOMINION) {return None;}
+                owner.validate_frame(forged)?;
                 if body.starts_with(DOMINION) {
                     let h = crate::lineage::Heritage::get(&mut r)?;
                     h.validate(&owner, tick)?;
@@ -313,7 +319,7 @@ impl Civilizations {
             .ok()
     }
 
-    fn validate_frame(&self) -> Option<()> {
+    fn validate_frame(&self, forged: bool) -> Option<()> {
         let n = self.towns.len();
         let area = usize::from(self.side).pow(2);
         let town = |id: u32| id > 0 && id as usize <= n;
@@ -404,7 +410,7 @@ impl Civilizations {
         }
         self.councils.validate_checkpoint(self)?;
         self.migration.validate_checkpoint(self)?;
-        self.frontier.as_ref()?.validate_checkpoint(self)?;
+        self.frontier.as_ref()?.validate_checkpoint(self, forged)?;
         Some(())
     }
 }

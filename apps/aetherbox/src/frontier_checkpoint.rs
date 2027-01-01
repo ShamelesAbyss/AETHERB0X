@@ -271,7 +271,8 @@ pub(crate) fn thaw_bound(
     }
     let projection = AtlasProjection::decode(r.blob(MAX)?).ok()?;
     let atlas = projection.restore(seed, side).ok()?;
-    let civilizations = Civilizations::thaw_frontier(r.blob(MAX)?)?;
+    let forged = d.preset.is_forged();
+    let civilizations = Civilizations::thaw_frontier_for_world(r.blob(MAX)?, forged)?;
     if civilizations.frontier_binding() != (seed, side, tick) || !civilizations.is_frontier()
         || portable.get(15).copied() != Some(civilizations.frontier_flags())
     {
@@ -279,7 +280,7 @@ pub(crate) fn thaw_bound(
     }
     let era = EraCheckpoint::decode(r.blob(MAX)?, tick).ok()?;
     let p = PresentationCursors::decode(r.blob(MAX)?, tick, side).ok()?;
-    let bestiary = Bestiary::decode_world(r.blob(MAX)?, seed, side, d.preset.is_forged()).ok()?;
+    let bestiary = Bestiary::decode_world(r.blob(MAX)?, seed, side, forged).ok()?;
     let biome_creep = BiomeCreep::decode_substrate(r.blob(MAX)?)?;
     let runes = RunicPatterns::decode(r.blob(MAX)?, &ground.surface).ok()?;
     let mire = Aethermire::decode(r.blob(MAX)?).ok()?;

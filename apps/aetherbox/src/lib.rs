@@ -361,6 +361,9 @@ impl World {
         if !(16..=128).contains(&side) {
             return Err(WorldError::InvalidSide);
         }
+        if preset.is_forged() {
+            return Err(WorldError::RulesetMismatch);
+        }
         Self::new_native_realm_with_ruleset(seed, preset, side, ruleset)
     }
 
@@ -374,6 +377,15 @@ impl World {
 
     /// New-world simulation. Legacy V020 is never silently upgraded.
     pub fn new_frontier(seed: u64, preset: Preset, side: u16) -> Result<Self, WorldError> {
+        if preset.is_forged() {
+            return Err(WorldError::RulesetMismatch);
+        }
+        Self::frontier_base(seed, preset, side)
+    }
+
+    // Worldforge requires Dominion. Only its constructor may return the new
+    // recipes to callers, after installing the matching founding laws.
+    fn frontier_base(seed: u64, preset: Preset, side: u16) -> Result<Self, WorldError> {
         if !matches!(side, 64 | 96 | 128 | 256) {
             return Err(WorldError::InvalidSide);
         }

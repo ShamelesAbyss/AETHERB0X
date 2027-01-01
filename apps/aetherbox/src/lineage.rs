@@ -280,11 +280,10 @@ impl World {
         peaceful: bool,
         independent: bool,
     ) -> Result<Self, WorldError> {
-        let mut w = if peaceful {
-            Self::new_peaceful_frontier(seed, preset, side)?
-        } else {
-            Self::new_frontier(seed, preset, side)?
-        };
+        let mut w = Self::frontier_base(seed, preset, side)?;
+        if peaceful {
+            w.civilizations.founding_peace();
+        }
         w.civilizations.heritage = Some(Heritage {
             independent,
             roots: Vec::new(),
