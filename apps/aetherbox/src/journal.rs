@@ -340,6 +340,7 @@ pub struct Journal {
     side: u16,
     ruleset: crate::Ruleset,
     frontier: bool,
+    peaceful: bool,
     tick: u64,
     entries: Vec<Entry>,
     imports: usize,
@@ -374,6 +375,12 @@ impl Journal {
         Self::create(seed, preset, side, crate::Ruleset::V020, true)
     }
 
+    pub fn new_peaceful_frontier(seed: u64, preset: Preset, side: u16) -> Result<Self, JournalError> {
+        let mut journal = Self::new_frontier(seed,preset,side)?;
+        journal.peaceful=true;
+        Ok(journal)
+    }
+
     fn create(seed: u64, preset: Preset, side: u16, ruleset: crate::Ruleset, frontier: bool)
         -> Result<Self, JournalError>
     {
@@ -384,6 +391,7 @@ impl Journal {
             side,
             ruleset,
             frontier,
+            peaceful: false,
             tick: 0,
             entries: Vec::new(),
             imports: 0,
@@ -440,7 +448,8 @@ impl Journal {
             world.tick(),
             world.ruleset(),
             world.is_frontier(),
-        ) != (self.seed, self.preset, self.side, self.tick, self.ruleset, self.frontier)
+            world.civilizations().peaceful(),
+        ) != (self.seed, self.preset, self.side, self.tick, self.ruleset, self.frontier, self.peaceful)
         {
             return Err(JournalError::WorldMismatch);
         }
@@ -491,7 +500,7 @@ impl Journal {
         out.extend_from_slice(&self.seed.to_le_bytes());
         out.extend_from_slice(&self.side.to_le_bytes());
         out.push(encode_enum(&PRESETS, self.preset));
-        out.push(self.ruleset as u8 | if self.frontier { 0x80 } else { 0 });
+        out.push(self.ruleset as u8 | if self.peaceful { 0xc0 } else if self.frontier { 0x80 } else { 0 });
         out.extend_from_slice(&self.tick.to_le_bytes());
         out.extend_from_slice(&(self.entries.len() as u32).to_le_bytes());
         for &e in &self.entries {
@@ -532,7 +541,9 @@ impl Journal {
     /// input cannot alter the caller's current World or disk copy.
     pub fn reopen(bytes: &[u8]) -> Result<(Self, World), JournalError> {
         let journal = Self::decode(bytes)?;
-        let mut world = if journal.frontier {
+        let mut world = if journal.peaceful {
+            World::new_peaceful_frontier(journal.seed, journal.preset, journal.side)?
+        } else if journal.frontier {
             World::new_frontier(journal.seed, journal.preset, journal.side)?
         } else {
             World::new_with_ruleset(journal.seed, journal.preset, journal.side, journal.ruleset)?
@@ -560,10 +571,11 @@ impl Journal {
             return Err(JournalError::Envelope);
         }
         let frontier = &bytes[..4] == b"ABJF";
-        if frontier != (bytes[15] & 0x80 != 0) {
+        let peaceful = bytes[15] & 0x40 != 0;
+        if frontier != (bytes[15] & 0x80 != 0) || peaceful && !frontier {
             return Err(JournalError::Envelope);
         }
-        let ruleset = crate::Ruleset::from_byte(bytes[15] & 0x7f).ok_or(JournalError::Envelope)?;
+        let ruleset = crate::Ruleset::from_byte(bytes[15] & 0x3f).ok_or(JournalError::Envelope)?;
         let is_v020 = matches!(&bytes[..4], b"ABJ8" | b"ABJ9" | b"ABJF");
         if is_v020 != (ruleset == crate::Ruleset::V020) {
             return Err(JournalError::Envelope);
@@ -655,6 +667,7 @@ impl Journal {
             side,
             ruleset,
             frontier,
+            peaceful,
             tick,
             entries,
             imports,
