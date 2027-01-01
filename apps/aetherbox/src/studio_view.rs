@@ -492,7 +492,9 @@ pub(crate) fn build_studio_frame_with_relief(
     let mut flora = Vec::new();
     let mut silt = Vec::new();
     let mut marine = Vec::new();
-    let mut banks = Vec::new();
+    let mut banks = ocean::Shoreline::default();
+    let mut glints = Vec::new();
+    let mut currents = Vec::new();
     // Sample across the entire visible forest instead of spending all of
     // the foliage budget along the north edge on large or lush worlds.
     let wooded = |c: &EntropyCell| c.vegetation_mu >= 440 && !c.burning
@@ -536,10 +538,15 @@ pub(crate) fn build_studio_frame_with_relief(
                     tide.refract([x, y], stride, &mut uv, &mut top_color, &mut bottom_color);
                     if stride == 1 && detail.relief && pitch >= 9.0 && c.water_mu >= 32 {
                         tide.details([x, y], c, bounds, pane, &mut marine);
-                        if let Some(city)=detail.streets.filter(|_|banks.len()<=446) {
+                        if frontier {
+                            tide.reflections([x,y],bounds,atlas,pane,&mut glints);
+                        }
+                        if let Some(city)=detail.streets {
                             let shapes=countryside::littoral([x,y],c,city.surface_phase,
                                 |dx,dy|grid.at(x,y,dx,dy).map(|(_,_,cell)|cell));
+                            let coast=shapes[0].is_some();
                             for piece in shapes.into_iter().flatten(){
+                                if !coast && currents.len()>=ocean::SHORE_QUOTA {break;}
                                 let mut uv=atlas.uv(piece.frame);
                                 if piece.flip[0]{uv.swap(0,2);}
                                 if piece.flip[1]{uv.swap(1,3);}
@@ -548,7 +555,9 @@ pub(crate) fn build_studio_frame_with_relief(
                                     bounds:[bounds[0]+l*pitch,bounds[1]+t*pitch,
                                             bounds[0]+r*pitch,bounds[1]+b*pitch],
                                     uv,color:[1.,1.,1.,piece.alpha],
-                                }).clipped(pane){banks.push(q);}
+                                }).clipped(pane){
+                                    if coast {banks.offer([x,y],piece.frame,q);} else {currents.push(q);}
+                                }
                             }
                         }
                     }
@@ -622,8 +631,7 @@ pub(crate) fn build_studio_frame_with_relief(
     }
     silt.truncate((MAX_FRAME_QUADS - OVERLAY_QUOTA).saturating_sub(ground.len()));
     ground.extend(silt);
-    banks.truncate(10_750usize.saturating_sub(ground.len()));
-    ground.extend(banks);
+    banks.append(currents,glints,&mut ground);
     marine.truncate((MAX_FRAME_QUADS - OVERLAY_QUOTA - 512).saturating_sub(ground.len()));
     ground.extend(marine);
     if detail.relief {
@@ -732,6 +740,15 @@ pub(crate) fn build_studio_frame_with_relief(
         for &(feet, id, q) in sprites.iter().chain(&flora) {
             if budget == 0 {
                 break;
+            }
+            if frontier && id >> 60 == 5 && stride == 1 {
+                if let Some(tide)=detail.tide{
+                    for band in tide.mirror(&q,feet,&grid,origin,pitch,pane).into_iter().flatten().take(budget) {
+                        ground.push(band);
+                        budget-=1;
+                    }
+                }
+                continue;
             }
             if frontier && id >> 60 == 3 {
                 let area = (((q.x0 + q.x1) / pitch).round() as i32, (feet * 2. / pitch).round() as i32);

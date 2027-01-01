@@ -1126,10 +1126,14 @@ fn ground(key: StudioFrame, seed: u64) -> ImageRgba {
                     let drift = noise(x + clump / 42, y * 2, 8, 7);
                     let ridge = (24 - (drift + leaf / 2).abs()).max(0);
                     let cross = (21 - (clump + short / 3).abs()).max(0);
-                    let glint = (ridge + cross) / if deep { 3 } else { 1 };
+                    let filament = (15 - (drift + clump / 3).abs()).max(0);
+                    let glint = (ridge + cross + 2 * filament) / if deep { 2 } else { 1 };
+                    // Long facets follow the waves. The short bright caustics
+                    // are baked once and move with the world-space sampler.
+                    let facet = noise(x + y / 3, y * 4, 8, 12) / 11;
                     (
-                        if deep { [58, 172, 191] } else { [143, 224, 205] },
-                        clump / 18 + drift / 15 + micro / 58,
+                        if deep { [72, 168, 192] } else { [142, 218, 205] },
+                        clump / 15 + drift / 12 + facet + micro / 45,
                         [glint, glint * 3 / 4, glint / 2],
                     )
                 }
