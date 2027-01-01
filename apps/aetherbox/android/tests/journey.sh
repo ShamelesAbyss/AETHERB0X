@@ -75,17 +75,15 @@ finish() {
 trap finish EXIT
 adb -s "$serial" logcat -v threadtime -s EIDOLITH-LUMEN:I AndroidRuntime:E Vulkan:E libc:F ActivityManager:W >"$out/guest.log" &
 log_job=$!
-# Settle System UI before the first resize and keep touch hit targets
-# stable while dialogs open. These settings only affect the named AVD.
+# Start in portrait at boot. Avoid resizing a busy launcher during setup.
 for scale in animator_duration_scale transition_animation_scale window_animation_scale; do
   device shell settings put global "$scale" 0
 done
 device shell settings put secure immersive_mode_confirmations confirmed
 device shell wm dismiss-keyguard
-sleep 10
-device shell wm size 864x1728
-device shell wm density 320
-sleep 2
+device shell wm size | tr -d '\r' | grep -Fx 'Physical size: 864x1728'
+device shell wm density | tr -d '\r' | grep -Fx 'Physical density: 320'
+sleep 12
 timeout 360s bash "$instr/run-upgrade.sh" "$tests" "$out/upgrade" | tee "$out/upgrade.log"
 device shell dumpsys package "$package" >"$out/installed.txt"
 grep -Eq 'versionCode=6([[:space:]]|$)' "$out/installed.txt"

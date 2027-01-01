@@ -34,6 +34,7 @@ public final class PlayerJourney extends Instrumentation {
     private static final String APP = "com.shamelessabyss.aetherbox";
     private String phase, stage;
     private UiAutomation ui;
+    private boolean recoveredLauncher;
     private final Bundle results = new Bundle();
 
     @Override public void onCreate(Bundle arguments) {
@@ -102,12 +103,36 @@ public final class PlayerJourney extends Instrumentation {
             AccessibilityNodeInfo root = ui.getRootInActiveWindow();
             AccessibilityNodeInfo match = scan(root, query);
             if (match != null) return match;
+            if (!recoveredLauncher && "baseline".equals(phase) && quickstep(root)) {
+                // On this disposable API 35 guest, Wait reopens the same
+                // launcher ANR over the baseline. Allow Android to restart
+                // only Quickstep, via its own dialog, once. Never use a
+                // coordinate here that could land on a different window.
+                recoveredLauncher = true;
+                shot("quickstep-stall");
+                stage = "waiting for " + query;
+                root = ui.getRootInActiveWindow();
+                if (quickstep(root)) {
+                    AccessibilityNodeInfo close = scan(root, "=Close app");
+                    if (close == null || !close.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                        throw new AssertionError("Quickstep system control unavailable");
+                    results.putString("launcher", "Quickstep system recovery once");
+                    waitMs(900);
+                }
+                continue;
+            }
             if (!scrolled && now() > deadline - 43_000 && root != null) {
                 scrolled = scrollList(root);
             }
             waitMs(140);
         } while (now() < deadline);
         throw new AssertionError("Missing control or status " + query);
+    }
+    private boolean quickstep(AccessibilityNodeInfo root) {
+        return root != null && "android".equals(s(root.getPackageName()))
+                && (scan(root, "=Quickstep isn't responding") != null
+                    || scan(root, "=Quickstep isn’t responding") != null)
+                && scan(root, "=Wait") != null && scan(root, "=Close app") != null;
     }
     private boolean scrollList(AccessibilityNodeInfo n) {
         if (n == null) return false;
