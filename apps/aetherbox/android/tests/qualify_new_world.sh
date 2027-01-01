@@ -13,3 +13,6 @@ if ! grep -Fxq 'AETHERB0X_NEW_WORLD_HOST_PASS presets=6 save_reopen=exact' <<< "
   echo 'FAIL Android New World gate: exact native host test did not emit its success marker' >&2
   exit 1
 fi
+# The historical matrix above is deliberately retained for replay.
+cargo test --manifest-path "$here/rust/Cargo.toml" --locked --offline \
+  --release --lib forge::tests:: -- --nocapture --test-threads=1

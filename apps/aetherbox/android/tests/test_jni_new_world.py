@@ -46,7 +46,11 @@ AppWorld* ab_android_create_sized(uint64_t seed,uint32_t preset,bool ecology,uin
     const bool regular = ((preset <= 5) || (preset >= 0x100 && preset <= 0x105))
                          && (side == 64 || side == 96 || side == 128);
     const bool scenario = (preset == 8 && seed == 7433 && side == 64 && !ecology);
-    return regular || scenario ? new AppWorld{preset} : nullptr;
+    const bool forged = (preset & 0x2500) == 0x2500 && !ecology
+        && (preset & 255) >= 10 && (preset & 255) <= 16
+        && (side == 64 || side == 96 || side == 128 || side == 256)
+        && seed == UINT64_C(13762283057876645407);
+    return regular || scenario || forged ? new AppWorld{preset} : nullptr;
 }
 void ab_android_destroy(AppWorld* w) { delete w; }
 bool uploadAtlas(int&,AppWorld*) { return allow_atlas; }
@@ -79,7 +83,17 @@ int main() {
             }
         }
     }
+    // The photographed unsigned seed has its sign bit set in Java's jlong.
+    constexpr jlong wide = -4684461015832906209LL;
+    for (jint side : {64, 96, 128, 256}) {
+        for (jint flags : {0x270a, 0x2f0b, 0x670c, 0x6f0d, 0x270e, 0x270f, 0x2510}) {
+            require(newWorld(nullptr, nullptr, p, wide, flags, false, side) == 0
+                    && h.world->request == static_cast<uint32_t>(flags), "Worldforge selector or high seed lost");
+        }
+    }
     const auto* before = h.world;
+    require(newWorld(nullptr, nullptr, p, wide, 0x270a, true, 64) == -1
+            && h.world == before, "mass fixture replaced a Worldforge world");
     require(newWorld(nullptr, nullptr, p, 4507, 0x200, false, 64) == -1,
             "Rust's rejection was not honored");
     require(h.world == before, "rejected world replaced the active world");
@@ -95,7 +109,7 @@ int main() {
     require(newWorld(nullptr, nullptr, p, 4507, 0x101, false, 96) == -3 && h.world == before,
             "world changed during renderer recovery");
     ab_android_destroy(h.world);
-    std::puts("PASS JNI regular V020, Three Hearths, legacy, and atomic refusal");
+    std::puts("PASS JNI Worldforge, full seed, V020, historical starters, legacy, and atomic refusal");
 }
 """
 
@@ -105,6 +119,12 @@ with tempfile.TemporaryDirectory(prefix="aether-jni-new-world-") as out:
     production = SOURCE.read_text(encoding="utf-8")
     body = production[production.index(SIGNATURE) : production.index(NEXT)]
     src.write_text(PRELUDE + body + CASES, encoding="utf-8")
-    subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-Wextra",
-                    "-Werror", str(src), "-o", str(exe)], check=True)
+    compiler = os.environ.get("CXX", "c++")
+    if Path(compiler).name.lower() in ("cl", "cl.exe"):
+        exe = exe.with_suffix(".exe")
+        args = ["/nologo", "/EHsc", "/std:c++17", "/W4", "/WX",
+                str(src), "/Fe:" + str(exe), "/Fo:" + str(exe.with_suffix(".obj"))]
+    else:
+        args = ["-std=c++17", "-Wall", "-Wextra", "-Werror", str(src), "-o", str(exe)]
+    subprocess.run([compiler, *args], check=True)
     subprocess.run([str(exe)], check=True)

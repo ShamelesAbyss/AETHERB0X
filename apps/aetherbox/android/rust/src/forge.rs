@@ -483,3 +483,6 @@ pub unsafe extern "C" fn ab_android_forge_preview(
         bytes.len()
     })
 }
+
+#[cfg(test)]
+mod tests;
