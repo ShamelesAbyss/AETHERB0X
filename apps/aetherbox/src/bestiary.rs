@@ -16,6 +16,8 @@ use eidolith_ethelia::{
 };
 use std::collections::BTreeMap;
 
+mod ecology;
+
 pub const MAX_INDIVIDUALS: usize = 96;
 const MAX_TILE_WILDLIFE: usize = 3;
 const LEGACY_RECORD: usize = 5 + ETH1_RECORD_BYTES;
@@ -261,11 +263,21 @@ pub struct Bestiary {
     entries: BTreeMap<u64, Individual>,
     // Durable even after an imported actor dies. Local ID -> source lineage.
     imports: BTreeMap<u64, u64>,
+    // Derived from the enclosing world law and live positions. Neither the
+    // spatial index nor the drained terrain exchange belongs in ABG records.
+    sites: Option<BTreeMap<Tile, usize>>,
+    exchange: Vec<(u16, u16, i16)>,
 }
 
 impl Bestiary {
     pub fn new(seed: u64, side: u16) -> Self {
+        Self::for_world(seed, side, false)
+    }
+
+    pub fn for_world(seed: u64, side: u16, forged: bool) -> Self {
         Self {
+            sites: forged.then(BTreeMap::new),
+            exchange: Vec::new(),
             last_tick: 0,
             losses: [0; 6],
             seed,
@@ -349,16 +361,19 @@ impl Bestiary {
         if !c.kind.suitable(cell) {
             return Err(BestiaryError::Unsuitable);
         }
-        if self
-            .entries
-            .values()
-            .filter(|i| (i.x, i.y) == (x, y))
-            .count()
-            >= MAX_TILE_WILDLIFE
-        {
+        if self.density((x, y)) >= MAX_TILE_WILDLIFE {
             return Err(BestiaryError::Occupied);
         }
         let c = self.entries.get_mut(&id).expect("validated donor");
+        if let Some(sites) = &mut self.sites {
+            let old = (c.x, c.y);
+            let count = sites.get_mut(&old).expect("indexed donor");
+            *count -= 1;
+            if *count == 0 {
+                sites.remove(&old);
+            }
+            *sites.entry((x, y)).or_default() += 1;
+        }
         (c.x, c.y) = (x, y);
         Ok(())
     }
@@ -416,19 +431,13 @@ impl Bestiary {
         if x >= self.side || y >= self.side {
             return Err(BestiaryError::Bounds);
         }
-        if self.entries.len() >= MAX_INDIVIDUALS || self.next_id == u64::MAX {
+        if self.entries.len() >= self.capacity() || self.next_id == u64::MAX {
             return Err(BestiaryError::Capacity);
         }
         if !kind.suitable(cell) {
             return Err(BestiaryError::Unsuitable);
         }
-        if self
-            .entries
-            .values()
-            .filter(|i| (i.x, i.y) == (x, y))
-            .count()
-            >= MAX_TILE_WILDLIFE
-        {
+        if self.density((x, y)) >= MAX_TILE_WILDLIFE {
             return Err(BestiaryError::Occupied);
         }
         Ok(())
@@ -470,6 +479,18 @@ impl Bestiary {
             DiscoveryTuning::default(),
             None,
         );
+        if self.last_tick == 0 && self.sites.is_some() {
+            let mut bp = bp;
+            let lineage = bp.genome.lineage_id.0;
+            let age = ecology::founding_age(self.seed, self.next_id, lineage);
+            bp.stage = age_stage(age, lineage_lifespan(lineage));
+            let id = self.insert_new(kind, x, y, bp)?;
+            self.entries
+                .get_mut(&id)
+                .expect("inserted founder")
+                .age_ticks = age;
+            return Ok(id);
+        }
         self.insert_new(kind, x, y, bp)
     }
 
@@ -552,6 +573,10 @@ impl Bestiary {
         {
             return Err(BestiaryError::Bounds);
         }
+        let parents = [a.id, b.id];
+        if self.sites.is_some() && a.energy.min(b.energy) < ecology::PARENT_COST {
+            return Err(BestiaryError::IncompatibleParents);
+        }
         let kind = a.kind;
         // A timed magical overlay is never inherited. Recombine underlying
         // blueprints (including any naturally generated canonical profile).
@@ -583,7 +608,16 @@ impl Bestiary {
             self.next_id,
         )
         .map_err(|_| BestiaryError::InvalidGenome)?;
-        self.insert_new(kind, x, y, child)
+        let id = self.insert_new(kind, x, y, child)?;
+        if self.sites.is_some() {
+            for parent in parents {
+                self.entries
+                    .get_mut(&parent)
+                    .expect("validated parent")
+                    .energy -= ecology::PARENT_COST;
+            }
+        }
+        Ok(id)
     }
 
     fn insert_new(
@@ -628,6 +662,9 @@ impl Bestiary {
                 affliction: None,
             },
         );
+        if let Some(sites) = &mut self.sites {
+            *sites.entry((x, y)).or_default() += 1;
+        }
         self.next_id += 1;
         id
     }
@@ -651,10 +688,14 @@ impl Bestiary {
         self.last_tick = tick;
         let seed = self.seed;
         let side = self.side;
-        let mut occupied = BTreeMap::<Tile, usize>::new();
+        let forged = self.sites.is_some();
+        let mut habitat = forged.then(|| ecology::Habitat::new(self));
+        let mut occupied = self.sites.take().unwrap_or_default();
         let mut before = [0usize; 6];
         for c in self.entries.values() {
-            *occupied.entry((c.x, c.y)).or_default() += 1;
+            if !forged {
+                *occupied.entry((c.x, c.y)).or_default() += 1;
+            }
             before[c.kind as usize] += 1;
         }
         let mut dead = BTreeMap::<u64, DeathCause>::new();
@@ -688,7 +729,9 @@ impl Bestiary {
                             return None;
                         }
                         let comfort = thermal_quality(c, cell);
-                        let food = if c.energy < 740 {
+                        let food = if let Some(habitat) = &habitat {
+                            habitat.appeal(c, p, cell, tick)
+                        } else if c.energy < 740 {
                             i32::from(habitat_credit(c, cell, tick)) * 2
                         } else {
                             0
@@ -697,6 +740,15 @@ impl Bestiary {
                         Some((comfort + food + jitter, p, cell))
                     })
                     .max_by_key(|(score, p, _)| (*score, std::cmp::Reverse(*p)));
+                let best = best.filter(|&(score, _, _)| match (&habitat, current) {
+                    (Some(habitat), Some(cell)) if safe => {
+                        let hold = thermal_quality(c, cell)
+                            + habitat.appeal(c, original, cell, tick)
+                            + (mix64(rng ^ 0xb45d) % 29) as i32;
+                        score > hold
+                    }
+                    _ => true,
+                });
                 if let Some((_, p, _)) = best {
                     if let Some(count) = occupied.get_mut(&original) {
                         *count -= 1;
@@ -730,8 +782,11 @@ impl Bestiary {
                 if !unsafe_cell && warmth > 0 && (mix64(rng ^ 0x2a3c_0891) % 3) == 0 {
                     let energy = habitat_credit(c, cell, tick);
                     if energy > 0 && c.energy < MAX_ENERGY {
-                        c.energy = c.energy.saturating_add(energy).min(MAX_ENERGY);
-                        report.habitat_fed += 1;
+                        let energy = habitat.as_mut().map_or(energy, |h| h.feed(c, cell, energy));
+                        if energy > 0 {
+                            c.energy = c.energy.saturating_add(energy).min(MAX_ENERGY);
+                            report.habitat_fed += 1;
+                        }
                     }
                 }
             }
@@ -776,7 +831,7 @@ impl Bestiary {
             }
             let c = &self.entries[&id];
             let pos = (c.x, c.y);
-            let can_hunt = c.energy <= 780
+            let can_hunt = c.energy <= if forged { 420 } else { 780 }
                 && lookup(pos.0, pos.1).is_some_and(|cell| traversable(c.kind, cell));
             if can_hunt {
                 let prey = std::iter::once(pos)
@@ -803,8 +858,13 @@ impl Bestiary {
                         report.ward_blocks += 1;
                     } else {
                         dead.insert(prey, DeathCause::Predation { id });
+                        let credit = if forged {
+                            200 + self.entries[&prey].energy / 2
+                        } else {
+                            360
+                        };
                         self.entries.get_mut(&id).unwrap().energy =
-                            (c.energy + 360).min(MAX_ENERGY);
+                            (c.energy + credit).min(MAX_ENERGY);
                         report.hunted += 1;
                     }
                 }
@@ -884,6 +944,10 @@ impl Bestiary {
         }
         for (id, cause) in dead {
             let c = self.entries.remove(&id).expect("queued living record");
+            if let Some(habitat) = &mut habitat {
+                *occupied.get_mut(&(c.x, c.y)).expect("indexed loss") -= 1;
+                habitat.recycle(&c, cause, lookup(c.x, c.y));
+            }
             let losses = &mut self.losses[c.kind as usize];
             *losses = losses.saturating_add(1);
             report.deaths.push(Death {
@@ -891,6 +955,12 @@ impl Bestiary {
                 kind: c.kind,
                 cause,
             });
+        }
+        if let Some(habitat) = habitat {
+            occupied.retain(|_, count| *count > 0);
+            self.sites = Some(occupied);
+            self.reproduction(tick, &tiles, &habitat, &mut lookup, &mut report);
+            self.exchange = habitat.finish();
         }
         for kind in Kind::ALL {
             if before[kind as usize] > 0 && !self.entries.values().any(|i| i.kind == kind) {
@@ -957,9 +1027,19 @@ impl Bestiary {
     }
 
     pub fn decode(bytes: &[u8], seed: u64, side: u16) -> Result<Self, BestiaryError> {
+        Self::decode_world(bytes, seed, side, false)
+    }
+
+    pub fn decode_world(
+        bytes: &[u8],
+        seed: u64,
+        side: u16,
+        forged: bool,
+    ) -> Result<Self, BestiaryError> {
+        let limit = ecology::capacity(side, forged);
         let invalid = BestiaryError::InvalidSnapshot;
         if bytes.len() < LEGACY_HEADER
-            || bytes.len() > HEADER + MAX_INDIVIDUALS * IMPORT_RECORD + MAX_IMPORTS * IMPORT_RECEIPT
+            || bytes.len() > HEADER + limit * IMPORT_RECORD + MAX_IMPORTS * IMPORT_RECEIPT
             || u64::from_le_bytes(bytes[4..12].try_into().map_err(|_| invalid)?) != seed
             || u16::from_le_bytes(bytes[12..14].try_into().map_err(|_| invalid)?) != side
             || (!(16..=128).contains(&side) && side != 256)
@@ -978,10 +1058,10 @@ impl Bestiary {
             bytes[22..24].try_into().map_err(|_| invalid)?,
         ));
         let rows_end = header + count * width;
-        if next == 0 || count > MAX_INDIVIDUALS || bytes.len() < rows_end {
+        if next == 0 || count > limit || bytes.len() < rows_end {
             return Err(invalid);
         }
-        let mut bank = Self::new(seed, side);
+        let mut bank = Self::for_world(seed, side, forged);
         let trailer = &bytes[rows_end..];
         if width == IMPORT_RECORD {
             if trailer.is_empty()
@@ -1103,6 +1183,9 @@ impl Bestiary {
             return Err(invalid);
         }
         bank.next_id = next;
+        if forged {
+            bank.sites = Some(occupancy);
+        }
         Ok(bank)
     }
 }
@@ -1200,6 +1283,7 @@ pub struct Death {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct StepReport {
+    pub births: Vec<u64>,
     pub moved: u32,
     pub habitat_fed: u32,
     pub hunted: u32,

@@ -491,6 +491,7 @@ pub(crate) fn build_studio_frame_with_relief(
     let mut ground = Vec::new();
     let mut flora = Vec::new();
     let mut crowns = Vec::new();
+    let mut landmarks = countryside::Landmarks::default();
     let mut silt = Vec::new();
     let mut marine = Vec::new();
     let mut banks = ocean::Shoreline::default();
@@ -500,8 +501,11 @@ pub(crate) fn build_studio_frame_with_relief(
     // the foliage budget along the north edge on large or lush worlds.
     let wooded = |c: &EntropyCell| c.vegetation_mu >= 440 && !c.burning
         && StudioFrame::terrain(c) == StudioFrame::Woodland;
-    let flora_limit = if frontier { 520 } else { FLORA_QUOTA };
-    let tree_odds = if (pitch >= MIN_SPRITE_PITCH && stride == 1) || frontier && pitch >= 4.5 {
+    let flora_limit = if frontier { countryside::Landmarks::LIMIT } else { FLORA_QUOTA };
+    // At atlas scale keep woods and ridges legible on the same decimated
+    // grid as the land. A coarse stamp still requires a real source cell.
+    let landmark_pitch = (pitch * f32::from(stride)).min(7.).max(pitch);
+    let tree_odds = if (pitch >= MIN_SPRITE_PITCH && stride == 1) || frontier && landmark_pitch >= 4.5 {
         let count = grid.cells.iter().flatten().filter(|c| wooded(c)).count();
         let chance = if frontier { 45_000 } else if pitch >= 24.0 { 31_000 } else { 19_000 };
         ((flora_limit * 7 / 8) * 65536 / count.max(1)).min(chance)
@@ -587,19 +591,12 @@ pub(crate) fn build_studio_frame_with_relief(
                 }
             }
             if let Some(streets) = detail.streets {
-                if (detail.relief || key == StudioFrame::Woodland) && flora.len() < flora_limit && !streets.roofs.contains(&(x,y))
+                if (detail.relief || key == StudioFrame::Woodland) && !streets.roofs.contains(&(x,y))
                     && !streets.ground.contains_key(&(x,y)) {
                     let breeze = detail.tide.map_or(0., |t| t.wind(x,y));
-                    if let Some(mut o) = countryside::detail([x,y], c, pitch, tree_odds, breeze) {
-                        let crown = detail.garden.as_ref()
-                            .filter(|_| stride == 1 && detail.relief)
-                            .and_then(|g| g.blossom(flora.len(), [x,y], c, &mut o));
-                        if let Some(q) = world_sprite(atlas, origin, pitch, pane, side, o) {
-                            if let Some(crown) = crown {
-                                crowns.push(crown);
-                            }
-                            flora.push(q);
-                        }
+                    if let Some(mut o) = countryside::detail(streets.landscape_seed, [x,y], c, landmark_pitch, tree_odds, breeze) {
+                        o.size_tiles = (o.size_tiles * landmark_pitch / pitch).min(4.9);
+                        landmarks.offer([x, y], o);
                     }
                 }
             } else if tree_odds > 0 && flora.len() < flora_limit && wooded(&c) {
@@ -634,6 +631,16 @@ pub(crate) fn build_studio_frame_with_relief(
                     }
                 }
             }
+        }
+    }
+    // Bind blossom indices only after thinning, in the final depth order.
+    for ([x,y], mut o) in landmarks.finish() {
+        let crown = detail.garden.as_ref()
+            .filter(|_| stride == 1 && detail.relief)
+            .and_then(|g| g.blossom(flora.len(), [x,y], grid.get(x,y)?, &mut o));
+        if let Some(q) = world_sprite(atlas, origin, pitch, pane, side, o) {
+            if let Some(crown) = crown { crowns.push(crown); }
+            flora.push(q);
         }
     }
     silt.truncate((MAX_FRAME_QUADS - OVERLAY_QUOTA).saturating_sub(ground.len()));

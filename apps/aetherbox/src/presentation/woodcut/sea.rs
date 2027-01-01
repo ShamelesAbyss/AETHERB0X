@@ -62,7 +62,7 @@ impl Pen {
         self.dot(4, 16, LIGHT);
     }
 
-    pub(super) fn bank(&mut self, mask: u32) {
+    pub(super) fn bank(&mut self, mask: u32, salt: u32) {
         for y in 0..32i32 {
             for x in 0..32i32 {
                 let mut d = 64;
@@ -77,33 +77,41 @@ impl Pen {
                         let a = edges[i];
                         let b = edges[(i + 1) % 4];
                         let along = if i % 2 == 0 { x } else { y };
+                        // The wash is anchored at either end so adjacent
+                        // beach segments always meet at the same waterline.
+                        let notch = (salt.rotate_left((along / 4) as u32) >> 29) as i32;
                         let wobble = match along {
                             3..=7 | 21..=24 => 1,
                             8..=10 => 2,
                             14..=16 | 26..=28 => -1,
                             _ => 0,
                         };
-                        d = d.min(a - wobble);
+                        let wave = if (3..=28).contains(&along) {
+                            wobble + notch / 3
+                        } else {
+                            0
+                        };
+                        d = d.min(a - wave);
                         // A mound of raised sand where two dry faces meet.
                         if mask & (1 << ((i + 1) % 4)) != 0 {
-                            d = d.min(a + b - 8);
+                            d = d.min(a + b - 11);
                         }
                     }
                 }
                 let pebble = (x * 37 + y * 43 + x * y * 3) % 19;
                 let (color, alpha) = match d {
-                    ..=-1 if pebble < 6 => (0x557364, 255),
-                    ..=-1 => (0xa78a64, 255),
+                    ..=-1 if pebble < 6 => (0x556761, 255),
+                    ..=-1 => (0xa68556, 255),
                     0 if pebble < 6 => (0xf4d290, 255),
-                    0 => (0xe2aa6f, 255),
-                    1 => (0x9acc9e, 240),
-                    2 => (0x3eb9a4, 209),
-                    3 if pebble % 4 != 0 => (0xd6ffe4, 250),
-                    4 if pebble % 5 != 1 => (0xa6ffed, 219),
-                    3..=5 => (0x4be2ca, 174),
-                    6..=7 if pebble < 6 => (0x7cfff0, 134),
-                    6..=8 => (0x32d5ca, 64),
-                    9 if pebble < 3 => (0xcdfff8, 166),
+                    0 => (0xe2b77c, 255),
+                    1 => (0xa4c5a6, 240),
+                    2 => (0x45ac9c, 215),
+                    3 if pebble % 4 != 0 => (0xfff5d1, 253),
+                    4 if pebble % 5 != 1 => (0xbdf4df, 226),
+                    3..=5 => (0x5bd9c1, 165),
+                    6..=7 if pebble < 6 => (0xbdebd7, 140),
+                    6..=8 => (0x52bfae, 64),
+                    9 if pebble < 3 => (0xeffae5, 164),
                     _ => continue,
                 };
                 self.spray(x, y, color, alpha)

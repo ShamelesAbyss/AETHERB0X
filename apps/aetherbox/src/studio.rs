@@ -1007,7 +1007,7 @@ impl StudioAtlas {
                         crate::presentation::woodcut::paint(key)
                     }
                     StudioFrame::CalamityGlint => calamity_glint(),
-                    _ if i >= StudioFrame::DawnHall as usize => crate::presentation::woodcut::paint(key),
+                    _ if i >= StudioFrame::DawnHall as usize => crate::presentation::woodcut::paint_seeded(key, seed),
                     _ => civic(key),
                 }
             };
@@ -1229,7 +1229,7 @@ fn ground(key: StudioFrame, seed: u64) -> ImageRgba {
                     // are baked once and move with the world-space sampler.
                     let facet = noise(x + y / 3, y * 4, 8, 12) / 11;
                     (
-                        if deep { [72, 168, 192] } else { [142, 218, 205] },
+                        if deep { [57, 163, 185] } else { [135, 213, 198] },
                         clump / 15 + drift / 12 + facet + micro / 45,
                         [glint, glint * 3 / 4, glint / 2],
                     )
@@ -1244,7 +1244,7 @@ fn ground(key: StudioFrame, seed: u64) -> ImageRgba {
                         0
                     };
                     (
-                        [243, 202, 135],
+                        [233, 197, 138],
                         drift / 12 + short / 24 + micro / 32 + grit,
                         [2, 0, -2],
                     )
@@ -1259,8 +1259,8 @@ fn ground(key: StudioFrame, seed: u64) -> ImageRgba {
                         0
                     };
                     (
-                        [131, 181, 96],
-                        clump / 12 + leaf / 16 + micro / 26 + blades,
+                        [129, 172, 100],
+                        clump / 10 + leaf / 14 + micro / 30 + blades,
                         [clump / 26, leaf / 24, -clump / 19],
                     )
                 }
@@ -1270,8 +1270,8 @@ fn ground(key: StudioFrame, seed: u64) -> ImageRgba {
                     let litter = (leaf + clump / 2 - 40).clamp(0, 72) / 7;
                     let shade = if short < -100 { -9 } else { 0 };
                     (
-                        [55, 127, 86],
-                        clump / 25 + leaf / 19 + bevel / 4 + micro / 22 + shade,
+                        [64, 127, 89],
+                        clump / 14 + leaf / 16 + bevel / 3 + micro / 26 + shade,
                         [litter + clump / 25, litter / 3, -litter / 3],
                     )
                 }
@@ -1286,13 +1286,13 @@ fn ground(key: StudioFrame, seed: u64) -> ImageRgba {
                         0
                     };
                     (
-                        [155, 156, 169],
+                        [150, 154, 159],
                         clump / 14 + leaf / 19 + stria / 17 + bevel + micro / 29 + facet,
                         [-clump / 32, 0, clump / 32],
                     )
                 }
                 StudioFrame::Snow => (
-                    [226, 242, 248],
+                    [220, 235, 233],
                     clump / 16 + leaf / 26 + micro / 36,
                     [0, 0, -clump / 30],
                 ),
