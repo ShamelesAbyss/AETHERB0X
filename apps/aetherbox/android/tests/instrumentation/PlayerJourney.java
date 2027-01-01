@@ -301,10 +301,35 @@ public final class PlayerJourney extends Instrumentation {
         press("World");press("Save current world");expect("World saved");
         waitMs(340);
     }
+    private AccessibilityNodeInfo settledLoad() {
+        stage="waiting for a stable load confirmation";
+        final long deadline=now()+8000;
+        int window=-1;
+        Rect previous=null;
+        long steadySince=0;
+        do {
+            AccessibilityNodeInfo root=ui.getRootInActiveWindow();
+            AccessibilityNodeInfo current=scan(root,"=Load");
+            if(current!=null&&current.isEnabled()&&current.isClickable()
+                    &&scan(root,"+Load this checkpoint?")!=null) {
+                Rect target=bounds(current);
+                if(window!=current.getWindowId()||!target.equals(previous)) {
+                    window=current.getWindowId();
+                    previous=target;
+                    steadySince=now();
+                }else if(now()-steadySince>=320)return current;
+            }else previous=null;
+            waitMs(80);
+        }while(now()<deadline);
+        throw new AssertionError("Unstable Load button on checkpoint dialog");
+    }
     private void load(String name) {
         press("World");press("Load saved world");click(node("+"+name));
         expect("Load this checkpoint?");
-        AccessibilityNodeInfo confirm=node("=Load");
+        // Android can expose a dialog through accessibility before the
+        // window finishes laying out. Never tap a stale positive-button
+        // rectangle. Confirm the active window and hit target twice.
+        AccessibilityNodeInfo confirm=settledLoad();
         // Measured up to the first observed status, including input and poll
         // latency. This is an upper bound, not native decode or render time.
         long started=now();
