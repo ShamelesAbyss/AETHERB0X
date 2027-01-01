@@ -18,6 +18,7 @@ pub struct Camera {
     center: [f32; 2],
     pitch: f32,
     pane: [u16; 2],
+    free_edges: bool,
 }
 
 impl Camera {
@@ -26,12 +27,25 @@ impl Camera {
             center: [f32::from(side) * 0.5; 2],
             pitch: f32::from(pane[0].min(pane[1]).max(1)) / f32::from(side.max(1)),
             pane,
+            free_edges: false,
         }
     }
 
-    fn zoom_bounds(side: u16, pane: [u16; 2]) -> [f32; 2] {
+    /// The interactive map may drift past a coast. An edge tile can reach
+    /// the middle of the display, including above an open tool drawer.
+    /// Keep fixed-frame previews and their coordinate conventions unchanged.
+    pub fn explore(side: u16, pane: [u16; 2]) -> Self {
+        Self { free_edges: true, ..Self::fit(side, pane) }
+    }
+
+    fn zoom_bounds(self, side: u16, pane: [u16; 2]) -> [f32; 2] {
         let fit = Self::fit(side, pane).pitch;
-        let short_axis = f32::from(pane[0].min(pane[1]));
+        let short_axis = f32::from(pane[0].min(pane[1]).max(1));
+        if self.free_edges {
+            // From a framed island to a single courtyard. Retain the
+            // previous pixel ceiling on very small render targets.
+            return [fit * 0.36, (short_axis * 0.75).max(CLOSE_TILE_PIXELS).max(fit)];
+        }
         let close = CLOSE_TILE_PIXELS.max(short_axis / CLOSE_VISIBLE_TILES).max(fit);
         [fit * OVERVIEW_FIT_RATIO, close]
     }
@@ -43,7 +57,7 @@ impl Camera {
             return;
         }
         let ratio = Self::fit(side, pane).pitch / Self::fit(side, self.pane).pitch;
-        let [min, max] = Self::zoom_bounds(side, pane);
+        let [min, max] = self.zoom_bounds(side, pane);
         self.pitch = (self.pitch * ratio).clamp(min, max);
         self.pane = pane;
         self.clamp_center(side, pane);
@@ -53,7 +67,9 @@ impl Camera {
         let edge = f32::from(side);
         for (center, pixels) in self.center.iter_mut().zip(pane) {
             let half = f32::from(pixels) / (2.0 * self.pitch);
-            *center = if half >= edge * 0.5 {
+            *center = if self.free_edges && side > 0 {
+                center.clamp(0.5, edge - 0.5)
+            } else if half >= edge * 0.5 {
                 edge * 0.5
             } else {
                 center.clamp(half, edge - half)
@@ -78,7 +94,7 @@ impl Camera {
         if tile.iter().any(|&n| n >= side) { return; }
         self.resize(side, pane);
         if let Some(tiles) = span.filter(|v| v.is_finite() && *v > 0.) {
-            let [min, max] = Self::zoom_bounds(side, pane);
+            let [min, max] = self.zoom_bounds(side, pane);
             self.pitch = (f32::from(pane[0].min(pane[1])) / tiles).clamp(min, max);
         }
         self.center = tile.map(|n| f32::from(n) + 0.5);
@@ -100,7 +116,7 @@ impl Camera {
         if !factor.is_finite() || factor <= 0.0 || !inside(pane, anchor) {
             return;
         }
-        let [min, max] = Self::zoom_bounds(side, pane);
+        let [min, max] = self.zoom_bounds(side, pane);
         let pitch = (self.pitch * factor).clamp(min, max);
         for ((center, anchor), pixels) in self.center.iter_mut().zip(anchor).zip(pane) {
             let offset = anchor - f32::from(pixels) * 0.5;
@@ -296,6 +312,59 @@ fn frame_pipeline(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interactive_camera_centers_corner_tiles_and_drags_from_fit() {
+        for side in [64, 128, 256] {
+            let pane = [864, 1440];
+            let mut camera = Camera::explore(side, pane);
+            let middle = [432., 720.];
+            assert_eq!(camera.origin(pane), Camera::fit(side, pane).origin(pane));
+            let before = camera.origin(pane);
+            camera.pan(side, pane, [48., -90.]);
+            let after = camera.origin(pane);
+            assert!((after[0] - before[0] - 48.).abs() < 0.001);
+            assert!((after[1] - before[1] + 90.).abs() < 0.001);
+            camera.pan(side, pane, [1e7, -1e7]);
+            assert_eq!(camera.hit(side, pane, middle), Some([0, side - 1]));
+            assert_eq!(camera.hit(side, pane, [0., 0.]), None);
+            camera.focus(side, pane, [side - 1, 0], Some(6.));
+            assert_eq!(camera.hit(side, pane, middle), Some([side - 1, 0]));
+            let folded = [1650, 1400];
+            camera.resize(side, folded);
+            assert_eq!(camera.hit(side, folded, [825., 700.]), Some([side - 1, 0]));
+        }
+    }
+
+    #[test]
+    fn interactive_pinch_tracks_a_moving_focus_across_the_zoom_range() {
+        for pane in [[864, 1680], [1830, 1380], [1280, 900]] {
+            let side = 256;
+            let mut cam = Camera::explore(side, pane);
+            let start = [321.25, 460.75];
+            let end = [434.5, 300.5];
+            let project = |camera: Camera, point: [f32; 2]| {
+                let [x, y] = camera.origin(pane);
+                [(point[0] - x) / camera.pitch(), (point[1] - y) / camera.pitch()]
+            };
+            let world = project(cam, start);
+            cam.zoom_at(side, pane, start, 3.25);
+            cam.pan(side, pane, [end[0] - start[0], end[1] - start[1]]);
+            let now = project(cam, end);
+            for i in 0..2 {
+                assert!((world[i] - now[i]).abs() < 0.0001);
+            }
+            let center = pane.map(|n| f32::from(n) * 0.5);
+            cam.zoom_at(side, pane, center, f32::MAX);
+            assert_eq!(cam.pitch(), f32::from(pane[0].min(pane[1])) * 0.75);
+            cam.zoom_at(side, pane, center, f32::MIN_POSITIVE);
+            assert_eq!(cam.pitch(), Camera::fit(side, pane).pitch() * 0.36);
+            let before = cam;
+            cam.pan(side, pane, [f32::NAN, 3.]);
+            cam.zoom_at(side, pane, center, f32::INFINITY);
+            assert_eq!(cam, before);
+        }
+    }
 
     #[test]
     fn camera_fit_zoom_and_drag_respect_edges() {

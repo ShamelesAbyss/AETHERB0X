@@ -362,6 +362,9 @@ public final class PlayerJourney extends Instrumentation {
         press("Menu");press("Observe fullscreen");
         Rect fullscreen=bounds(node("+Observation mode."));
         check(fullscreen.height()>r.height(),"Observation did not reclaim the rails");
+        expect("Target speed ");
+        expect("Tick ");
+        node("=Fit");
         shot("observe");
         tap(fullscreen.centerX(),fullscreen.centerY());ready();
         save();
