@@ -136,14 +136,7 @@ pub(crate) fn freeze_bound(
     {
         return None;
     }
-    // Never invent or skip projectiles. Until an active boss has an exact
-    // snapshot, only an untouched encounter owner can use this fast path.
-    let mut empty = CalamityTape::new_with_ruleset(w.side, Ruleset::V020).ok()?;
-    empty.step(w.tick(), |_, _| None);
-    if w.calamities.tick() != w.tick() || w.calamities().state_hash() != empty.scene().state_hash()
-    {
-        return None;
-    }
+    let scene = w.calamities.freeze_frontier(w.side, w.tick())?;
     if Industry::from_paid_frontier(&w.craft_receipts, w.tick())? != w.industry {
         return None;
     }
@@ -213,6 +206,11 @@ pub(crate) fn freeze_bound(
         fx,
         fx_serial
     );
+    // Pristine owners retain the original AFP1 representation. Older
+    // readers reject the extension as trailing data and replay ABJF.
+    if !scene.is_empty() {
+        blob(&mut out, &scene);
+    }
     if out.len() > MAX - 4 {
         return None;
     }
@@ -349,6 +347,10 @@ pub(crate) fn thaw_bound(
         fx: Wire::get(&mut r)?,
         fx_serial: Wire::get(&mut r)?,
     };
+    if !r.finished() {
+        let scene = r.blob(crate::calamities::MAX_SCENE_BYTES)?;
+        w.calamities = CalamityTape::thaw_frontier(scene, side, tick)?;
+    }
     if !r.finished() || w.tick() != tick {
         return None;
     }

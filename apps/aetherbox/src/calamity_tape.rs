@@ -77,6 +77,24 @@ impl Capture {
 }
 
 impl CalamityTape {
+    // V020's production owner runs directly. Never mistake a recorded
+    // CAL1/CAL2 replay witness for a complete Frontier owner.
+    pub(crate) fn freeze_frontier(&self, side: u16, tick: u64) -> Option<Vec<u8>> {
+        if self.ruleset != crate::Ruleset::V020 || self.side != side || self.tick != tick
+            || self.valid || self.frames != 0 || self.baseline != 0 || !self.log.is_empty()
+        {
+            return None;
+        }
+        self.scene.freeze_frontier(side, tick)
+    }
+
+    pub(crate) fn thaw_frontier(bytes: &[u8], side: u16, tick: u64) -> Option<Self> {
+        let mut tape = Self::new_with_ruleset(side, crate::Ruleset::V020).ok()?;
+        tape.tick = tick;
+        tape.scene = Calamities::thaw_frontier(bytes, side, tick)?;
+        Some(tape)
+    }
+
     pub fn new(side: u16) -> Result<Self, TapeError> {
         Self::new_with_ruleset(side, crate::Ruleset::V010)
     }
