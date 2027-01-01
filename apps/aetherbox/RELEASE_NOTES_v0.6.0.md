@@ -14,6 +14,24 @@ Twenty founders arrive beside a river. Follow a worker bringing timber home, the
 - **Government and warfare** bring grievances, mustering, combat, truces and protectorates. Choose **Peaceful councils** for a world without declarations of war.
 - **Watch mode** leaves the map open while you control time and zoom. Find a worker, follow a family and revisit the history of a town. Look for pennants, coastal shallows, animated water and wildlife.
 
+## At the riverbank
+
+Zoom in near the first halls. The founders have different proportions, faces, hairstyles, clothing and walking poses. A resident’s human, elven, dwarven or orc identity travels with them across borders. **Find & follow** lists people, and inspecting a town shows its living population by lineage. A crowded diplomatic report now tells you how many entries it left out instead of closing the entire inspector.
+
+Look for flowers in damp grass and woodland clearings. Butterflies move near flowering patches in daylight. Fungal lights and fireflies appear at dusk. Weather, available space and camera distance limit these details. Jobs and military assignments influence the tools and clothes you see. Lineage currently affects appearance and identification. It does not change lifespan or confer combat bonuses.
+
+## Awaken the Pantheon
+
+In a standard Frontier world, choose **Menu → The Pantheon → Awaken**. Let time run, then return to see who is gathering witnesses. An individual’s memories of fire or flooding, a shortage, a death or a war can change their appeal. A circle can find silence, receive an answer or attempt a dangerous rite. Well-stocked defenses can help avert it. Choose **Quiet the gods** to stop future interventions. A creature already on the map stays there.
+
+This early Pantheon feature is optional. The world records actual blessings and summons as ordinary commands. The circles and their account of petitions last for the session. Loading starts with the gods quiet. Peaceful councils and older saves remain outside the experiment.
+
+## Keep a world growing
+
+Save the current Frontier world, then select **World → Private worlds → Create copy**. The original portable world remains on the Realm Shelf. Choose **Save private world** to keep subsequent progress in the copy. The private shelf stores two recoverable generations and periodically replaces the replay history with a complete snapshot and a short list of more recent actions.
+
+**Private progress stays on this installation.** You cannot transfer or export it. Uninstalling or clearing app storage removes it. Keep the original portable backup. Use **World → Private worlds → Load private** to return.
+
 ## Follow the first campaign
 
 Start **Watershed**, seed **9181**, **64 × 64**, with Living World on and Peaceful councils off. Zoom twice, tap **Watch** or hold **World**, then press **Play** at 1×. Watch the red roofs west of the river. Tap the map once to restore the controls. Hold **−** to fit the island.
@@ -37,12 +55,13 @@ The first wide-screen layout now reserves room for all six toolbar controls. Cam
 
 - On the [Android 15 emulator](https://github.com/ShamelesAbyss/AETHERB0X/actions/runs/53124858120), a fresh world at tick 8 retained all 20 residents, four towns and 30 roads across four app processes. From confirmation to the next observed Vulkan submission took 1.383 seconds with the checkpoint, 1.131 seconds by replay after intentionally damaging the private cache, and 1.450 seconds with the repaired checkpoint. This small world checks recovery. It shows no speed advantage at eight ticks.
 - With the Android native code running on Windows, a tick 1,280 world with 4,119 residents loaded in 29.94 seconds by replay. Restoring from a checkpoint took 1.67 seconds including an art rebuild or 0.112 seconds when matching art was still live. The journal and world matched through four more ticks. These measurements exclude Android storage and display.
-- [Private rolling saves](docs/frontier-rollover.md) are in development. The host tests carry complete world state between processes. The portable backup format retains its existing limits.
+- [Private rolling saves](docs/frontier-rollover.md) matched through four separate host process restarts. A separate empty 64 × 64 Wasteland continued past the old tick ceiling to tick 65,541. The portable backup format retains its existing limits.
 
 ## Known limitations
 
 - A first import or fallback can still take minutes. The previous full-replay path took 5 minutes 41 seconds to 5 minutes 57 seconds for a 10,802-tick Android emulator world. This case needs a new long-world Android measurement.
 - Portable journals allow up to 8,192 commands. Tick ceilings are 65,536 at side 64 or 96, 32,768 at 128 and 8,192 at 256. Importing a backup retains its elapsed history.
+- In this development build, a world with a summoned calamity can require full replay. Avoid starting a private world for a calamity experiment until its checkpoint support is qualified.
 - The largest continuous map is 256 × 256. Dense settlements and large battles can slow time. Conflict is frequent under ordinary rules.
 - Upgrade and startup tests use temporary QA signatures on Android x86_64 with software Vulkan. The production APK targets ARM64. Physical Fold behavior, frame rates, heat and battery use remain unmeasured.
 
