@@ -4,6 +4,9 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "civilizations/frozen_councils.rs"]
+mod frozen_councils;
+
 type Pair = (u32, u32);
 fn pair(a: u32, b: u32) -> Pair {
     (a.min(b), a.max(b))

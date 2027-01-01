@@ -3,6 +3,9 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "civilizations/frozen_districts.rs"]
+mod frozen_districts;
+
 #[cfg(test)]
 #[path = "civilizations_frontier_tests.rs"]
 mod tests;

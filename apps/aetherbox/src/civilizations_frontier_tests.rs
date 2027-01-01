@@ -254,6 +254,12 @@ fn thousands_of_individual_workers_grow_from_live_towns() {
     assert!(c.workers.len() > 2_000);
     assert_eq!(c.cortex.live_agents(), c.workers.len());
     verify_beds(&c);
+    let bytes = c.freeze_frontier().unwrap();
+    let restored = Civilizations::thaw_frontier(&bytes).unwrap();
+    verify_beds(&restored);
+    assert_eq!(restored.state_hash(), c.state_hash());
+    assert_eq!(restored.flight.total_recorded(), 224);
+    assert!(restored.freeze_frontier().unwrap() == bytes);
     let mut tally = vec![0; c.towns.len()];
     for w in &c.workers {
         tally[w.town as usize - 1] += 1;

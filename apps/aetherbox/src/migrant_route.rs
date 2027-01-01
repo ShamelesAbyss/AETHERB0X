@@ -4,6 +4,12 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use crate::civilizations::freezer::{fields, variants};
+
+fields!(Charter {source, worker, origin, destination});
+variants!(Phase {0=>Outbound, 1=>Returning});
+fields!(MigrantRoute {charter, path, cursor, phase, waiting, revision});
+
 pub type Tile = (u16, u16);
 pub const MAX_EDGES: usize = 16;
 const MAX_VISITED: usize = 384;
@@ -262,10 +268,11 @@ fn search(
     None
 }
 
-// Detached fixture only: validate a path structurally, not against changing
-// terrain. A genuine held traveller's saved next edge may now be flooded.
 #[cfg(test)]
-pub(crate) fn restore_fixture_route(
+pub(crate) use restore_route as restore_fixture_route;
+
+// Validate a path structurally. The next edge may now be flooded.
+pub(crate) fn restore_route(
     side: u16,
     charter: Charter,
     path: Vec<Tile>,
