@@ -665,6 +665,7 @@ pub struct Hud {
     paused: bool,
     scene_page_ready: bool,
     awakening_enabled: bool,
+    goblin_charters: bool,
     age_cycle_enabled: bool,
     civic_expansion_enabled: bool,
     trait_value_permille: u16,
@@ -697,6 +698,7 @@ impl Default for Hud {
             paused: true,
             scene_page_ready: false,
             awakening_enabled: false,
+            goblin_charters: false,
             age_cycle_enabled: false,
             civic_expansion_enabled: false,
             trait_value_permille: 500,
@@ -1364,6 +1366,7 @@ fn settler_label(culture: Culture) -> &'static str {
         Culture::Stonekin => "Send Stonekin",
         Culture::Verdant => "Send Verdant",
         Culture::Emberborn => "Send Emberborn",
+        Culture::Rivetkin => "Send goblins",
         Culture::Mycelial => "Lantern Kin", // intentionally not a charter action
     }
 }
@@ -1399,6 +1402,13 @@ impl Hud {
 
     pub fn age_cycle_enabled(self) -> bool {
         self.age_cycle_enabled
+    }
+
+    pub(crate) fn set_goblin_charters(&mut self, enabled: bool) {
+        self.goblin_charters = enabled;
+        if !enabled && matches!(self.selected, Action::Found(Culture::Rivetkin) | Action::SendSettlers(Culture::Rivetkin)) {
+            self.selected = Action::Inspect;
+        }
     }
 
     pub(crate) fn set_awakening_enabled(&mut self, enabled: bool) {
@@ -2106,6 +2116,12 @@ impl Hud {
 
     fn visible_entries(self) -> Vec<Entry> {
         let mut items = entries(self.category, self.paused, self.scene_page_ready);
+        if self.category == Category::Towns && self.goblin_charters {
+            items.extend([
+                (Target::Select(Action::Found(Culture::Rivetkin)), "Found goblins"),
+                (Target::Select(Action::SendSettlers(Culture::Rivetkin)), settler_label(Culture::Rivetkin)),
+            ]);
+        }
         if self.category == Category::Life && self.scene_page_ready && self.awakening_enabled {
             items.push((Target::Select(Action::AwakenGrove), "Awaken grove"));
         }
@@ -5979,11 +5995,41 @@ mod living_bestiary_normal_world_tests {
     }
 
     #[test]
+    fn dominion_town_drawer_founds_and_dispatches_goblins_by_touch() {
+        for pane in [[420, 390], [1076, 768]] {
+            for action in [Action::Found(Culture::Rivetkin), Action::SendSettlers(Culture::Rivetkin)] {
+                let mut w = World::new_dominion(9181, Preset::Watershed, 64, true, true).unwrap();
+                let mut j = Journal::new_dominion(9181, Preset::Watershed, 64, true, true).unwrap();
+                let mut ui = WorldUi::default();
+                let mut shadow = Hud::default();
+                shadow.set_goblin_charters(true);
+                let camera = Camera::fit(64, pane);
+                select(&mut ui, &mut shadow, &mut w, &mut j, camera, pane, Category::Towns, action);
+                let [x, y] = camera.origin(pane);
+                let point = [x + 31.5 * camera.pitch(), y + 33.5 * camera.pitch()];
+                assert!(!shadow.captures_point(pane, point));
+                let result = ui.tap(&mut w, &mut j, camera, pane, point).unwrap();
+                assert!(matches!((action, result),
+                    (Action::Found(_), Tap::Action(Receipt::Found(1))) |
+                    (Action::SendSettlers(_), Tap::Action(Receipt::Settlers(_)))));
+                for _ in 0..8 {
+                    j.advance(&mut w).unwrap();
+                }
+                assert_eq!(w.town_lineage(1), Some(crate::lineage::Lineage::Goblin));
+                shadow.set_goblin_charters(false);
+                assert_eq!(shadow.selected(), Action::Inspect);
+                assert!(!shadow.visible_entries().into_iter().any(|(target, _)|
+                    matches!(target, Target::Select(a) if a == action)));
+            }
+        }
+    }
+
+    #[test]
     fn normal_life_buttons_reach_live_poses_and_v020_saves_reopen_without_art_mutations() {
         let pane = [420, 390];
         let (seed, side, preset) = (9181, 64, Preset::Continents);
         let atlas = StudioAtlas::bake(seed).unwrap();
-        assert_eq!((atlas.image.width, atlas.image.height), (252, 1008));
+        assert_eq!((atlas.image.width, atlas.image.height), (288, 1008));
         for action in [
             Action::Spawn(Kind::VerdantStag),
             Action::Spawn(Kind::AbyssShoal),

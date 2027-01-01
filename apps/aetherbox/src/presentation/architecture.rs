@@ -91,6 +91,7 @@ pub(crate) fn paving(
         Some(Culture::Verdant) => [0.56, 1., 0.79],
         Some(Culture::Emberborn) => [0.93, 0.58, 0.48],
         Some(Culture::Mycelial) => [0.94, 0.71, 1.],
+        Some(Culture::Rivetkin) => [0.65, 0.98, 0.93],
         None => return color,
     };
     for (channel, scale) in color.iter_mut().zip(surface) {
@@ -151,8 +152,7 @@ impl Detail {
     }
 
     fn layers(self, mut add: impl FnMut(F, [f32; 4], [f32; 4])) {
-        let frame =
-            |c: Culture, variant: usize| F::ALL[F::DawnHall as usize + 4 * c as usize + variant];
+        let frame = super::settlement::regional_frame;
         match self {
             Detail::Hall {
                 stage,
@@ -169,6 +169,7 @@ impl Detail {
                         Culture::Verdant => [1., 0., 31., 14.],
                         Culture::Emberborn => [2., 0., 30., 18.],
                         Culture::Mycelial => [3., 1., 29., 15.],
+                        Culture::Rivetkin => [2., 1., 30., 16.],
                     };
                     add(frame(culture, 0), crest, [7., -4., 25., 10.]);
                 } else if stage != SettlementStage::Camp {
@@ -177,6 +178,7 @@ impl Detail {
                     let wing = match culture {
                         Culture::Dawnfolk | Culture::Stonekin | Culture::Verdant => 3,
                         Culture::Emberborn | Culture::Mycelial => 2,
+                        Culture::Rivetkin => 1,
                     };
                     add(
                         frame(culture, wing),
@@ -255,8 +257,8 @@ mod tests {
     fn each_culture_has_a_distinct_roof_at_half_size_without_colour() {
         for pose in 0..4 {
             let mut profiles = std::collections::BTreeSet::new();
-            for c in 0..5 {
-                let key = F::ALL[F::DawnHall as usize + 4 * c + pose];
+            for culture in Culture::PEOPLES {
+                let key = super::super::settlement::regional_frame(culture, pose);
                 let image = woodcut::paint(key);
                 // Match nearest sampling at each of the possible phases.
                 for dy in 0..2 {
@@ -288,6 +290,7 @@ mod tests {
             Culture::Verdant,
             Culture::Emberborn,
             Culture::Mycelial,
+            Culture::Rivetkin,
         ] {
             let color = paving(F::Lane1, 0.43, None, Some(culture));
             assert_eq!(color[3], 0.43);

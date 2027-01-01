@@ -42,6 +42,7 @@ pub enum Culture {
     Verdant,
     Emberborn,
     Mycelial,
+    Rivetkin,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,11 +55,20 @@ pub struct Traits {
 }
 
 impl Culture {
+    /// Historical creator palette and the original four starter bands.
     pub const ALL: [Self; 4] = [
         Self::Dawnfolk,
         Self::Stonekin,
         Self::Verdant,
         Self::Emberborn,
+    ];
+    /// Playable by ordinary founding or charter. Lantern Kin require an uplift.
+    pub const DOMINION: [Self; 5] = [
+        Self::Dawnfolk, Self::Stonekin, Self::Verdant, Self::Emberborn, Self::Rivetkin,
+    ];
+    /// Stable wire order, shared by templates, paid industry and settlement parties.
+    pub const PEOPLES: [Self; 6] = [
+        Self::Dawnfolk, Self::Stonekin, Self::Verdant, Self::Emberborn, Self::Mycelial, Self::Rivetkin,
     ];
     pub const fn name(self) -> &'static str {
         [
@@ -67,6 +77,7 @@ impl Culture {
             "Verdant",
             "Emberborn",
             "Lantern Kin",
+            "Rivetkin",
         ][self as usize]
     }
     pub const fn traits(self) -> Traits {
@@ -99,6 +110,13 @@ impl Culture {
                 heat_limit: 820,
                 attack: 10,
             },
+            Self::Rivetkin => Traits {
+                food_yield: 2,
+                wood_yield: 2,
+                stone_yield: 2,
+                heat_limit: 510,
+                attack: 6,
+            },
             Self::Mycelial => Traits {
                 food_yield: 4,
                 wood_yield: 1,
@@ -125,6 +143,7 @@ impl Culture {
             Self::Verdant => (16, 6),
             Self::Emberborn => (10, 12),
             Self::Mycelial => (12, 6),
+            Self::Rivetkin => (9, 9),
         }
     }
 }
@@ -133,7 +152,7 @@ impl Culture {
 /// culture. Because no separate string buffer is stored, names survive
 /// save/reopen and replay identically across towns, voyages, and Chronicle.
 pub fn worker_name(id: u32, culture: Culture) -> String {
-    const FIRST: [[&str; 12]; 5] = [
+    const FIRST: [[&str; 12]; Culture::PEOPLES.len()] = [
         [
             "Alden", "Bram", "Cora", "Daren", "Elise", "Fenn", "Garrin", "Hana", "Ivar", "Jora",
             "Kael", "Lina",
@@ -154,8 +173,12 @@ pub fn worker_name(id: u32, culture: Culture) -> String {
             "Capel", "Dusk", "Glowe", "Hyph", "Lumi", "Morel", "Nimb", "Pell", "Quin", "Spora",
             "Umbr", "Vael",
         ],
+        [
+            "Pip", "Skiv", "Nib", "Vexa", "Bix", "Jex", "Tizzle", "Kip", "Pella", "Vink",
+            "Giz", "Bree",
+        ],
     ];
-    const LAST: [[&str; 12]; 5] = [
+    const LAST: [[&str; 12]; Culture::PEOPLES.len()] = [
         [
             "Sunward", "Millwright", "Alder", "Barrow", "Tiller", "Brighton", "Fairfield", "Oakhart",
             "Read", "Vane", "Warden", "Hearth",
@@ -175,6 +198,10 @@ pub fn worker_name(id: u32, culture: Culture) -> String {
         [
             "Veil", "Lantern", "Mycel", "Spore", "Hollow", "Mist", "Grove", "Gleam", "Shroud",
             "Shelf", "Moss", "Dewdrop",
+        ],
+        [
+            "Copperpot", "Locket", "Wick", "Cogwheel", "Bottlecap", "Pinion", "Crank", "Rivet",
+            "Flintfuse", "Brasswhistle", "Ticktock", "Bellows",
         ],
     ];
     let c = culture as usize;
@@ -468,6 +495,11 @@ impl Culture {
                 grievance_trigger: 16,
                 outer_contact: 2,
             },
+            Self::Rivetkin => TerritorialPressure {
+                hunger_trigger: 18,
+                grievance_trigger: 22,
+                outer_contact: 2,
+            },
             Self::Mycelial => TerritorialPressure {
                 hunger_trigger: 40,
                 grievance_trigger: 30,
@@ -759,7 +791,7 @@ pub struct Civilizations {
     grievances: Vec<Vec<u16>>,
     dispute_causes: Vec<Vec<Option<DisputeCause>>>,
     accord_events: VecDeque<AccordEvent>,
-    templates: [Option<TemplateHandle>; 5],
+    templates: [Option<TemplateHandle>; Culture::PEOPLES.len()],
     cortex: CortexRuntime,
     slot_history: SlotHistory,
     memory: MemoryStore,
@@ -999,8 +1031,10 @@ impl Civilizations {
         let mut cortex = CortexRuntime::new(seed, if frontier {
             usize::from(side).pow(2).saturating_mul(4)
         } else { MAX_WORKERS });
-        let mut templates = [None; 5];
-        for culture in Culture::ALL.into_iter().chain([Culture::Mycelial]) {
+        let mut templates = [None; Culture::PEOPLES.len()];
+        // Each network has an independent seed. Appending a sixth template
+        // consumes no shared randomness and preserves the previous handles.
+        for culture in Culture::PEOPLES {
             let tag = u64::from(culture as u8) + 1;
             templates[culture as usize] = NetworkDescriptor::dense_seeded(
                 tag,
@@ -1133,6 +1167,9 @@ impl Civilizations {
         y: u16,
         terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
     ) -> Option<u32> {
+        if culture == Culture::Rivetkin && self.heritage.is_none() {
+            return None;
+        }
         let founders = if self.is_frontier() { 5 } else { 3 };
         if !self.can_found_at((x, y))
             || self.workers.len() + founders > self.cortex.max_agents()

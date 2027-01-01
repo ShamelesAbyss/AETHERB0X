@@ -9,6 +9,7 @@ mod folk;
 mod hedgerow;
 mod heraldry;
 mod masonry;
+mod rivetkin;
 mod scales;
 mod sea;
 
@@ -424,6 +425,8 @@ pub(crate) fn paint(k: F) -> ImageRgba {
         p.bank((i - F::Bank1 as usize + 1) as u32);
     } else {
         match k {
+            F::RivetHall | F::RivetCottage | F::RivetLoft | F::RivetLodge => p.rivet_home(i - F::RivetHall as usize),
+            F::RivetCitizen | F::RivetStride => p.goblin(k == F::RivetStride),
             F::Cindercoil => p.dragon(),
             F::Flintskitter => p.skitter(),
             F::FoamCorner => p.bank(0),

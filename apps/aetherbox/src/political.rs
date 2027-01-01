@@ -102,12 +102,13 @@ fn links(civ: &Civilizations) -> Vec<DiplomaticLink> {
 }
 
 fn color(t: &Town, selected: bool) -> [f32; 4] {
-    const RGB: [[f32; 3]; 5] = [
+    const RGB: [[f32; 3]; 6] = [
         [0.97, 0.71, 0.31],
         [0.43, 0.73, 0.96],
         [0.30, 0.81, 0.43],
         [0.94, 0.41, 0.33],
         [0.74, 0.58, 0.97],
+        [0.12, 0.87, 0.85],
     ];
     let f = 0.81 + 0.19 * ((t.id.wrapping_mul(0x9e37_79b1) >> 28) as f32 / 15.);
     let [r, g, b] = RGB[t.culture as usize].map(|s| s * f);

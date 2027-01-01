@@ -108,7 +108,7 @@ impl World {
     /// A stable place name for each settlement, paired with the existing town ID.
     pub fn town_name(&self, id: u32) -> Option<String> {
         let town = self.civilizations().towns().iter().find(|t| t.id == id)?;
-        let root = ["Sun", "Cairn", "Willow", "Ash", "Moon"][town.culture as usize];
+        let root = ["Sun", "Cairn", "Willow", "Ash", "Moon", "Brass"][town.culture as usize];
         let ending = [
             "vale", "fall", "wash", "wick", "stead", "ford", "hollow", "watch", "reach", "haven",
             "hold", "wood",

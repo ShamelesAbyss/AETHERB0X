@@ -335,6 +335,7 @@ impl Pen {
             Hide | Leather | Scale | Plate | Hood | Cap | Helm | Sallet | Wrap => {
                 self.protection(item, y);
             }
+            Rivet => self.rivet_badge(),
             Satchel => {
                 self.rect(1, y + 2, 6, y + 13, INK);
                 self.rect(2, y + 3, 5, y + 12, BEAM);

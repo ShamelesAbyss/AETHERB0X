@@ -73,6 +73,7 @@ fn ribbon(culture: Culture) -> Piece {
         Culture::Verdant => [0.363, 0.807, 0.499, 1.0],
         Culture::Emberborn => [0.848, 0.323, 0.202, 1.0],
         Culture::Mycelial => [0.759, 0.470, 0.821, 1.0],
+        Culture::Rivetkin => [0.105, 0.748, 0.733, 1.0],
     };
     shape([0.402, -0.605, 0.603, -0.503], owner)
 }

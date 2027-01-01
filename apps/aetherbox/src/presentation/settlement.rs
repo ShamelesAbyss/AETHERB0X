@@ -53,6 +53,7 @@ pub(super) fn colors(culture: Culture) -> [f32; 3] {
         Culture::Verdant => [0.30, 0.78, 0.42],
         Culture::Emberborn => [0.84, 0.32, 0.25],
         Culture::Mycelial => [0.71, 0.48, 0.89],
+        Culture::Rivetkin => [0.12, 0.84, 0.78],
     }
 }
 
@@ -112,6 +113,15 @@ fn building_id(site: CivicBuilding) -> u64 {
         (12u64 << 60) | (u64::from(site.y) << 16) | u64::from(site.x)
     }
 }
+pub(super) fn regional_frame(culture: Culture, variant: usize) -> F {
+    let first = if culture == Culture::Rivetkin {
+        F::RivetHall as usize
+    } else {
+        F::DawnHall as usize + 4 * culture as usize
+    };
+    F::ALL[first + variant]
+}
+
 fn roof(site: CivicBuilding, culture: Culture, in_use: bool, fortified: bool, style: u32) -> F {
     if !in_use {
         return F::Ruin;
@@ -128,7 +138,7 @@ fn roof(site: CivicBuilding, culture: Culture, in_use: bool, fortified: bool, st
                     1 + ((style ^ site.ordinal) % 3) as usize
                 }
             };
-            F::ALL[F::DawnHall as usize + 4 * culture as usize + v]
+            regional_frame(culture, v)
         }
     }
 }
@@ -223,7 +233,7 @@ pub(super) fn townscape(
             && h % 4 == 1
             && cell.is_some_and(|c| !c.burning && c.water_mu == 0)
         {
-            let v = ((frame as usize - F::DawnHall as usize) % 4) - 1;
+            let v = frame as usize - regional_frame(culture, 1) as usize;
             let rise = (((state.tick() % 24) as f32 + progress + (h % 24) as f32) / 24.).fract();
             let y = f32::from(site.y) + 0.88 + size * ([8., 3., 7.][v] - 27.) / 32. - rise * 0.32;
             let x = f32::from(site.x) + 0.5 + size * [8., 7., 9.][v] / 32. + rise * rise * 0.17;

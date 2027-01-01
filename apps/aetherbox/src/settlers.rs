@@ -262,16 +262,7 @@ impl Settlers {
             let id = u64::from_le_bytes(take(&mut bytes)?);
             let issued = u64::from_le_bytes(take(&mut bytes)?);
             let [culture, proposed, len] = take(&mut bytes)?;
-            let culture = [
-                Culture::Dawnfolk,
-                Culture::Stonekin,
-                Culture::Verdant,
-                Culture::Emberborn,
-                Culture::Mycelial,
-            ]
-            .get(culture as usize)
-            .copied()
-            .ok_or(invalid)?;
+            let culture = *Culture::PEOPLES.get(culture as usize).ok_or(invalid)?;
             let len = len as usize;
             if id <= prev
                 || id >= model.next
