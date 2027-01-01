@@ -4,6 +4,7 @@ use eidolith::lumen_aion::LumenQuadInstance;
 
 mod follow;
 mod founding;
+mod weather;
 mod chart;
 pub(crate) mod architecture;
 pub(crate) mod battle;
@@ -2421,10 +2422,12 @@ impl WorldUi {
                 {
                     Ok(Receipt::SiltweaveSettled(report)) => {
                         self.hud.set_silt_status(Ok(report));
+                        self.record_outcome(true, format!("Siltweave · Bank tiles enriched · {}", report.bank_tiles));
                         Ok(Tap::Action(Receipt::SiltweaveSettled(report)))
                     }
                     Err(JournalError::Siltweave(SiltweaveError::NoTransfer)) => {
                         self.hud.set_silt_status(Err(()));
+                        self.record_outcome(false, "No silt moved · Try shallow water beside an exposed bank");
                         Ok(Tap::Consumed)
                     }
                     other => other.map(Tap::Action),
@@ -2710,12 +2713,13 @@ impl WorldUi {
         };
         match owner.commit(action) {
             Ok(receipt) => {
+                if let Some(summary) = weather::cast(owner.world(), action, receipt) {
+                    self.record_outcome(true, summary);
+                    return Ok(Tap::Action(receipt));
+                }
                 let summary = match receipt {
                     Receipt::Found(id) | Receipt::Chartered(id) => founding::founded(owner.world(), id),
                     Receipt::Settlers(id) => founding::settlers(owner.world(), id),
-                    crate::journal::Receipt::MagmaVent(r) => {
-                        format!("Magma vent: poured lava on {} tiles", r.changed)
-                    }
                     crate::journal::Receipt::CalamityBurst(count) => {
                         format!("Calamity burst: fired {count} swept shots")
                     }
@@ -2734,6 +2738,11 @@ impl WorldUi {
                 Ok(Tap::Action(receipt))
             }
             Err(err) => {
+                if let Some(hint) = weather::refusal(owner.world(), x, y, &err) {
+                    // The Android host exports status only for consumed taps.
+                    self.record_outcome(false, hint);
+                    return Ok(Tap::Consumed);
+                }
                 if selected == Action::SpawnExotic(crate::exotics::Recipe::CinderShell)
                     && matches!(
                         err,
