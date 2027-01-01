@@ -224,7 +224,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 scoreTicket=ticket;
                 nextScoreObserveMs=SystemClock.uptimeMillis()+250;
                 cue(nativeHost,false);
-                announce("Live world score requested · event sounds suspended");
+                announce("Live world score requested · gameplay sounds stay on");
             }else announce("Live world score unavailable");
         });
     }
@@ -247,19 +247,19 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
 
     private void maybeCue() {
         if(!requestedAudio||!audioOptIn||!active()||studioOpen)return;
-        if(scoreTicket!=0){
-            if(audio.scoreActive()){
-                final long now=SystemClock.uptimeMillis();
-                work.removeCallbacks(refreshScore);
-                if(now>=nextScoreObserveMs) refreshScore.run();
-                else work.postAtTime(refreshScore,nextScoreObserveMs);
+        final boolean scoring = scoreTicket != 0;
+        final long now=SystemClock.uptimeMillis();
+        if(scoring){
+            if(!audio.scoreActive()){
+                scoreTicket=0;
+                cue(nativeHost,false); // Do not replay events from the stopped score.
                 return;
             }
-            scoreTicket=0;
-            cue(nativeHost,false); // Do not replay old event clips after the score has ended.
-            return;
+            work.removeCallbacks(refreshScore);
+            if(now>=nextScoreObserveMs) refreshScore.run();
+            else work.postAtTime(refreshScore,nextScoreObserveMs);
+            if(!audio.scoreActive())return;
         }
-        final long now=SystemClock.uptimeMillis();
         if(now<nextCueMs){
             if(deferredCue.arm(requestedGeneration,worldRevision,storageEpoch.get(),audioRequest,audio.cueEpoch())){
                 work.removeCallbacks(retryDeferredCue);
@@ -268,10 +268,12 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             return;
         }
         cancelDeferredCue();
+        final long playbackEpoch = audio.cueEpoch();
         final float[] pcm=cue(nativeHost,true);
         if(pcm!=null){
             nextCueMs=now+500;
-            if(audio.submit(pcm))++audioQueueAccepts;
+            final boolean queued = scoring ? audio.submitScoreCue(pcm,playbackEpoch) : audio.submit(pcm);
+            if(queued)++audioQueueAccepts;
         }else nextCueMs=now+125;
     }
     private void toggleAudio() {

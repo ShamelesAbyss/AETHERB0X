@@ -28,6 +28,7 @@ final class SoundscapePlayer implements AutoCloseable {
     private final Handler focusHandler = new Handler(Looper.getMainLooper());
     private final ArrayDeque<Supplier<float[]>> queue = new ArrayDeque<>(MAX_PENDING);
     private Supplier<float[]> score;
+    private final ScoreCueMixer scoreCue = new ScoreCueMixer();
     private boolean closed;
     private boolean resumed;
     private boolean enabled = true;
@@ -95,7 +96,14 @@ final class SoundscapePlayer implements AutoCloseable {
         }
     }
 
-    /** Score and event clips deliberately don't share a playback session. */
+    /** No JNI supplier is queued here: only a complete bounded event packet. */
+    boolean submitScoreCue(float[] pcm, long requestedEpoch) {
+        synchronized (lock) {
+            return readyLocked() && score != null && epoch == requestedEpoch && scoreCue.offer(pcm);
+        }
+    }
+
+    /** Starting the score replaces standalone playback without adding a track. */
     boolean startScore(Supplier<float[]> job) {
         if(manager==null||job==null)return false;
         synchronized(lock) {
@@ -138,6 +146,7 @@ final class SoundscapePlayer implements AutoCloseable {
     private void cancelLocked() {
         ++epoch;
         queue.clear();
+        scoreCue.clear();
         score=null;
         lock.notifyAll();
     }
@@ -227,6 +236,10 @@ final class SoundscapePlayer implements AutoCloseable {
                 while(usable(generation)){
                     final float[] block=first.get();
                     if(!usable(generation)||!valid(block))return;
+                    synchronized (lock) {
+                        if (generation != epoch || !readyLocked()) return;
+                        scoreCue.mix(block);
+                    }
                     if(!started){track.play();started=true;}
                     if(!writeClip(track,gain,block,block.length,generation))return;
                 }

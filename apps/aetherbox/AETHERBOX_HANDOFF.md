@@ -697,6 +697,10 @@ within the existing wave budget, leaving simulation and saves unchanged.
 - **Audio:** accepted Flintskitter and Cindercoil bursts use different SONORA
   effects positioned at the acting boss; rejected or empty bursts stay
   silent. Native integration and bounded deterministic PCM checks passed.
+  Accepted procedural event effects can also play over the live score
+  on the same Android track. One bounded clip at a time preserves score
+  phase; mute, pause, focus loss and world switch clear any pending clip.
+  Host tests passed split-block PCM and native-cue checks.
   Hardware playback is not established.
 - **Durability:** detached CVX1 fixture round-trips V020 fort damage, pending
   construction, typed disputes and decisions, including 12 more native
