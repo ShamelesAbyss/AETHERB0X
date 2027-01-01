@@ -1,8 +1,8 @@
 # AETHERB0X v0.6.0 — Rise of Empires
 
-**Android · ARM64 · Vulkan · Build 7 · Signed candidate**
+**Android · ARM64 · Vulkan · Build 7 · Development notes**
 
-This build is awaiting long-world checkpoint improvements. The [releases page](https://github.com/ShamelesAbyss/AETHERB0X/releases) lists published packages. The preceding game milestone is [Living History](RELEASE_NOTES_v0.5.0.md).
+[Living History](https://github.com/ShamelesAbyss/AETHERB0X/releases/tag/v0.5.0) is the published Android build. These notes track the next player while its save and restore changes undergo qualification.
 
 Twenty founders arrive beside a river. Follow a worker bringing timber home, then watch that same town send settlers across the hills. When two governments contest the border, residents can leave their jobs, take provisions and march under their own standards.
 
@@ -27,12 +27,23 @@ Use an ARM64 device with Android 8.0 or later and Vulkan support. Export importa
 
 Earlier journals keep their original rules. To use the demonstration worlds, extract the ZIP, choose **World → Import world backup as new slot** and then **Load saved world**. Keep the original backup. Experimental development files can replay differently across builds.
 
+## Returning to an empire
+
+Saving an eligible Frontier world now pairs the original portable journal with a private checkpoint. A repeat visit can restore roads, travelers, cargo, family records, controller memories, workshop payments and armies in place. A bad or missing checkpoint sends the load back through the journal. A world imported from a file starts with normal replay. Storage writes run on a separate worker and the previous save stays available during replacement.
+
+The first wide-screen layout now reserves room for all six toolbar controls. Camera and time controls stay accessible after reopening the world. Rendering can also reuse the live artwork for another world with the same seed. Worlds and their simulation state remain separate.
+
+### What we measured
+
+- On the [Android 15 emulator](https://github.com/ShamelesAbyss/AETHERB0X/actions/runs/53124858120), a fresh world at tick 8 retained all 20 residents, four towns and 30 roads across four app processes. From confirmation to the next observed Vulkan submission took 1.383 seconds with the checkpoint, 1.131 seconds by replay after intentionally damaging the private cache, and 1.450 seconds with the repaired checkpoint. This small world checks recovery. It shows no speed advantage at eight ticks.
+- With the Android native code running on Windows, a tick 1,280 world with 4,119 residents loaded in 29.94 seconds by replay. Restoring from a checkpoint took 1.67 seconds including an art rebuild or 0.112 seconds when matching art was still live. The journal and world matched through four more ticks. These measurements exclude Android storage and display.
+- [Private rolling saves](docs/frontier-rollover.md) are in development. The host tests carry complete world state between processes. The portable backup format retains its existing limits.
+
 ## Known limitations
 
-- Living World saves reconstruct history from founding. One 10,802-tick save took about 5 minutes 41 seconds to 5 minutes 57 seconds to restore on an Android 15 emulator. Leave the app in the foreground while loading.
-- New journals allow up to 8,192 commands. Tick ceilings are 65,536 at side 64 or 96, 32,768 at 128 and 8,192 at 256. Importing a backup retains its elapsed history. Rolling checkpoints are planned.
+- A first import or fallback can still take minutes. The previous full-replay path took 5 minutes 41 seconds to 5 minutes 57 seconds for a 10,802-tick Android emulator world. This case needs a new long-world Android measurement.
+- Portable journals allow up to 8,192 commands. Tick ceilings are 65,536 at side 64 or 96, 32,768 at 128 and 8,192 at 256. Importing a backup retains its elapsed history.
 - The largest continuous map is 256 × 256. Dense settlements and large battles can slow time. Conflict is frequent under ordinary rules.
-- On a 1024 × 1000 emulator, the first layout could clip the outer toolbar buttons. Hold **World** for one second, then tap the map once to restore all six controls.
 - Upgrade and startup tests use temporary QA signatures on Android x86_64 with software Vulkan. The production APK targets ARM64. Physical Fold behavior, frame rates, heat and battery use remain unmeasured.
 
 

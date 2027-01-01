@@ -74,6 +74,8 @@ fn local(journal: &[u8], payload: &[u8]) -> *mut Host {
 
 fn compare(mut source: Owner, journal: &[u8]) {
     assert_eq!(source.save(), journal);
+    let before = source.state();
+    let atlas = Rc::downgrade(&unsafe { own(source.0).unwrap() }.atlas);
     let start = Instant::now();
     let mut body = source.capture();
     let capture = start.elapsed();
@@ -81,13 +83,14 @@ fn compare(mut source: Owner, journal: &[u8]) {
     let mut cached = Owner::new(local(journal, &body));
     let restore = start.elapsed();
     println!(
-        "Android host ABI tick={} journal={} AFP1={} capture={capture:?} restore={restore:?}",
+        "Android host ABI tick={} journal={} AFP1={} capture={capture:?} shared_atlas={restore:?}",
         unsafe { ab_android_tick(source.0) },
         journal.len(),
         body.len()
     );
     assert_eq!(cached.save(), journal);
-    assert_eq!(cached.state(), source.state());
+    assert!(cached.state() == before);
+    assert!(atlas.ptr_eq(&Rc::downgrade(&unsafe { own(cached.0).unwrap() }.atlas)));
     body[1] = b'C';
     assert!(local(journal, &body).is_null());
     body[1] = b'F';
@@ -98,12 +101,23 @@ fn compare(mut source: Owner, journal: &[u8]) {
     assert_eq!(source.save(), journal);
     source.advance(4);
     cached.advance(4);
-    assert_eq!(cached.state(), source.state());
+    let after = source.state();
+    assert!(cached.state() == after);
     assert_eq!(cached.save(), source.save());
     assert!(
         local(&source.save(), &body).is_null(),
         "stale checkpoint accepted"
     );
+    drop(source);
+    drop(cached);
+    assert!(atlas.upgrade().is_none(), "last owner retained pixels");
+    let start = Instant::now();
+    let mut cold = Owner::new(local(journal, &body));
+    println!("Android host ABI cold_atlas={:?}", start.elapsed());
+    assert_eq!(cold.save(), journal);
+    assert!(cold.state() == before);
+    cold.advance(4);
+    assert!(cold.state() == after);
 }
 
 #[test]
@@ -113,9 +127,21 @@ fn frontier_checkpoint_cold_and_continued() {
         host.advance(8);
         let journal = host.save();
         let mut replay = Owner::new(unsafe { ab_android_reopen(journal.as_ptr(), journal.len()) });
-        assert_eq!(host.state(), replay.state());
+        assert!(host.state() == replay.state());
+        drop(replay);
         compare(host, &journal);
     }
+}
+
+#[test]
+fn atlas_reuse_never_crosses_seeds() {
+    let a = board_atlas(9181).unwrap();
+    let b = board_atlas(4507).unwrap();
+    assert!(!Rc::ptr_eq(&a, &b));
+    assert!(Rc::ptr_eq(&a, &board_atlas(9181).unwrap()));
+    let weak = Rc::downgrade(&b);
+    drop(b);
+    assert!(weak.upgrade().is_none());
 }
 
 #[test]
