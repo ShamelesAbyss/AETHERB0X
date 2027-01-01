@@ -24,7 +24,7 @@ import android.view.Gravity;
 import android.util.AtomicFile;
 import android.view.Choreographer;
 import android.view.MotionEvent;
-import android.view.ScaleGestureDetector;
+import android.view.ViewConfiguration;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -61,8 +61,9 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private SurfaceView board;
     private LinearLayout rootLayout;
     private TextView status;
-    private Button play, studioPoseButton;
-    private LinearLayout simRow, studioRow;
+    private Button play, studioPoseButton, watchPlay, watchSpeed;
+    private TextView watchTick;
+    private LinearLayout simRow, studioRow, watchRow;
     private static final int SHELL=0xff11191d, PAPER=0xffeedbc0, BRASS=0xffd9a762;
     private String statusDetail;
     private volatile boolean studioOpen, recoveringStudioRenderer;
@@ -71,11 +72,15 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private volatile boolean audioOptIn;
     private volatile boolean requestedAudio;
     private volatile int audioRequest;
-    private ScaleGestureDetector pinch;
+    private MapPinch pinch;
+    private int touchSlop, doubleTapSlop;
     private android.view.GestureDetector momentum;
     private android.widget.OverScroller drift;
     private int driftX, driftY;
-    private boolean observing;
+    private volatile boolean observing;
+    private static final int FOCUS_TILE=14, CENSUS_TEXT=11;
+    private static final float ZOOM_STEP=1.55f;
+    private long nextWatchMs;
     private volatile float toolScale;
     private static final int OBSERVE=11, NAVIGATE=12, TOOL_SCALE=13;
     private static native int[] terrainPreview(long seed,int index,int side);
@@ -125,7 +130,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             long now=SystemClock.uptimeMillis();
             if (!studioOpen && playing && now>=nextStepMs) {
                 final int response=action(nativeHost,0,0,0,1);
-                if(response==1){dirty=true;maybeCue();}
+                if(response==1){dirty=true;maybeCue();updateWatch(false);}
                 else reportStepRefusal(response);
                 // Never catch up after an expensive step or an activity pause.
                 // Also cap CPU duty for the 20× target when real ticks are expensive.
@@ -318,11 +323,60 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private void updatePlay() {
         final boolean running=playing;
         updateFirstLightHint(running);
+        updateWatch(true);
         ui.post(()->{
             if(destroyed)return;
             play.setText(running?"Pause":"Play");
             play.setContentDescription(running?"Pause simulation":"Play simulation");
             decorateControl(play,true,running);
+            watchPlay.setText(running?"Pause":"Play");
+            watchPlay.setContentDescription(running?"Pause simulation":"Play simulation");
+            decorateControl(watchPlay,true,running);
+            board.setKeepScreenOn(observing&&running);
+        });
+    }
+
+    // On the world thread, at most once a second during unattended play.
+    // Speed is the selected target. The displayed tick is the real world clock.
+    private void updateWatch(boolean force){
+        if(!observing||!active())return;
+        long now=SystemClock.uptimeMillis();
+        if(!force&&now<nextWatchMs)return;
+        nextWatchMs=now+1000;
+        long[] proof=rendererDiagnostics(nativeHost);
+        if(proof==null||proof.length!=6)return;
+        String tick="Tick "+proof[4];
+        byte[] summary=prepareExport(nativeHost,CENSUS_TEXT);
+        String detail=summary!=null&&summary.length>0&&summary.length<=2048
+                ?new String(summary,StandardCharsets.UTF_8):tick;
+        final String setting=STEP_SPEED[speed];
+        final long revision=worldRevision;
+        ui.post(()->{
+            if(!observing||destroyed||revision!=worldRevision)return;
+            watchTick.setText(tick);
+            watchTick.setContentDescription(detail);
+            watchSpeed.setText(setting+" »");
+            watchSpeed.setContentDescription("Target speed "+setting+". Tap to speed up, hold for all speeds.");
+        });
+    }
+
+    private void togglePlayback(){
+        work.post(()->{
+            if(!active()||studioOpen)return;
+            playing=!playing;
+            action(nativeHost,5,0,0,playing?1:0);
+            nextStepMs=0;
+            updatePlay();changed();
+        });
+    }
+
+    private void watchSpeed(boolean normal){
+        work.post(()->{
+            if(!active()||!observing||studioOpen)return;
+            speed=normal||speed==STEP_SPEED.length-1?1:speed+1;
+            nextStepMs=0;
+            updateWatch(true);
+            kick();
         });
     }
     private void stopSimulation() {
@@ -404,20 +458,34 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         board.setContentDescription("World map. Drag to pan, pinch to zoom. Tap the game toolbar to choose powers.");
         root.addView(board,new LinearLayout.LayoutParams(-1,0,1f));
         simRow=controlRail(root);
-        play=button(simRow,"Play","Play simulation",true,()->work.post(()->{
-            if(!active())return;
-            playing=!playing;
-            action(nativeHost,5,0,0,playing?1:0);
-            nextStepMs=0;
-            updatePlay();changed();
-        }));
+        play=button(simRow,"Play","Play simulation",true,this::togglePlayback);
         final Button zoomOut=button(simRow,"−","Zoom out. Touch and hold to fit the whole map.",
-                false,()->centerZoom(0.80f));
-        zoomOut.setOnLongClickListener(v->{postInput(4,0,0,1);return true;});
+                false,()->centerZoom(1f/ZOOM_STEP));
+        zoomOut.setOnLongClickListener(v->{fitWorld();return true;});
         final Button atlas=button(simRow,"World","World menu. Hold to hide controls.",false,this::showWorldControls);
         atlas.setOnLongClickListener(v->{toggleObservation();return true;});
-        button(simRow,"+","Zoom in",false,()->centerZoom(1.25f));
+        button(simRow,"+","Zoom in",false,()->centerZoom(ZOOM_STEP));
         button(simRow,"Menu","Simulation and world tools menu",false,this::showMore);
+        final Button watch=button(simRow,"Watch","Watch the world fullscreen",false,this::toggleObservation);
+        simRow.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
+            // The World long press and the menus also work in narrow split screen.
+            float scale=Math.max(1f,getResources().getConfiguration().fontScale);
+            watch.setVisibility(r-l>=dp(336)*scale?android.view.View.VISIBLE:android.view.View.GONE);
+        });
+        watchRow=controlRail(root);
+        watchRow.setVisibility(android.view.View.GONE);
+        watchPlay=button(watchRow,"Play","Play simulation",true,this::togglePlayback);
+        button(watchRow,"1×","Return to normal speed",false,()->watchSpeed(true));
+        watchSpeed=button(watchRow,"1× »","Cycle simulation speed",false,()->watchSpeed(false));
+        watchSpeed.setOnLongClickListener(v->{chooseSimulationSpeed();return true;});
+        watchTick=new TextView(this);
+        watchTick.setSingleLine(true);
+        watchTick.setGravity(Gravity.CENTER);
+        watchTick.setTextColor(PAPER);
+        watchTick.setTextSize(13);
+        watchTick.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
+        watchRow.addView(watchTick,new LinearLayout.LayoutParams(0,-2,1.8f));
+        button(watchRow,"Fit","Fit the whole map",false,this::fitWorld);
         studioRow=controlRail(root);
         studioRow.setVisibility(android.view.View.GONE);
         studioPoseButton=button(studioRow,"Pose · Idle A",null,false,this::chooseStudioPose);
@@ -435,16 +503,9 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             }
         });
         momentum.setIsLongpressEnabled(false);
-        pinch=new ScaleGestureDetector(this,new ScaleGestureDetector.SimpleOnScaleGestureListener() {
-            @Override public boolean onScaleBegin(ScaleGestureDetector detector) {
-                cancelBrushGesture();
-                scaled=true;return uiSurface&&down;
-            }
-            @Override public boolean onScale(ScaleGestureDetector detector) {
-                if(uiSurface&&down)postInput(2,px(detector.getFocusX()),py(detector.getFocusY()),detector.getScaleFactor());
-                return true;
-            }
-        });
+        pinch=new MapPinch(dp(12),this::moveCamera);
+        touchSlop=ViewConfiguration.get(this).getScaledTouchSlop();
+        doubleTapSlop=ViewConfiguration.get(this).getScaledDoubleTapSlop();
         board.setOnTouchListener((view,e)->touch(e));
         board.getHolder().addCallback(this);
         work.post(()->{
@@ -471,7 +532,11 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private LinearLayout controlRail(LinearLayout root) {
         final LinearLayout rail=new LinearLayout(this);
         rail.setGravity(Gravity.CENTER_VERTICAL);
-        rail.setPadding(dp(6),dp(4),dp(6),dp(4));
+        rail.setPadding(dp(4),dp(2),dp(4),dp(2));
+        rail.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
+            int side=Math.max(dp(4),(r-l-dp(512))/2);
+            if(side!=v.getPaddingLeft())v.setPadding(side,dp(2),side,dp(2));
+        });
         rail.setBackgroundColor(SHELL);
         root.addView(rail,new LinearLayout.LayoutParams(-1,-2));
         return rail;
@@ -508,7 +573,35 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     }
 
     private void centerZoom(float factor) {
-        if(uiSurface)postInput(2,width*0.5f,height*0.5f,factor);
+        stopDrift();
+        moveCamera(board.getWidth()*.5f,board.getHeight()*.5f,factor,0,0);
+    }
+
+    private void fitWorld(){
+        stopDrift();
+        postInput(4,0,0,1);
+    }
+
+    private void moveCamera(float ax,float ay,float factor,float dx,float dy){
+        if(!uiSurface||storagePending||studioOpen||destroyed)return;
+        boolean translate=dx!=0||dy!=0;
+        if(factor==1f&&!translate)return;
+        final float anchorX=px(ax),anchorY=py(ay),panX=px(dx),panY=py(dy);
+        final int generation=requestedGeneration;
+        final long epoch=storageEpoch.get(),revision=worldRevision;
+        // One owner callback per sample. No frame can split the two halves
+        // of a pinch and leave the map lagging behind the user's fingers.
+        work.post(()->{
+            if(!active()||studioOpen||generation!=requestedGeneration||
+                    epoch!=storageEpoch.get()||revision!=worldRevision)return;
+            if(factor!=1f)action(nativeHost,2,anchorX,anchorY,factor);
+            if(translate){
+                action(nativeHost,1,panX,panY,1);
+                if(trailResident!=0)announce("Free camera · Menu → Find & follow");
+            }
+            nextDrawMs=0;
+            changed();
+        });
     }
 
     private void showWorldControls() {
@@ -520,7 +613,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                             else if(index==1)showStarterWorlds();
                             else if(index==2)requestStorage(null);
                             else if(index==3)showWorldShelf();
-                            else if(index==4)postInput(4,0,0,1);
+                            else if(index==4)fitWorld();
                             else if(index==5)exportWorldBackup();
                             else if(index==6)chooseWorldBackup();
                             else if(index==7)showAnnals();
@@ -542,7 +635,8 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                             if(!active()||studioOpen)return;
                             speed=index;
                             nextStepMs=0;
-                            announce("Simulation speed · "+STEP_SPEED[index]);
+                            if(observing)updateWatch(true);
+                            else announce("Simulation speed · "+STEP_SPEED[index]);
                             kick();
                         });
                     }).setNegativeButton("Cancel",null).show();
@@ -567,14 +661,14 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         if(storagePending||studioOpen) return;
         final int generation=requestedGeneration;
         final boolean brushOperation=op>=BRUSH_BEGIN&&op<=BRUSH_CANCEL;
-        final boolean contextBound=brushOperation||op==POLITICS_LENS;
+        final boolean contextBound=brushOperation||op==POLITICS_LENS||op==FOCUS_TILE;
         final long inputEpoch=contextBound?storageEpoch.get():0L;
         final long inputRevision=contextBound?worldRevision:0L;
         work.post(()->{
             if(!active()||studioOpen||generation!=requestedGeneration)return;
             if(contextBound&&(inputEpoch!=storageEpoch.get()||inputRevision!=worldRevision||storagePending))return;
             int response=action(nativeHost,op,x,y,value);
-            if(trailResident!=0&&!observing&&(op==1||op==3||op==4||op==BRUSH_BEGIN))
+            if(trailResident!=0&&(op==1||op==3||op==4||op==BRUSH_BEGIN||op==FOCUS_TILE&&response==1))
                 announce("Free camera · Menu → Find & follow");
             if(op==POLITICS_LENS){
                 if(response==1){
@@ -655,56 +749,98 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         });
     }
 
+    private boolean pendingTap,secondTap;
+    private float pendingX,pendingY;
+    private final Runnable restoreControls=()->{
+        pendingTap=false;
+        if(observing&&!down&&foreground)toggleObservation();
+    };
+
+    private void cancelWatchTap(){
+        ui.removeCallbacks(restoreControls);
+        pendingTap=secondTap=false;
+    }
+
+    private void observationTap(float x,float y){
+        if(secondTap){
+            cancelWatchTap();
+            postInput(FOCUS_TILE,px(x),py(y),1);
+        }else{
+            pendingTap=true;pendingX=x;pendingY=y;
+            ui.postDelayed(restoreControls,ViewConfiguration.getDoubleTapTimeout());
+        }
+    }
+
+    private void samplePair(MotionEvent e,int skip){
+        int a=skip==0?1:0,b=skip==0||skip==1?2:1;
+        pinch.sample(e.getX(a),e.getY(a),e.getX(b),e.getY(b));
+    }
+
     private boolean touch(MotionEvent e) {
         if(!uiSurface||storagePending||studioOpen){cancelBrushGesture();return true;}
         final int gesture=e.getActionMasked();
         if(gesture==MotionEvent.ACTION_POINTER_DOWN||gesture==MotionEvent.ACTION_CANCEL)
             cancelBrushGesture();
-        pinch.onTouchEvent(e);
         momentum.onTouchEvent(e);
         final float x=e.getX(),y=e.getY();
         switch(gesture){
             case MotionEvent.ACTION_DOWN:
                 cancelBrushGesture();
+                pinch.reset();
+                secondTap=observing&&pendingTap&&Math.hypot(x-pendingX,y-pendingY)<=doubleTapSlop;
+                pendingTap=false;
+                ui.removeCallbacks(restoreControls);
                 down=true;drag=false;scaled=false;lastMoveMs=0;
                 startX=lastX=x;startY=lastY=y;
                 brushGesture=!observing&&brushDragEnabled&&e.getPointerCount()==1;
                 if(brushGesture)postInput(BRUSH_BEGIN,px(x),py(y),1);
                 break;
             case MotionEvent.ACTION_POINTER_DOWN:
-            case MotionEvent.ACTION_POINTER_UP:
-                scaled=true;
+                if(!down)break;
+                scaled=drag=true;
+                pinch.reset();
+                samplePair(e,-1);
                 break;
-            case MotionEvent.ACTION_MOVE:
-                if(down&&!scaled) {
-                    if(Math.hypot(x-startX,y-startY)>12f*getResources().getDisplayMetrics().density)drag=true;
-                    if(drag&&e.getEventTime()-lastMoveMs>=16) {
-                        if(brushGesture)postInput(BRUSH_MOVE,px(x),py(y),1);
-                        else if(observing||!brushDragEnabled)postInput(1,px(x-lastX),py(y-lastY),1);
-                        lastMoveMs=e.getEventTime();
-                    }
-                    if(!drag||e.getEventTime()==lastMoveMs){lastX=x;lastY=y;}
+            case MotionEvent.ACTION_POINTER_UP:
+                if(!down)break;
+                samplePair(e,-1);
+                pinch.reset();
+                if(e.getPointerCount()>2)samplePair(e,e.getActionIndex());
+                else{
+                    // A pinch may continue into a pan with either finger.
+                    int survivor=1-e.getActionIndex();
+                    lastX=e.getX(survivor);lastY=e.getY(survivor);
                 }
                 break;
+            case MotionEvent.ACTION_MOVE:
             case MotionEvent.ACTION_UP:
-                if(down&&!scaled) {
-                    // A release may be the first delivered point past touch slop.
-                    if(brushGesture&&Math.hypot(x-startX,y-startY)
-                            >12f*getResources().getDisplayMetrics().density)drag=true;
-                    if(brushGesture&&drag){
-                        brushGesture=false;
-                        postInput(BRUSH_END,px(x),py(y),1);
-                    }else{
-                        cancelBrushGesture();
-                        if(!drag){
-                            if(observing)toggleObservation();
-                            else postInput(3,px(x),py(y),1);
+                if(!down)break;
+                if(e.getPointerCount()>=2){samplePair(e,-1);break;}
+                final boolean release=gesture==MotionEvent.ACTION_UP;
+                if(!drag&&Math.hypot(x-startX,y-startY)>(brushGesture?dp(12):touchSlop))drag=true;
+                if(drag){
+                    if(brushGesture){
+                        if(release){
+                            brushGesture=false;
+                            postInput(BRUSH_END,px(x),py(y),1);
+                        }else if(e.getEventTime()-lastMoveMs>=16){
+                            postInput(BRUSH_MOVE,px(x),py(y),1);
+                            lastMoveMs=e.getEventTime();
                         }
+                    }else{
+                        moveCamera(0,0,1,x-lastX,y-lastY);
+                        lastX=x;lastY=y;
                     }
-                }else cancelBrushGesture();
-                down=false;
+                }else if(release&&!scaled){
+                    cancelBrushGesture();
+                    if(observing)observationTap(x,y);
+                    else postInput(3,px(x),py(y),1);
+                }
+                if(release)down=false;
                 break;
             case MotionEvent.ACTION_CANCEL:
+                cancelWatchTap();
+                pinch.reset();
                 down=false;break;
             default: break;
         }
@@ -721,7 +857,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             if(!uiSurface||!foreground||destroyed||down||storagePending||studioOpen)return;
             if(!drift.computeScrollOffset())return;
             int x=drift.getCurrX(),y=drift.getCurrY();
-            if(x!=driftX||y!=driftY)postInput(1,px(x-driftX),py(y-driftY),1);
+            if(x!=driftX||y!=driftY)moveCamera(0,0,1,x-driftX,y-driftY);
             driftX=x;driftY=y;
             if(!drift.isFinished())board.postOnAnimation(this);
         }
@@ -729,6 +865,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
 
     private void toggleObservation(){
         if(!uiSurface||storagePending||studioOpen||destroyed)return;
+        cancelWatchTap();
         stopDrift();
         cancelBrushGesture();
         final boolean hide=!observing;
@@ -743,6 +880,8 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 int visibility=hide?android.view.View.GONE:android.view.View.VISIBLE;
                 simRow.setVisibility(visibility);
                 status.setVisibility(visibility);
+                watchRow.setVisibility(hide?android.view.View.VISIBLE:android.view.View.GONE);
+                work.post(this::updatePlay);
                 if(android.os.Build.VERSION.SDK_INT>=30){
                     android.view.WindowInsetsController bars=getWindow().getInsetsController();
                     if(bars!=null){
@@ -755,8 +894,8 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                             android.view.View.SYSTEM_UI_FLAG_FULLSCREEN|android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|
                             android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY:android.view.View.SYSTEM_UI_FLAG_VISIBLE);
                 }
-                board.setContentDescription(hide?"Observation mode. Tap once to restore controls.":"World map. Drag to pan, pinch to zoom.");
-                if(hide)android.widget.Toast.makeText(this,"Tap once to restore controls",android.widget.Toast.LENGTH_SHORT).show();
+                board.setContentDescription(hide?"Observation mode. Double tap to focus. Tap once to restore controls.":"World map. Drag to pan, pinch to zoom.");
+                if(hide)android.widget.Toast.makeText(this,"Double tap to focus · Tap once for controls",android.widget.Toast.LENGTH_SHORT).show();
             });
         });
     }
@@ -2140,6 +2279,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     @Override public void surfaceCreated(SurfaceHolder holder) {}
     @Override public void surfaceChanged(SurfaceHolder holder,int format,int w,int h) {
         if(holder!=board.getHolder())return;
+        cancelWatchTap();
         stopDrift();
         cancelBrushGesture();
         closeInspector();
@@ -2159,12 +2299,14 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             hasSurface=nativeHost!=0&&screen.isValid()&&surface(nativeHost,screen,w,h);
             if(foreground&&resumed&&hasSurface&&!studioOpen&&!storagePending)audio.resume();
             if(hasSurface&&resumed&&!studioOpen)action(nativeHost,TOOL_SCALE,0,0,toolScale);
+            if(hasSurface)updateWatch(true);
             if(hasSurface)ui.post(this::dispatchReturnedDocument);
             publishStatus();changed();
         });
     }
     @Override public void surfaceDestroyed(SurfaceHolder holder) {
         if(holder!=board.getHolder())return;
+        cancelWatchTap();
         stopDrift();
         cancelBrushGesture();
         closeInspector();
@@ -2192,6 +2334,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         dispatchReturnedDocument();
     }
     @Override protected void onPause(){
+        cancelWatchTap();
         stopDrift();
         cancelBrushGesture();
         closeInspector();

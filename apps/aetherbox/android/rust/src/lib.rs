@@ -248,7 +248,7 @@ impl Host {
 
     fn camera(&mut self, pane: [u16; 2]) -> &mut Camera {
         let side = self.world.side();
-        let camera = self.camera.get_or_insert_with(|| Camera::fit(side, pane));
+        let camera = self.camera.get_or_insert_with(|| Camera::explore(side, pane));
         camera.resize(side, pane);
         camera
     }
@@ -1406,7 +1406,7 @@ pub unsafe extern "C" fn ab_android_action(
                 }
             }
             4 => {
-                host.camera = Some(Camera::fit(side, pane));
+                host.camera = Some(Camera::explore(side, pane));
                 1
             }
             5 => {
@@ -1420,6 +1420,16 @@ pub unsafe extern "C" fn ab_android_action(
             12 if value.fract()==0. && value.abs()<=16_777_215. => i32::from(host.navigate(pane,value as i32)),
             13 if (0.0..=2.8).contains(&value) => {
                 host.ui.tool_scale((value>0.).then_some(value));
+                1
+            }
+            // Observation-only double tap. Never route a camera gesture into a
+            // selected power, and leave tracking intact on empty margins.
+            14 if host.ui.observing() => {
+                let Some(tile) = host.camera(pane).hit(side, pane, [x, y]) else {
+                    return 0;
+                };
+                host.following = None;
+                host.camera(pane).focus(side, pane, tile, Some(7.0));
                 1
             }
             _ => 0,
@@ -1472,6 +1482,34 @@ mod tests {
             unsafe { ab_android_destroy(reopened) };
         }
         println!("\nAETHERB0X_NEW_WORLD_HOST_PASS presets=6 save_reopen=exact");
+    }
+
+    #[test]
+    fn observation_focus_pan_and_fit_are_read_only_even_at_corners() {
+        let p = ab_android_create_sized(4507, 3 | RULESET_V020_FLAG, false, 64);
+        assert!(!p.is_null());
+        let pane = [320, 440];
+        let action = |op, x, y, value| unsafe {
+            ab_android_action(p, pane[0].into(), pane[1].into(), op, x, y, value)
+        };
+        let camera = || unsafe { *own(p).unwrap().camera(pane) };
+        let original = camera();
+        let before = unsafe { own(p).unwrap().journal.encode() };
+        assert_eq!(action(14, 2., 62., 1.), 0);
+        assert_eq!(action(11, 0., 0., 1.), 1);
+        assert_eq!(action(14, 2., 2., 1.), 0);
+        assert_eq!(camera(), original);
+        assert_eq!(action(14, 2., 62., 1.), 1);
+        assert_eq!(camera().hit(64, pane, [160., 220.]), Some([0, 0]));
+        assert_eq!(action(1, -4000., -4000., 1.), 1);
+        assert_eq!(camera().hit(64, pane, [160., 220.]), Some([63, 63]));
+        assert_eq!(action(4, 0., 0., 1.), 1);
+        assert_eq!(camera(), original);
+        assert_eq!(action(1, 50., 30., 1.), 1);
+        assert_eq!(camera().hit(64, pane, [210., 250.]), Some([32, 32]));
+        assert_eq!(action(11, 0., 0., 0.), 1);
+        assert_eq!(unsafe { own(p).unwrap().journal.encode() }, before);
+        unsafe { ab_android_destroy(p) };
     }
 
     #[test]
