@@ -1095,8 +1095,9 @@ impl Civilizations {
         y: u16,
         terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
     ) -> Option<u32> {
+        let founders = if self.is_frontier() { 5 } else { 3 };
         if !self.can_found_at((x, y))
-            || self.workers.len() + 3 > self.cortex.max_agents()
+            || self.workers.len() + founders > self.cortex.max_agents()
             || x >= self.side
             || y >= self.side
             || self
@@ -1109,7 +1110,7 @@ impl Civilizations {
         }
         let id = self.towns.len() as u32 + 1;
         let first = self.workers.len();
-        for _ in 0..3 {
+        for _ in 0..founders {
             if self.add_worker(id, culture, (x, y)).is_none() {
                 for worker in self.workers.drain(first..) {
                     if self.cortex.destroy_agent(worker.brain).is_ok() {
@@ -1128,7 +1129,7 @@ impl Civilizations {
             wood: 4,
             stone: 4,
             houses: 1,
-            residents: 3,
+            residents: founders as u8,
             radius: 3,
             hungry_ticks: 0,
         });
@@ -1138,7 +1139,7 @@ impl Civilizations {
                 book.founder(worker.id, id, self.tick);
             }
         }
-        self.remember(id, 0, EventKind::Founded, 3);
+        self.remember(id, 0, EventKind::Founded, founders as u32);
         self.update_leader(self.towns.len() - 1);
         Some(id)
     }
@@ -1874,7 +1875,7 @@ impl Civilizations {
         {
             return Err(VoyageError::Busy);
         }
-        if purpose == VoyagePurpose::Migration && self.population(landing.id) >= self.house_count(landing.id) * 4 {
+        if purpose == VoyagePurpose::Migration && self.population(landing.id) >= self.housing_capacity(landing.id) {
             return Err(VoyageError::NoBed);
         }
         if origin.wood < purpose.wood_cost()
@@ -2248,7 +2249,7 @@ impl Civilizations {
             };
             let may_land = match v.purpose {
                 VoyagePurpose::Migration => {
-                    live_partner && self.population(v.destination) < self.house_count(v.destination) * 4
+                    live_partner && self.population(v.destination) < self.housing_capacity(v.destination)
                 }
                 VoyagePurpose::Raid | VoyagePurpose::Siege => {
                     live_partner && self.relations[from][to] == Relation::War

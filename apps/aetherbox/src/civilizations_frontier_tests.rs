@@ -3,6 +3,59 @@ use super::*;
 use crate::Ruleset;
 use std::cell::RefCell;
 
+#[test]
+fn founding_halls_house_five_real_registered_people_and_replay_growth() {
+    use crate::{
+        journal::{Command, Journal, Receipt},
+        Preset, World,
+    };
+    let mut w = World::new_frontier(9181, Preset::Watershed, 64).unwrap();
+    let mut j = Journal::new_frontier(9181, Preset::Watershed, 64).unwrap();
+    // Four legal sites on this seed, committed exactly as player commands.
+    for (culture, x, y) in [
+        (Culture::Verdant, 31, 33),
+        (Culture::Stonekin, 34, 29),
+        (Culture::Emberborn, 28, 29),
+        (Culture::Dawnfolk, 33, 23),
+    ] {
+        assert!(matches!(
+            j.commit(&mut w, Command::Found { culture, x, y }),
+            Ok(Receipt::Found(_))
+        ));
+    }
+    let c = w.civilizations();
+    let people = w.families().unwrap();
+    assert_eq!((c.workers().len(), people.len()), (20, 20));
+    for t in c.towns() {
+        assert_eq!((t.food, t.wood, t.stone), (18, 4, 4));
+        assert_eq!((c.housing_capacity(t.id), c.population(t.id)), (5, 5));
+        let mut ids = BTreeSet::new();
+        for p in people.iter().filter(|p| p.origin == t.id) {
+            assert_eq!(p.home, Some(t.id));
+            assert!(!p.born && p.guardian.is_none() && ids.insert(p.id));
+            assert!(c.workers().iter().any(|a| a.id == p.id && a.town == t.id));
+        }
+        assert_eq!(ids.len(), 5);
+    }
+    for _ in 0..64 {
+        j.advance(&mut w).unwrap();
+    }
+    assert!(w.civilizations().workers().len() > 20);
+    assert!(w.civilizations().buildings().len() > 4);
+    let (journal, replay) = Journal::reopen(&j.encode()).unwrap();
+    assert_eq!(journal.encode(), j.encode());
+    assert_eq!(
+        replay.civilizations().state_hash(),
+        w.civilizations().state_hash()
+    );
+    assert_eq!(replay.families(), w.families());
+    assert!(replay.canonical_bytes().unwrap() == w.canonical_bytes().unwrap());
+
+    let mut legacy = Civilizations::new_with_ruleset(9181, 64, Ruleset::V020);
+    assert_eq!(legacy.found(Culture::Dawnfolk, 12, 12, valley), Some(1));
+    assert_eq!((legacy.population(1), legacy.housing_capacity(1)), (3, 4));
+}
+
 fn valley(x: u16, y: u16) -> Option<EntropyCell> {
     Some(EntropyCell {
         material: match (x + 3 * y) % 7 {
@@ -102,7 +155,7 @@ fn thousands_of_individual_workers_grow_from_live_towns() {
     }
     for t in &c.towns {
         assert_eq!(c.population(t.id), tally[t.id as usize - 1]);
-        assert!(c.population(t.id) <= c.house_count(t.id) * 4);
+        assert!(c.population(t.id) <= c.housing_capacity(t.id));
     }
     assert!(c.workers.windows(2).all(|p| p[0].id < p[1].id));
 }
