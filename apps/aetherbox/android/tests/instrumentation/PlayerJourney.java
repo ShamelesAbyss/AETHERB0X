@@ -59,6 +59,11 @@ public final class PlayerJourney extends Instrumentation {
                     && (prior ? "0.7.0" : "0.8.0").equals(info.versionName),
                     "Wrong build " + info.versionName + " (" + info.versionCode + ")");
             ui = getUiAutomation();
+            // UiAutomation requests even hidden/unimportant descendants by default.
+            // Match the public accessibility tree a player actually navigates.
+            android.accessibilityservice.AccessibilityServiceInfo service=ui.getServiceInfo();
+            service.flags&=~android.accessibilityservice.AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
+            ui.setServiceInfo(service);
             if (Build.VERSION.SDK_INT == 35 && ("baseline".equals(phase) || "checkpoint-save".equals(phase))) {
                 settleLauncher();
                 stage = "launch";
@@ -694,10 +699,10 @@ public final class PlayerJourney extends Instrumentation {
         ready();
     }
     private String peekSeed() {
-        press("World options");
+        press("Options");
         String value=s(node("=World seed").getText());
         Long.parseUnsignedLong(value);
-        press("World options");
+        press("Atlas");
         atlasReady();
         return value;
     }
@@ -707,7 +712,7 @@ public final class PlayerJourney extends Instrumentation {
         atlasReady();
         press("Shattered Seas");
         atlasReady();
-        press("World options");
+        press("Options");
         String prior=s(node("=World seed").getText());
         setSeed(prior,FORGE_TEXT);
         check(!node("=Create").isEnabled(),"Edited seed could create the previous chart");
@@ -715,7 +720,7 @@ public final class PlayerJourney extends Instrumentation {
         atlasReady();
         check(FORGE_TEXT.equals(s(node("=World seed").getText())),"Seed was truncated");
         if(witness)shot("atlas-seed");
-        press("World options");
+        press("Atlas");
         atlasReady();
         inspectPixels(bounds(node("=Worldforge atlas")));
         if(witness)shot("preview");
