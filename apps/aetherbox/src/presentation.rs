@@ -107,7 +107,25 @@ fn world_frame(
     progress: f32,
     scene_page: Option<&crate::studio_species_page::SpeciesPage>,
 ) -> Vec<LumenQuadInstance> {
-    let mut overlays = visible_overlays(state, camera, pane, progress);
+    world_frame_with_facing(
+        state, studio, camera, pane, pressure, progress, scene_page, None, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn world_frame_with_facing(
+    state: &World,
+    studio: &StudioAtlas,
+    camera: Camera,
+    pane: [u16; 2],
+    pressure: u8,
+    progress: f32,
+    scene_page: Option<&crate::studio_species_page::SpeciesPage>,
+    animal_facing: Option<&std::collections::BTreeMap<u64, bool>>,
+    exotic_facing: Option<&std::collections::BTreeMap<u32, bool>>,
+) -> Vec<LumenQuadInstance> {
+    let mut overlays =
+        visible_overlays_with_facing(state, camera, pane, progress, animal_facing, exotic_facing);
     if scene_page.is_some() {
         overlays.retain(|o| {
             o.stable_id >> 60 != 2
@@ -701,6 +719,15 @@ pub fn scene_overlays(state: &World) -> Vec<crate::studio_view::StudioOverlay> {
 }
 
 fn phased_overlays(state: &World, progress: f32) -> Vec<crate::studio_view::StudioOverlay> {
+    phased_overlays_with_facing(state, progress, None, None)
+}
+
+fn phased_overlays_with_facing(
+    state: &World,
+    progress: f32,
+    animal_facing: Option<&std::collections::BTreeMap<u64, bool>>,
+    exotic_facing: Option<&std::collections::BTreeMap<u32, bool>>,
+) -> Vec<crate::studio_view::StudioOverlay> {
     use crate::{civilizations::Culture, studio::StudioFrame as F, studio_view::StudioOverlay};
     let civ = state.civilizations();
     let mut overlays = Vec::new();
@@ -852,14 +879,40 @@ fn phased_overlays(state: &World, progress: f32) -> Vec<crate::studio_view::Stud
             _ => [1.0; 3],
         };
         let [red, green, blue] = std::array::from_fn(|i| surface[i] * effect_tint[i]);
+        let facing_left = if animal.x != old.0 {
+            animal.x < old.0
+        } else {
+            animal_facing
+                .and_then(|map| map.get(&animal.id).copied())
+                .unwrap_or(p.facing_left)
+        };
+        let (chosen_frame, chosen_motion, chosen_moving, chosen_phase) =
+            if let Some(living) = F::living_bestiary(animal.kind, o.blueprint.stage) {
+                let pose = if p.moving {
+                    let use_b = progress >= 0.50
+                        || (tick.wrapping_add(animal.id) & 1) == 1 && progress >= 0.22;
+                    if use_b {
+                        living.move_b
+                    } else {
+                        living.move_a
+                    }
+                } else if progress < 1.0 && ((tick / 2).wrapping_add(animal.id) & 1) == 1 {
+                    living.idle_b
+                } else {
+                    living.idle_a
+                };
+                (pose, None, false, 0)
+            } else {
+                (frame, Some(motion), p.moving, p.phase)
+            };
         overlays.push(StudioOverlay {
-            frame,
-            motion: Some(motion),
-            moving: p.moving,
-            phase: p.phase,
+            frame: chosen_frame,
+            motion: chosen_motion,
+            moving: chosen_moving,
+            phase: chosen_phase,
             feet: [p.feet[0], p.feet[1] + 0.45],
             size_tiles: size,
-            facing_left: p.facing_left,
+            facing_left,
             tint: [red, green, blue, 1.0],
             stable_id,
         });
@@ -884,14 +937,39 @@ fn phased_overlays(state: &World, progress: f32) -> Vec<crate::studio_view::Stud
                 ..from
             });
             let q = track.frame(progress, progress >= 1.0);
+            let facing_left = if a.x != old.0 {
+                a.x < old.0
+            } else {
+                exotic_facing
+                    .and_then(|map| map.get(&a.id).copied())
+                    .unwrap_or(q.facing_left)
+            };
+            let (chosen_frame, chosen_motion, chosen_moving, chosen_phase) = if let Some(living) =
+                F::living_exotic(a.recipe, a.organism().blueprint.stage)
+            {
+                let pose = if q.moving {
+                    if progress >= 0.50 {
+                        living.move_b
+                    } else {
+                        living.move_a
+                    }
+                } else if progress < 1.0 && ((tick / 2).wrapping_add(u64::from(a.id)) & 1) == 1 {
+                    living.idle_b
+                } else {
+                    living.idle_a
+                };
+                (pose, None, false, 0)
+            } else {
+                (frame, Some(motion), q.moving, q.phase)
+            };
             overlays.push(StudioOverlay {
-                frame,
-                motion: Some(motion),
-                moving: q.moving,
-                phase: q.phase,
+                frame: chosen_frame,
+                motion: chosen_motion,
+                moving: chosen_moving,
+                phase: chosen_phase,
                 feet: [q.feet[0], q.feet[1] + 0.45],
                 size_tiles: 1.1,
-                facing_left: q.facing_left,
+                facing_left,
                 tint: [1.; 4],
                 stable_id: id,
             });
@@ -996,20 +1074,38 @@ fn phased_overlays(state: &World, progress: f32) -> Vec<crate::studio_view::Stud
     overlays
 }
 
+#[cfg(test)]
+#[cfg(test)]
 fn visible_overlays(
     state: &World,
     camera: Camera,
     pane: [u16; 2],
     progress: f32,
 ) -> Vec<crate::studio_view::StudioOverlay> {
+    visible_overlays_with_facing(state, camera, pane, progress, None, None)
+}
+
+fn visible_overlays_with_facing(
+    state: &World,
+    camera: Camera,
+    pane: [u16; 2],
+    progress: f32,
+    animal_facing: Option<&std::collections::BTreeMap<u64, bool>>,
+    exotic_facing: Option<&std::collections::BTreeMap<u32, bool>>,
+) -> Vec<crate::studio_view::StudioOverlay> {
     use crate::{studio::StudioFrame, studio_view::StudioOverlay};
-    let mut out = phased_overlays(state, progress);
+    let mut out = phased_overlays_with_facing(state, progress, animal_facing, exotic_facing);
     // One sprite per real animal, as before. A close phenotype changes only
-    // atlas choice; active motion, stage scale and picking remain native.
+    // atlas choice; preserve LivingFrames for species with multi-frame life stages.
     if camera.pitch() >= 32.0 && !pane.contains(&0) {
         for overlay in out.iter_mut().filter(|o| o.stable_id >> 60 == 4) {
             let id = overlay.stable_id & ((1u64 << 60) - 1);
             if let Some(animal) = state.bestiary().get(id) {
+                if StudioFrame::living_bestiary(animal.kind, animal.organism().blueprint.stage)
+                    .is_some()
+                {
+                    continue;
+                }
                 if let Some((idle, moving)) = StudioFrame::detailed_bestiary(
                     animal.kind,
                     animal.organism().blueprint.genome.lineage_id.0,
@@ -1201,6 +1297,8 @@ pub struct WorldUi {
     segment_s: f32,
     wardglint_cue: Option<WardglintCue>,
     last_outcome: Option<ActionOutcome>,
+    animal_facing_left: std::collections::BTreeMap<u64, bool>,
+    exotic_facing_left: std::collections::BTreeMap<u32, bool>,
 }
 
 impl Default for WorldUi {
@@ -1220,6 +1318,8 @@ impl Default for WorldUi {
             segment_s: 0.0,
             wardglint_cue: None,
             last_outcome: None,
+            animal_facing_left: std::collections::BTreeMap::new(),
+            exotic_facing_left: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -1475,6 +1575,78 @@ impl WorldUi {
         });
     }
 
+    /// Track persistent horizontal facing across simulation ticks (display-only,
+    /// never persisted or hashed into canonical world bytes).
+    pub fn sync_facing(&mut self, state: &World) {
+        self.animal_facing_left
+            .retain(|id, _| state.bestiary().get(*id).is_some());
+        for animal in state.bestiary().individuals() {
+            if let Some((ox, _)) = state.animal_previous_tile(animal.id) {
+                if animal.x != ox {
+                    self.animal_facing_left.insert(animal.id, animal.x < ox);
+                }
+            }
+        }
+        if let Some(exotics) = state.exotics() {
+            self.exotic_facing_left
+                .retain(|id, _| exotics.get(*id).is_some());
+            for a in exotics.individuals() {
+                if let Some((ox, _)) = state.exotic_previous_tile(a.id) {
+                    if a.x != ox {
+                        self.exotic_facing_left.insert(a.id, a.x < ox);
+                    }
+                }
+            }
+        } else {
+            self.exotic_facing_left.clear();
+        }
+    }
+
+    pub fn animal_facing_left(&self, id: u64) -> Option<bool> {
+        self.animal_facing_left.get(&id).copied()
+    }
+
+    pub fn exotic_facing_left(&self, id: u32) -> Option<bool> {
+        self.exotic_facing_left.get(&id).copied()
+    }
+
+    pub fn frame_at_progress(
+        &self,
+        state: &World,
+        studio: &StudioAtlas,
+        camera: Camera,
+        pane: [u16; 2],
+        progress: f32,
+    ) -> Vec<LumenQuadInstance> {
+        self.frame_with_pressure(state, studio, camera, pane, 0, progress.clamp(0.0, 1.0))
+    }
+
+    /// World-only presentation frame with persistent facing (no bottom HUD drawer).
+    pub fn world_only_frame_at_progress(
+        &self,
+        state: &World,
+        studio: &StudioAtlas,
+        camera: Camera,
+        pane: [u16; 2],
+        progress: f32,
+    ) -> Vec<LumenQuadInstance> {
+        let page = self
+            .scene_page_ready
+            .then(crate::specimen_gallery::cached_page)
+            .flatten();
+        world_frame_with_facing(
+            state,
+            studio,
+            camera,
+            pane,
+            0,
+            progress.clamp(0.0, 1.0),
+            page,
+            Some(&self.animal_facing_left),
+            Some(&self.exotic_facing_left),
+        )
+    }
+
     pub fn frame(
         &self,
         state: &World,
@@ -1492,6 +1664,7 @@ impl WorldUi {
         camera: Camera,
         pane: [u16; 2],
     ) -> Vec<LumenQuadInstance> {
+        self.sync_facing(state);
         use eidolith::aegis_governor::HostTelemetryInput;
         let before = std::time::Instant::now();
         let us = before
@@ -1548,7 +1721,17 @@ impl WorldUi {
             .scene_page_ready
             .then(crate::specimen_gallery::cached_page)
             .flatten();
-        let mut quads = world_frame(state, studio, camera, pane, pressure, progress, page);
+        let mut quads = world_frame_with_facing(
+            state,
+            studio,
+            camera,
+            pane,
+            pressure,
+            progress,
+            page,
+            Some(&self.animal_facing_left),
+            Some(&self.exotic_facing_left),
+        );
         // Reserve a bounded tail for menu labels even when overview detail is saturated.
         quads.truncate(crate::view::MAX_FRAME_QUADS.saturating_sub(2500));
         let pending_town = self.hud.naval_origin().or(self.hud.diplomacy_origin());
@@ -2301,7 +2484,18 @@ impl WorldUi {
                 Ok(Tap::Action(receipt))
             }
             Err(err) => {
-                self.record_outcome(false, format!("Rejected: {err}"));
+                if selected == Action::SpawnExotic(crate::exotics::Recipe::CinderShell)
+                    && matches!(
+                        err,
+                        crate::journal::JournalError::World(crate::WorldError::ExoticRejected(
+                            crate::exotics::ExtraError::Unsuitable
+                        ))
+                    )
+                {
+                    self.record_outcome(false, "Cinder shell needs hot, dry rock. Try Cinderwash.");
+                } else {
+                    self.record_outcome(false, format!("Rejected: {err}"));
+                }
                 Err(err)
             }
         }

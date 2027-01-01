@@ -93,6 +93,38 @@ pub enum StudioFrame {
     GloomBrambleMove,
     GloomRazor,
     GloomRazorMove,
+    StagIdleA,
+    StagIdleB,
+    StagWalkA,
+    StagWalkB,
+    StagYoungIdleA,
+    StagYoungIdleB,
+    StagYoungWalkA,
+    StagYoungWalkB,
+    ShoalIdleA,
+    ShoalIdleB,
+    ShoalSwimA,
+    ShoalSwimB,
+    ShoalYoungIdleA,
+    ShoalYoungIdleB,
+    ShoalYoungSwimA,
+    ShoalYoungSwimB,
+    CrystalAdultIdleA,
+    CrystalAdultIdleB,
+    CrystalAdultWalkA,
+    CrystalAdultWalkB,
+    CrystalYoungIdleA,
+    CrystalYoungIdleB,
+    CrystalYoungWalkA,
+    CrystalYoungWalkB,
+    CinderAdultIdleA,
+    CinderAdultIdleB,
+    CinderAdultStrideA,
+    CinderAdultStrideB,
+    CinderElderIdleA,
+    CinderElderIdleB,
+    CinderElderStrideA,
+    CinderElderStrideB,
 }
 
 const NAMES: &[&str] = &[
@@ -160,10 +192,52 @@ const NAMES: &[&str] = &[
     "gloom_bramble_move",
     "gloom_razor",
     "gloom_razor_move",
+    "stag_idle_a",
+    "stag_idle_b",
+    "stag_walk_a",
+    "stag_walk_b",
+    "stag_young_idle_a",
+    "stag_young_idle_b",
+    "stag_young_walk_a",
+    "stag_young_walk_b",
+    "shoal_idle_a",
+    "shoal_idle_b",
+    "shoal_swim_a",
+    "shoal_swim_b",
+    "shoal_young_idle_a",
+    "shoal_young_idle_b",
+    "shoal_young_swim_a",
+    "shoal_young_swim_b",
+    "crystal_adult_idle_a",
+    "crystal_adult_idle_b",
+    "crystal_adult_walk_a",
+    "crystal_adult_walk_b",
+    "crystal_young_idle_a",
+    "crystal_young_idle_b",
+    "crystal_young_walk_a",
+    "crystal_young_walk_b",
+    "cinder_adult_idle_a",
+    "cinder_adult_idle_b",
+    "cinder_adult_stride_a",
+    "cinder_adult_stride_b",
+    "cinder_elder_idle_a",
+    "cinder_elder_idle_b",
+    "cinder_elder_stride_a",
+    "cinder_elder_stride_b",
 ];
 
+/// Four-frame procedural animation set (2 idle + 2 locomotion frames) sharing one
+/// baked camera and ground pivot.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LivingFrames {
+    pub idle_a: StudioFrame,
+    pub idle_b: StudioFrame,
+    pub move_a: StudioFrame,
+    pub move_b: StudioFrame,
+}
+
 impl StudioFrame {
-    pub const ALL: [Self; 64] = [
+    pub const ALL: [Self; 96] = [
         Self::DeepWater,
         Self::Shallows,
         Self::Sand,
@@ -228,6 +302,38 @@ impl StudioFrame {
         Self::GloomBrambleMove,
         Self::GloomRazor,
         Self::GloomRazorMove,
+        Self::StagIdleA,
+        Self::StagIdleB,
+        Self::StagWalkA,
+        Self::StagWalkB,
+        Self::StagYoungIdleA,
+        Self::StagYoungIdleB,
+        Self::StagYoungWalkA,
+        Self::StagYoungWalkB,
+        Self::ShoalIdleA,
+        Self::ShoalIdleB,
+        Self::ShoalSwimA,
+        Self::ShoalSwimB,
+        Self::ShoalYoungIdleA,
+        Self::ShoalYoungIdleB,
+        Self::ShoalYoungSwimA,
+        Self::ShoalYoungSwimB,
+        Self::CrystalAdultIdleA,
+        Self::CrystalAdultIdleB,
+        Self::CrystalAdultWalkA,
+        Self::CrystalAdultWalkB,
+        Self::CrystalYoungIdleA,
+        Self::CrystalYoungIdleB,
+        Self::CrystalYoungWalkA,
+        Self::CrystalYoungWalkB,
+        Self::CinderAdultIdleA,
+        Self::CinderAdultIdleB,
+        Self::CinderAdultStrideA,
+        Self::CinderAdultStrideB,
+        Self::CinderElderIdleA,
+        Self::CinderElderIdleB,
+        Self::CinderElderStrideA,
+        Self::CinderElderStrideB,
     ];
 
     /// A fixed-camera passing/contact pose paired to the existing rest sprite.
@@ -271,6 +377,77 @@ impl StudioFrame {
             Kind::CrystalGrazer => (Self::CrystalGrazer, Self::CrystalHover),
             Kind::AetherDrift => (Self::AetherDrift, Self::AetherPulse),
             Kind::GloomStalker => (Self::GloomStalker, Self::GloomScuttle),
+        }
+    }
+
+    pub fn living_bestiary(kind: Kind, stage: DevelopmentalStage) -> Option<LivingFrames> {
+        let young = matches!(
+            stage,
+            DevelopmentalStage::Dormant
+                | DevelopmentalStage::Hatchling
+                | DevelopmentalStage::Juvenile
+                | DevelopmentalStage::YoungAdult
+        );
+        Some(match (kind, young) {
+            (Kind::VerdantStag, false) => LivingFrames {
+                idle_a: Self::StagIdleA,
+                idle_b: Self::StagIdleB,
+                move_a: Self::StagWalkA,
+                move_b: Self::StagWalkB,
+            },
+            (Kind::VerdantStag, true) => LivingFrames {
+                idle_a: Self::StagYoungIdleA,
+                idle_b: Self::StagYoungIdleB,
+                move_a: Self::StagYoungWalkA,
+                move_b: Self::StagYoungWalkB,
+            },
+            (Kind::AbyssShoal, false) => LivingFrames {
+                idle_a: Self::ShoalIdleA,
+                idle_b: Self::ShoalIdleB,
+                move_a: Self::ShoalSwimA,
+                move_b: Self::ShoalSwimB,
+            },
+            (Kind::AbyssShoal, true) => LivingFrames {
+                idle_a: Self::ShoalYoungIdleA,
+                idle_b: Self::ShoalYoungIdleB,
+                move_a: Self::ShoalYoungSwimA,
+                move_b: Self::ShoalYoungSwimB,
+            },
+            (Kind::CrystalGrazer, false) => LivingFrames {
+                idle_a: Self::CrystalAdultIdleA,
+                idle_b: Self::CrystalAdultIdleB,
+                move_a: Self::CrystalAdultWalkA,
+                move_b: Self::CrystalAdultWalkB,
+            },
+            (Kind::CrystalGrazer, true) => LivingFrames {
+                idle_a: Self::CrystalYoungIdleA,
+                idle_b: Self::CrystalYoungIdleB,
+                move_a: Self::CrystalYoungWalkA,
+                move_b: Self::CrystalYoungWalkB,
+            },
+            _ => return None,
+        })
+    }
+
+    pub fn living_exotic(recipe: Recipe, stage: DevelopmentalStage) -> Option<LivingFrames> {
+        let elder = matches!(
+            stage,
+            DevelopmentalStage::Elder | DevelopmentalStage::AncientExtraordinary
+        );
+        match (recipe, elder) {
+            (Recipe::CinderShell, false) => Some(LivingFrames {
+                idle_a: Self::CinderAdultIdleA,
+                idle_b: Self::CinderAdultIdleB,
+                move_a: Self::CinderAdultStrideA,
+                move_b: Self::CinderAdultStrideB,
+            }),
+            (Recipe::CinderShell, true) => Some(LivingFrames {
+                idle_a: Self::CinderElderIdleA,
+                idle_b: Self::CinderElderIdleB,
+                move_a: Self::CinderElderStrideA,
+                move_b: Self::CinderElderStrideB,
+            }),
+            _ => None,
         }
     }
 
@@ -402,6 +579,38 @@ impl StudioAtlas {
                     | StudioFrame::GloomBrambleMove
                     | StudioFrame::GloomRazor
                     | StudioFrame::GloomRazorMove => detailed_organism(key, seed),
+                    StudioFrame::StagIdleA
+                    | StudioFrame::StagIdleB
+                    | StudioFrame::StagWalkA
+                    | StudioFrame::StagWalkB
+                    | StudioFrame::StagYoungIdleA
+                    | StudioFrame::StagYoungIdleB
+                    | StudioFrame::StagYoungWalkA
+                    | StudioFrame::StagYoungWalkB
+                    | StudioFrame::ShoalIdleA
+                    | StudioFrame::ShoalIdleB
+                    | StudioFrame::ShoalSwimA
+                    | StudioFrame::ShoalSwimB
+                    | StudioFrame::ShoalYoungIdleA
+                    | StudioFrame::ShoalYoungIdleB
+                    | StudioFrame::ShoalYoungSwimA
+                    | StudioFrame::ShoalYoungSwimB
+                    | StudioFrame::CrystalAdultIdleA
+                    | StudioFrame::CrystalAdultIdleB
+                    | StudioFrame::CrystalAdultWalkA
+                    | StudioFrame::CrystalAdultWalkB
+                    | StudioFrame::CrystalYoungIdleA
+                    | StudioFrame::CrystalYoungIdleB
+                    | StudioFrame::CrystalYoungWalkA
+                    | StudioFrame::CrystalYoungWalkB
+                    | StudioFrame::CinderAdultIdleA
+                    | StudioFrame::CinderAdultIdleB
+                    | StudioFrame::CinderAdultStrideA
+                    | StudioFrame::CinderAdultStrideB
+                    | StudioFrame::CinderElderIdleA
+                    | StudioFrame::CinderElderIdleB
+                    | StudioFrame::CinderElderStrideA
+                    | StudioFrame::CinderElderStrideB => living_organism(key, seed),
                     StudioFrame::Boat => boat(),
                     StudioFrame::Cindercoil
                     | StudioFrame::Flintskitter
@@ -447,6 +656,14 @@ impl StudioAtlas {
                         | StudioFrame::AbyssLanternPulse
                         | StudioFrame::Suncrest
                         | StudioFrame::SuncrestWingbeat
+                        | StudioFrame::ShoalIdleA
+                        | StudioFrame::ShoalIdleB
+                        | StudioFrame::ShoalSwimA
+                        | StudioFrame::ShoalSwimB
+                        | StudioFrame::ShoalYoungIdleA
+                        | StudioFrame::ShoalYoungIdleB
+                        | StudioFrame::ShoalYoungSwimA
+                        | StudioFrame::ShoalYoungSwimB
                 ) {
                     16.
                 } else {
@@ -983,6 +1200,485 @@ fn detailed_organism(key: StudioFrame, seed: u64) -> ImageRgba {
     };
     let sdf = silhouette(&pose.hints);
     frame(bake_creature_ortho(&sdf, &cfg(eye, target, span), &pal).sprite)
+}
+
+/// Multi-frame procedural creature rigs using ETHELIA's anatomy/pose pipeline
+/// plus structural SDF appendages differentiating families and life stages.
+fn living_organism(key: StudioFrame, seed: u64) -> ImageRgba {
+    use StudioFrame::*;
+    let (family, young_or_elder, phase) = match key {
+        StagIdleA => (0, false, 0),
+        StagIdleB => (0, false, 1),
+        StagWalkA => (0, false, 2),
+        StagWalkB => (0, false, 3),
+        StagYoungIdleA => (0, true, 0),
+        StagYoungIdleB => (0, true, 1),
+        StagYoungWalkA => (0, true, 2),
+        StagYoungWalkB => (0, true, 3),
+        ShoalIdleA => (1, false, 0),
+        ShoalIdleB => (1, false, 1),
+        ShoalSwimA => (1, false, 2),
+        ShoalSwimB => (1, false, 3),
+        ShoalYoungIdleA => (1, true, 0),
+        ShoalYoungIdleB => (1, true, 1),
+        ShoalYoungSwimA => (1, true, 2),
+        ShoalYoungSwimB => (1, true, 3),
+        CrystalAdultIdleA => (2, false, 0),
+        CrystalAdultIdleB => (2, false, 1),
+        CrystalAdultWalkA => (2, false, 2),
+        CrystalAdultWalkB => (2, false, 3),
+        CrystalYoungIdleA => (2, true, 0),
+        CrystalYoungIdleB => (2, true, 1),
+        CrystalYoungWalkA => (2, true, 2),
+        CrystalYoungWalkB => (2, true, 3),
+        CinderAdultIdleA => (3, false, 0),
+        CinderAdultIdleB => (3, false, 1),
+        CinderAdultStrideA => (3, false, 2),
+        CinderAdultStrideB => (3, false, 3),
+        CinderElderIdleA => (3, true, 0),
+        CinderElderIdleB => (3, true, 1),
+        CinderElderStrideA => (3, true, 2),
+        CinderElderStrideB => (3, true, 3),
+        _ => unreachable!("caller selects a living bestiary frame"),
+    };
+    let (king, plan, stage, ordinal, hue, accent, yaw) = match (family, young_or_elder) {
+        (0, false) => (
+            eidolith_ethelia::taxonomy::KingdomId::VerdantWoodlands,
+            eidolith_ethelia::taxonomy::BodyPlan::CervidQuadruped,
+            DevelopmentalStage::MatureAdult,
+            41,
+            88.0,
+            42.0,
+            -0.30,
+        ),
+        (0, true) => (
+            eidolith_ethelia::taxonomy::KingdomId::VerdantWoodlands,
+            eidolith_ethelia::taxonomy::BodyPlan::CervidQuadruped,
+            DevelopmentalStage::Juvenile,
+            41,
+            96.0,
+            55.0,
+            -0.30,
+        ),
+        (1, false) => (
+            eidolith_ethelia::taxonomy::KingdomId::OceanicAbyssal,
+            eidolith_ethelia::taxonomy::BodyPlan::AquaticPelagic,
+            DevelopmentalStage::MatureAdult,
+            88,
+            188.0,
+            152.0,
+            -0.26,
+        ),
+        (1, true) => (
+            eidolith_ethelia::taxonomy::KingdomId::OceanicAbyssal,
+            eidolith_ethelia::taxonomy::BodyPlan::AquaticPelagic,
+            DevelopmentalStage::Juvenile,
+            88,
+            196.0,
+            165.0,
+            -0.26,
+        ),
+        (2, false) => (
+            eidolith_ethelia::taxonomy::KingdomId::CrystallineCaverns,
+            eidolith_ethelia::taxonomy::BodyPlan::CrystallineConstruct,
+            DevelopmentalStage::MatureAdult,
+            Kind::CrystalGrazer as u32,
+            262.0,
+            192.0,
+            -0.34,
+        ),
+        (2, true) => (
+            eidolith_ethelia::taxonomy::KingdomId::CrystallineCaverns,
+            eidolith_ethelia::taxonomy::BodyPlan::CrystallineConstruct,
+            DevelopmentalStage::Juvenile,
+            Kind::CrystalGrazer as u32,
+            274.0,
+            210.0,
+            -0.34,
+        ),
+        (3, false) => (
+            eidolith_ethelia::taxonomy::KingdomId::VolcanicExtreme,
+            eidolith_ethelia::taxonomy::BodyPlan::ArmoredCarapace,
+            DevelopmentalStage::MatureAdult,
+            Recipe::CinderShell as u32 + 200,
+            22.0,
+            46.0,
+            -0.38,
+        ),
+        _ => (
+            eidolith_ethelia::taxonomy::KingdomId::VolcanicExtreme,
+            eidolith_ethelia::taxonomy::BodyPlan::ArmoredCarapace,
+            DevelopmentalStage::Elder,
+            Recipe::CinderShell as u32 + 200,
+            12.0,
+            52.0,
+            -0.38,
+        ),
+    };
+    let mut org = ExpressedOrganism::from_seed_kingdom_plan(
+        seed ^ 0x4b1d_72c9_0012_a8f1,
+        ordinal,
+        king,
+        plan,
+        stage,
+    );
+    org.hue_primary_deg = hue;
+    org.hue_accent_deg = accent;
+    if family == 0 && !young_or_elder {
+        org.limb_length = 1.28;
+        org.elongation = 1.24;
+        org.cranial_ornament_kind = 3;
+        org.cranial_ornament_size = 0.92;
+    } else if family == 0 {
+        org.limb_length = 0.86;
+        org.elongation = 0.82;
+        org.cranial_ornament_kind = 0;
+        org.cranial_ornament_size = 0.0;
+    } else if family == 1 && !young_or_elder {
+        org.elongation = 1.48;
+        org.dorsal_feature_size = 0.95;
+    } else if family == 1 {
+        org.elongation = 0.78;
+        org.dorsal_feature_size = 0.32;
+    } else if family == 2 && !young_or_elder {
+        org.limb_thickness = 1.32;
+        org.dorsal_feature_size = 0.96;
+    } else if family == 2 {
+        org.limb_thickness = 0.92;
+        org.dorsal_feature_size = 0.25;
+        org.elongation = 0.76;
+    } else if family == 3 && !young_or_elder {
+        org.elongation = 1.05;
+        org.dorsal_feature_size = 0.55;
+    } else {
+        org.elongation = 1.22;
+        org.dorsal_feature_size = 0.98;
+    }
+    let pal = generate_bio_palette(king, hue, accent, None);
+    let (clip, sample) = match phase {
+        0 => (CreatureClip::Idle, 0),
+        1 => (CreatureClip::Idle, 2),
+        2 => (CreatureClip::Walk, 1),
+        _ => (CreatureClip::Walk, 5),
+    };
+    let build = |p_clip, p_sample, p_phase: u8| {
+        use eidolith_prometheus::math::Quat;
+        let posed = evaluate_creature_pose(&org, p_clip, p_sample);
+        let h = &posed.hints;
+        let mut sdf = build_organism_sdf(&org, &pal, h, yaw, 0.0);
+        let bob = match p_phase {
+            0 => 0.0,
+            1 => 0.075,
+            2 => 0.04,
+            _ => -0.035,
+        };
+        let swing = match p_phase {
+            0 => 0.0,
+            1 => 0.14,
+            2 => 0.26,
+            _ => -0.26,
+        };
+        let o = Vec3::new(h.root_x, h.body_bob + bob, 0.0);
+        let accent_col = pal.accent_lin;
+        let body_col = pal.primary_lin;
+        let cone = |sdf: &mut eidolith_ethelia::anatomy::OrganismSdf,
+                    a: [f32; 3],
+                    b: [f32; 3],
+                    r0,
+                    r1,
+                    col,
+                    glow| {
+            sdf.push_cone(
+                o + Vec3::new(a[0], a[1], a[2]),
+                o + Vec3::new(b[0], b[1], b[2]),
+                r0,
+                r1,
+                0.012,
+                6,
+                4,
+                col,
+                glow,
+            );
+        };
+        match (family, young_or_elder) {
+            (0, false) => {
+                for side in [-1.0f32, 1.0] {
+                    let nod = bob * 1.4;
+                    cone(
+                        &mut sdf,
+                        [0.36, 0.96 + nod, side * 0.10],
+                        [0.24 - swing * 0.18, 1.56 + nod, side * 0.34],
+                        0.058,
+                        0.018,
+                        [0.82, 0.72, 0.48],
+                        0.0,
+                    );
+                    cone(
+                        &mut sdf,
+                        [0.29, 1.24 + nod, side * 0.22],
+                        [0.52, 1.48 + nod, side * 0.42],
+                        0.042,
+                        0.015,
+                        [0.88, 0.78, 0.54],
+                        0.0,
+                    );
+                    let step = swing * side;
+                    cone(
+                        &mut sdf,
+                        [0.26, 0.46, side * 0.14],
+                        [0.30 + step, 0.04, side * 0.16],
+                        0.068,
+                        0.042,
+                        body_col,
+                        0.0,
+                    );
+                    cone(
+                        &mut sdf,
+                        [-0.28, 0.46, side * 0.14],
+                        [-0.32 - step, 0.04, side * 0.16],
+                        0.072,
+                        0.044,
+                        body_col,
+                        0.0,
+                    );
+                }
+            }
+            (0, true) => {
+                for side in [-1.0f32, 1.0] {
+                    cone(
+                        &mut sdf,
+                        [0.20, 0.72, side * 0.12],
+                        [0.10 - swing * 0.14, 0.96, side * 0.28],
+                        0.055,
+                        0.024,
+                        accent_col,
+                        0.0,
+                    );
+                    let step = swing * side * 0.75;
+                    cone(
+                        &mut sdf,
+                        [0.16, 0.34, side * 0.12],
+                        [0.18 + step, 0.06, side * 0.13],
+                        0.056,
+                        0.036,
+                        body_col,
+                        0.0,
+                    );
+                    cone(
+                        &mut sdf,
+                        [-0.18, 0.34, side * 0.12],
+                        [-0.20 - step, 0.06, side * 0.13],
+                        0.056,
+                        0.036,
+                        body_col,
+                        0.0,
+                    );
+                }
+            }
+            (1, false) => {
+                let tail_sway = swing * 1.15;
+                cone(
+                    &mut sdf,
+                    [0.02, 0.66, 0.0],
+                    [-0.28, 1.26, tail_sway * 0.4],
+                    0.15,
+                    0.022,
+                    accent_col,
+                    0.26,
+                );
+                for fork in [-1.0f32, 1.0] {
+                    cone(
+                        &mut sdf,
+                        [-0.56, 0.52, 0.0],
+                        [-1.08, 0.54 + fork * 0.42, tail_sway],
+                        0.12,
+                        0.020,
+                        accent_col,
+                        0.32,
+                    );
+                    cone(
+                        &mut sdf,
+                        [0.16, 0.44, fork * 0.18],
+                        [-0.18, 0.32 + swing * 0.20 * fork, fork * 0.56],
+                        0.082,
+                        0.020,
+                        accent_col,
+                        0.18,
+                    );
+                }
+            }
+            (1, true) => {
+                let tail_sway = swing * 1.0;
+                sdf.push_ellipsoid(
+                    o + Vec3::new(-0.48, 0.48, tail_sway * 0.8),
+                    Quat::from_euler_xyz(0.0, tail_sway * 0.7, 0.0),
+                    Vec3::new(0.22, 0.24, 0.09),
+                    0.025,
+                    6,
+                    4,
+                    accent_col,
+                    0.35,
+                );
+            }
+            (2, false) => {
+                let glow = if p_phase == 1 { 0.72 } else { 0.36 };
+                for (dx, dy, dz, s) in [
+                    (-0.18, 1.48, 0.0, 0.15),
+                    (0.14, 1.38, 0.16, 0.13),
+                    (0.04, 1.24, -0.22, 0.12),
+                ] {
+                    cone(
+                        &mut sdf,
+                        [dx * 0.4, 0.68, dz * 0.6],
+                        [dx - swing * 0.10, dy + bob, dz],
+                        s,
+                        0.020,
+                        accent_col,
+                        glow,
+                    );
+                }
+                for side in [-1.0f32, 1.0] {
+                    let step = swing * side * 0.85;
+                    cone(
+                        &mut sdf,
+                        [0.24, 0.42, side * 0.20],
+                        [0.26 + step, 0.03, side * 0.24],
+                        0.095,
+                        0.068,
+                        body_col,
+                        0.0,
+                    );
+                    cone(
+                        &mut sdf,
+                        [-0.24, 0.42, side * 0.20],
+                        [-0.26 - step, 0.03, side * 0.24],
+                        0.095,
+                        0.068,
+                        body_col,
+                        0.0,
+                    );
+                }
+            }
+            (2, true) => {
+                let glow = if p_phase == 1 { 0.68 } else { 0.30 };
+                sdf.push_ellipsoid(
+                    o + Vec3::new(0.0, 0.36, 0.0),
+                    Quat::IDENTITY,
+                    Vec3::new(0.38, 0.26, 0.32),
+                    0.04,
+                    6,
+                    4,
+                    body_col,
+                    0.08,
+                );
+                cone(
+                    &mut sdf,
+                    [0.0, 0.56, 0.0],
+                    [0.06 - swing * 0.08, 0.80 + bob, 0.0],
+                    0.12,
+                    0.032,
+                    accent_col,
+                    glow,
+                );
+            }
+            (3, false) => {
+                let glow = if p_phase == 1 { 0.88 } else { 0.42 };
+                sdf.push_ellipsoid(
+                    o + Vec3::new(0.0, 0.58, 0.0),
+                    Quat::IDENTITY,
+                    Vec3::new(0.56, 0.28, 0.48),
+                    0.03,
+                    6,
+                    4,
+                    [0.22, 0.16, 0.16],
+                    0.04,
+                );
+                cone(
+                    &mut sdf,
+                    [0.0, 0.72, 0.0],
+                    [0.0, 0.96 + bob, 0.0],
+                    0.22,
+                    0.09,
+                    [1.0, 0.44, 0.12],
+                    glow,
+                );
+                for side in [-1.0f32, 1.0] {
+                    let step = swing * side * 0.8;
+                    cone(
+                        &mut sdf,
+                        [0.30, 0.38, side * 0.34],
+                        [0.44 + step, 0.04, side * 0.52],
+                        0.085,
+                        0.048,
+                        [0.28, 0.20, 0.18],
+                        0.0,
+                    );
+                    cone(
+                        &mut sdf,
+                        [-0.24, 0.38, side * 0.34],
+                        [-0.36 - step, 0.04, side * 0.52],
+                        0.085,
+                        0.048,
+                        [0.28, 0.20, 0.18],
+                        0.0,
+                    );
+                }
+            }
+            _ => {
+                let glow = if p_phase == 1 { 0.98 } else { 0.58 };
+                sdf.push_ellipsoid(
+                    o + Vec3::new(0.0, 0.62, 0.0),
+                    Quat::IDENTITY,
+                    Vec3::new(0.68, 0.32, 0.58),
+                    0.03,
+                    6,
+                    4,
+                    [0.18, 0.12, 0.14],
+                    0.08,
+                );
+                for k in 0..4 {
+                    let ang = k as f32 * std::f32::consts::FRAC_PI_2 + 0.4;
+                    let (cx, cz) = (ang.cos() * 0.36, ang.sin() * 0.30);
+                    cone(
+                        &mut sdf,
+                        [cx * 0.7, 0.76, cz * 0.7],
+                        [cx * 1.45 - swing * 0.08, 1.24 + bob, cz * 1.45],
+                        0.15,
+                        0.030,
+                        [1.0, 0.56, 0.18],
+                        glow,
+                    );
+                }
+                for side in [-1.0f32, 1.0] {
+                    let step = swing * side * 0.85;
+                    cone(
+                        &mut sdf,
+                        [0.34, 0.38, side * 0.38],
+                        [0.52 + step, 0.04, side * 0.58],
+                        0.095,
+                        0.052,
+                        [0.24, 0.16, 0.16],
+                        0.08,
+                    );
+                    cone(
+                        &mut sdf,
+                        [-0.28, 0.38, side * 0.38],
+                        [-0.44 - step, 0.04, side * 0.58],
+                        0.095,
+                        0.052,
+                        [0.24, 0.16, 0.16],
+                        0.08,
+                    );
+                }
+            }
+        }
+        sdf.recompute_bounds();
+        sdf
+    };
+    let rest_sdf = build(CreatureClip::Idle, 0, 0);
+    let (eye, target, span) = rest_sdf.auto_camera(0.36);
+    let sdf = build(clip, sample, phase);
+    frame(bake_creature_ortho(&sdf, &cfg(eye, target, span * 1.08), &pal).sprite)
 }
 
 /// Bake a representative using the exact live species factory and biome
@@ -1587,7 +2283,7 @@ mod tests {
     #[test]
     fn calamity_frames_are_distinct_and_preserve_the_fixed_atlas() {
         let a = StudioAtlas::bake(52).unwrap();
-        assert_eq!((a.image.width, a.image.height), (216, 396));
+        assert_eq!((a.image.width, a.image.height), (216, 576));
         let frames = [
             StudioFrame::Cindercoil,
             StudioFrame::Flintskitter,
@@ -1619,7 +2315,7 @@ mod tests {
     #[test]
     fn exotic_pairs_append_without_reindexing_and_have_distinct_silhouettes() {
         let a = StudioAtlas::bake(52).unwrap();
-        assert_eq!((a.image.width, a.image.height), (216, 396));
+        assert_eq!((a.image.width, a.image.height), (216, 576));
         assert_eq!(a.rect(StudioFrame::CalamityGlint), [182, 182, 32, 32]);
         let mask = |k| {
             let [x, y, w, h] = a.rect(k);
@@ -1787,5 +2483,121 @@ mod tests {
         assert_eq!(StudioFrame::terrain(&c), StudioFrame::Shallows);
         c.water_mu = 300;
         assert_eq!(StudioFrame::terrain(&c), StudioFrame::DeepWater);
+    }
+
+    #[test]
+    fn living_bestiary_frames_have_distinct_silhouettes_motion_and_life_stages() {
+        let atlas = StudioAtlas::bake(6209).unwrap();
+        assert_eq!(StudioFrame::ALL.len(), 96);
+        assert!(atlas.image.width <= 1024 && atlas.image.height <= 1024);
+        let mask = |key| {
+            let [x, y, w, h] = atlas.rect(key);
+            (y..y + h)
+                .flat_map(|yy| (x..x + w).map(move |xx| (xx, yy)))
+                .map(|(xx, yy)| atlas.image.get(xx, yy)[3] > 0)
+                .collect::<Vec<_>>()
+        };
+        let rgba = |key| {
+            let [x, y, w, h] = atlas.rect(key);
+            (y..y + h)
+                .flat_map(|yy| (x..x + w).map(move |xx| (xx, yy)))
+                .map(|(xx, yy)| atlas.image.get(xx, yy))
+                .collect::<Vec<_>>()
+        };
+        let alpha_diff = |a, b| {
+            mask(a)
+                .into_iter()
+                .zip(mask(b))
+                .filter(|(p, q)| p != q)
+                .count()
+        };
+        let pixel_diff = |a, b| {
+            rgba(a)
+                .into_iter()
+                .zip(rgba(b))
+                .filter(|(p, q)| p != q)
+                .count()
+        };
+
+        let stag_adult =
+            StudioFrame::living_bestiary(Kind::VerdantStag, DevelopmentalStage::MatureAdult)
+                .unwrap();
+        let stag_young =
+            StudioFrame::living_bestiary(Kind::VerdantStag, DevelopmentalStage::Juvenile).unwrap();
+        let shoal_adult =
+            StudioFrame::living_bestiary(Kind::AbyssShoal, DevelopmentalStage::MatureAdult)
+                .unwrap();
+        let shoal_young =
+            StudioFrame::living_bestiary(Kind::AbyssShoal, DevelopmentalStage::Juvenile).unwrap();
+        let crystal_adult =
+            StudioFrame::living_bestiary(Kind::CrystalGrazer, DevelopmentalStage::MatureAdult)
+                .unwrap();
+        let crystal_young =
+            StudioFrame::living_bestiary(Kind::CrystalGrazer, DevelopmentalStage::Juvenile)
+                .unwrap();
+        let cinder_adult =
+            StudioFrame::living_exotic(Recipe::CinderShell, DevelopmentalStage::MatureAdult)
+                .unwrap();
+        let cinder_elder =
+            StudioFrame::living_exotic(Recipe::CinderShell, DevelopmentalStage::Elder).unwrap();
+
+        let all_sets = [
+            ("stag_adult", stag_adult),
+            ("stag_young", stag_young),
+            ("shoal_adult", shoal_adult),
+            ("shoal_young", shoal_young),
+            ("crystal_adult", crystal_adult),
+            ("crystal_young", crystal_young),
+            ("cinder_adult", cinder_adult),
+            ("cinder_elder", cinder_elder),
+        ];
+        for (name, set) in all_sets {
+            let pivot = atlas.pivot(set.idle_a);
+            assert_eq!(atlas.pivot(set.idle_b), pivot, "{name} idle_b pivot");
+            assert_eq!(atlas.pivot(set.move_a), pivot, "{name} move_a pivot");
+            assert_eq!(atlas.pivot(set.move_b), pivot, "{name} move_b pivot");
+            assert!(
+                pixel_diff(set.idle_a, set.idle_b) >= 4,
+                "{name} idle frames identical"
+            );
+            assert!(
+                alpha_diff(set.move_a, set.move_b) >= 4 || pixel_diff(set.move_a, set.move_b) >= 8,
+                "{name} locomotion frames lack articulation"
+            );
+            assert!(
+                pixel_diff(set.idle_a, set.move_a) >= 8,
+                "{name} move_a equals idle_a"
+            );
+        }
+
+        // Cross-family silhouette contrast (never palette swaps).
+        let adults = [
+            ("stag", stag_adult.idle_a),
+            ("shoal", shoal_adult.idle_a),
+            ("crystal", crystal_adult.idle_a),
+            ("cinder", cinder_adult.idle_a),
+        ];
+        for i in 0..adults.len() {
+            for j in i + 1..adults.len() {
+                let d = alpha_diff(adults[i].1, adults[j].1);
+                assert!(
+                    d >= 40,
+                    "{} vs {} silhouette diff too small: {d}",
+                    adults[i].0,
+                    adults[j].0
+                );
+            }
+        }
+
+        // Distinct life-stage silhouettes within every family.
+        for (name, a, b) in [
+            ("stag", stag_adult.idle_a, stag_young.idle_a),
+            ("shoal", shoal_adult.idle_a, shoal_young.idle_a),
+            ("crystal", crystal_adult.idle_a, crystal_young.idle_a),
+            ("cinder", cinder_adult.idle_a, cinder_elder.idle_a),
+        ] {
+            let d = alpha_diff(a, b);
+            assert!(d >= 20, "{name} life-stage silhouette diff too small: {d}");
+        }
     }
 }

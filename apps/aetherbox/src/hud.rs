@@ -5934,3 +5934,209 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod living_bestiary_normal_world_tests {
+    use super::*;
+    use crate::{
+        journal::{Journal, Receipt},
+        presentation::{Tap, WorldUi},
+        studio::{StudioAtlas, StudioFrame},
+        view::Camera,
+        Preset, Ruleset,
+    };
+
+    #[allow(clippy::too_many_arguments)]
+    fn select(
+        ui: &mut WorldUi,
+        shadow: &mut Hud,
+        world: &mut World,
+        journal: &mut Journal,
+        camera: Camera,
+        pane: [u16; 2],
+        category: Category,
+        action: Action,
+    ) {
+        let at = shadow.category_center(pane, category).unwrap();
+        assert_eq!(shadow.tap(pane, at[0], at[1]), HudHit::Consumed);
+        assert_eq!(
+            ui.tap(world, journal, camera, pane, at).unwrap(),
+            Tap::Consumed
+        );
+        for _ in 0..24 {
+            let hit = shadow.action_center(pane, action);
+            let at = hit.unwrap_or_else(|| shadow.next_page_center(pane).unwrap());
+            assert_eq!(shadow.tap(pane, at[0], at[1]), HudHit::Consumed);
+            assert_eq!(
+                ui.tap(world, journal, camera, pane, at).unwrap(),
+                Tap::Consumed
+            );
+            if hit.is_some() {
+                return;
+            }
+        }
+        panic!("missing ordinary {category:?} control: {action:?}");
+    }
+
+    #[test]
+    fn normal_life_buttons_reach_live_poses_and_v020_saves_reopen_without_art_mutations() {
+        let pane = [420, 390];
+        let (seed, side, preset) = (9181, 64, Preset::Continents);
+        let atlas = StudioAtlas::bake(seed).unwrap();
+        assert_eq!((atlas.image.width, atlas.image.height), (216, 576));
+        for action in [
+            Action::Spawn(Kind::VerdantStag),
+            Action::Spawn(Kind::AbyssShoal),
+            Action::Spawn(Kind::CrystalGrazer),
+            Action::SpawnExotic(Recipe::CinderShell),
+        ] {
+            // An ordinary New World, not the special sanctuary helper or a
+            // synthetic environment. Volcanic Cinder Shell requires a warm
+            // rocky shelf, which the normal Cinderwash landscape tool makes.
+            let mut w = World::new_with_ruleset(seed, preset, side, Ruleset::V020).unwrap();
+            let mut j = Journal::new_with_ruleset(seed, preset, side, Ruleset::V020).unwrap();
+            let cells = || (2..30).flat_map(|y| (2..62).map(move |x| (x, y)));
+            let rocky_profile = match action {
+                Action::Spawn(Kind::CrystalGrazer) => Some(Profile::ShaleStep),
+                Action::SpawnExotic(Recipe::CinderShell) => Some(Profile::Cinderwash),
+                _ => None,
+            };
+            let admits = |c| match action {
+                Action::Spawn(kind) => kind.suitable(c),
+                Action::SpawnExotic(recipe) => recipe.admits(c),
+                _ => unreachable!(),
+            };
+            let target = cells()
+                .find(|&(x, y)| {
+                    w.cell(x, y).is_some_and(|old| match rocky_profile {
+                        Some(profile) => {
+                            !admits(old)
+                                && crate::biome_brush::transform(profile, old)
+                                    .is_ok_and(|r| r.changed && admits(r.after))
+                        }
+                        None => admits(old),
+                    })
+                })
+                .unwrap_or_else(|| panic!("normal seed lacks a fixture for {action:?}"));
+            let camera = Camera::fit(side, pane);
+            let mut ui = WorldUi::default();
+            let mut shadow = Hud::default();
+            shadow.set_awakening_enabled(true);
+            select(
+                &mut ui,
+                &mut shadow,
+                &mut w,
+                &mut j,
+                camera,
+                pane,
+                Category::Life,
+                action,
+            );
+            let [ox, oy] = camera.origin(pane);
+            let pitch = camera.pitch();
+            let point = [
+                ox + (f32::from(target.0) + 0.5) * pitch,
+                oy + (f32::from(target.1) + 0.5) * pitch,
+            ];
+            assert!(!shadow.captures_point(pane, point));
+            if matches!(action, Action::SpawnExotic(Recipe::CinderShell)) {
+                let before = j.encode();
+                let state = w.canonical_bytes().unwrap();
+                assert!(matches!(
+                    ui.tap(&mut w, &mut j, camera, pane, point),
+                    Err(crate::journal::JournalError::World(
+                        WorldError::ExoticRejected(crate::exotics::ExtraError::Unsuitable)
+                    ))
+                ));
+                assert!(ui
+                    .last_outcome()
+                    .is_some_and(|o| { !o.accepted && o.summary.contains("Try Cinderwash") }));
+                assert_eq!(j.encode(), before);
+                assert_eq!(w.canonical_bytes().unwrap(), state);
+            }
+            if let Some(profile) = rocky_profile {
+                select(
+                    &mut ui,
+                    &mut shadow,
+                    &mut w,
+                    &mut j,
+                    camera,
+                    pane,
+                    Category::Land,
+                    Action::Biome(profile),
+                );
+                assert_eq!(
+                    ui.tap(&mut w, &mut j, camera, pane, point).unwrap(),
+                    Tap::Action(Receipt::Biome(true))
+                );
+                assert!(admits(w.cell(target.0, target.1).unwrap()));
+                select(
+                    &mut ui,
+                    &mut shadow,
+                    &mut w,
+                    &mut j,
+                    camera,
+                    pane,
+                    Category::Life,
+                    action,
+                );
+            }
+            let receipt = ui.tap(&mut w, &mut j, camera, pane, point).unwrap();
+            let frame = match (action, receipt) {
+                (Action::Spawn(kind), Tap::Action(Receipt::Spawn(id))) => {
+                    let a = w.bestiary().get(id).unwrap();
+                    assert_eq!(a.kind, kind);
+                    StudioFrame::living_bestiary(kind, a.organism().blueprint.stage)
+                        .unwrap()
+                        .idle_a
+                }
+                (Action::SpawnExotic(recipe), Tap::Action(Receipt::ExoticSpawned(id))) => {
+                    let a = w.exotics().unwrap().get(id).unwrap();
+                    assert_eq!(a.recipe, recipe);
+                    StudioFrame::living_exotic(recipe, a.organism().blueprint.stage)
+                        .unwrap()
+                        .idle_a
+                }
+                other => {
+                    panic!("actual Life click must produce exact native species receipt {other:?}")
+                }
+            };
+            let mut close = camera;
+            close.zoom_at(side, pane, point, 4.0);
+            let serialized = j.encode();
+            assert_eq!(&serialized[..4], b"ABJ8");
+            let state = w.canonical_bytes().unwrap();
+            let packet = ui.world_only_frame_at_progress(&w, &atlas, close, pane, 1.0);
+            let uv = atlas.uv(frame);
+            assert_eq!(
+                packet
+                    .iter()
+                    .filter(|q| q.flags == 2
+                        && [q.u0, q.v0, q.u1, q.v1]
+                            .into_iter()
+                            .zip(uv)
+                            .all(|(a, b)| (a - b).abs() < 0.000001))
+                    .count(),
+                1
+            );
+            assert_eq!(j.encode(), serialized);
+            assert_eq!(w.canonical_bytes().unwrap(), state);
+            let (mut cj, mut cold) = Journal::reopen(&serialized).unwrap();
+            assert_eq!(cold.canonical_bytes().unwrap(), state);
+            assert_eq!(cj.encode(), serialized);
+            assert_eq!(
+                ui.world_only_frame_at_progress(&cold, &atlas, close, pane, 1.0),
+                packet
+            );
+            for _ in 0..6 {
+                j.advance(&mut w).unwrap();
+                cj.advance(&mut cold).unwrap();
+                assert_eq!(
+                    w.canonical_bytes().unwrap(),
+                    cold.canonical_bytes().unwrap()
+                );
+                assert_eq!(j.encode(), cj.encode());
+            }
+        }
+    }
+}
