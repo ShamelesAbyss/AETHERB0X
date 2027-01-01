@@ -371,6 +371,169 @@ mod tests {
         }
     }
 
+    fn tap_error(error: SegmentError) -> JournalError {
+        match error {
+            SegmentError::Limit => JournalError::Limit,
+            SegmentError::Binding | SegmentError::NoProgress => JournalError::CommandRejected,
+            SegmentError::Command(error) => error,
+            SegmentError::World(error) => JournalError::World(error),
+            SegmentError::Capture(_) | SegmentError::Install(_) | SegmentError::ReplayDiverged => {
+                JournalError::WorldMismatch
+            }
+        }
+    }
+
+    impl crate::presentation::TapOwner for LocalSegment {
+        fn world(&self) -> &World {
+            LocalSegment::world(self)
+        }
+
+        fn commit(&mut self, command: Command) -> Result<Receipt, JournalError> {
+            LocalSegment::commit(self, command).map_err(tap_error)
+        }
+
+        fn advance(&mut self) -> Result<(), JournalError> {
+            LocalSegment::advance(self).map_err(tap_error)
+        }
+
+        fn remaining_ticks(&self) -> u64 {
+            if self.ensure_live().is_err() {
+                return 0;
+            }
+            self.anchor
+                .binding
+                .tick
+                .saturating_add(self.max_ticks)
+                .min(MAX_CURSOR_TICK)
+                .saturating_sub(self.terminal_tick)
+        }
+    }
+
+    #[test]
+    fn durable_tap_owner_paints_steps_refuses_and_rolls_without_a_journal() {
+        use crate::{
+            calamity_tape::CalamityTape,
+            hud::{Action, Category, Hud, HudCommand, HudHit},
+            powers::Power,
+            presentation::{Tap, WorldUi},
+            view::Camera,
+        };
+        const SIDE: u16 = 128;
+        let mut source =
+            World::new_with_ruleset(4507, Preset::BoxWorld, SIDE, Ruleset::V020).unwrap();
+        source.calamities = CalamityTape::new_v020_proof(SIDE).unwrap();
+        source.advance().unwrap();
+        let mut segment = LocalSegment::capture(&source).unwrap();
+        assert_eq!(segment.stats().anchor_tick, 1);
+        drop(source);
+        // Make the segment boundary reachable in one real step, without
+        // modifying the existing global limit or its production defaults.
+        segment.max_ticks = 1;
+        let mut ui = WorldUi::compact();
+        let mut hud = Hud::default();
+        hud.set_dock_expanded(false);
+        let pane = [540, 720];
+        let camera = Camera::fit(SIDE, pane);
+        let origin = camera.origin(pane);
+        let pitch = camera.pitch();
+        let x = (32..48)
+            .find(|&x| segment.world().cell(x, 32).unwrap().material != EntropyMaterial::Stone)
+            .unwrap();
+        let point = [
+            origin[0] + (f32::from(x) + 0.5) * pitch,
+            origin[1] + 32.5 * pitch,
+        ];
+        let inert = |ui: &mut WorldUi, hud: &mut Hud, owner: &mut LocalSegment, p: [f32; 2]| {
+            hud.tap(pane, p[0], p[1]);
+            assert_eq!(ui.tap_owned(owner, camera, pane, p).unwrap(), Tap::Consumed);
+        };
+        let baseline = segment.world().canonical_bytes().unwrap();
+        let weather = hud.category_center(pane, Category::Weather).unwrap();
+        inert(&mut ui, &mut hud, &mut segment, weather);
+        let rain = hud
+            .action_center(pane, Action::Power(Power::RainHalo))
+            .unwrap();
+        inert(&mut ui, &mut hud, &mut segment, rain);
+        assert!(matches!(
+            ui.tap_owned(&mut segment, camera, pane, point),
+            Err(JournalError::CommandRejected)
+        ));
+        assert_eq!(segment.world().canonical_bytes().unwrap(), baseline);
+        assert_eq!(segment.stats().actions, 0);
+
+        let land = hud.category_center(pane, Category::Land).unwrap();
+        inert(&mut ui, &mut hud, &mut segment, land);
+        let stone = Action::Paint(EntropyMaterial::Stone);
+        for _ in 0..8 {
+            if hud.action_center(pane, stone).is_some() {
+                break;
+            }
+            let next = hud.next_page_center(pane).expect("Land pagination");
+            inert(&mut ui, &mut hud, &mut segment, next);
+        }
+        let paint_button = hud.action_center(pane, stone).expect("Land stone tool");
+        inert(&mut ui, &mut hud, &mut segment, paint_button);
+        assert_eq!(segment.world().canonical_bytes().unwrap(), baseline);
+        assert_eq!(
+            ui.tap_owned(&mut segment, camera, pane, point).unwrap(),
+            Tap::Action(Receipt::Terrain)
+        );
+        assert_eq!(
+            segment.world().cell(x, 32).unwrap().material,
+            EntropyMaterial::Stone
+        );
+        assert_eq!(segment.stats().actions, 1);
+
+        let inspect = hud.category_center(pane, Category::Inspect).unwrap();
+        inert(&mut ui, &mut hud, &mut segment, inspect);
+        let step = (400..720)
+            .step_by(2)
+            .find_map(|y| {
+                (6..534).step_by(4).find_map(|x| {
+                    let point = [x as f32, y as f32];
+                    let mut probe = hud;
+                    (probe.tap(pane, point[0], point[1]) == HudHit::Command(HudCommand::Step))
+                        .then_some(point)
+                })
+            })
+            .expect("Inspect step button");
+        assert_eq!(
+            ui.tap_owned(&mut segment, camera, pane, step).unwrap(),
+            Tap::Stepped
+        );
+        assert_eq!(segment.stats().tick, 2);
+        let terminal = segment.world().canonical_bytes().unwrap();
+        assert_eq!(
+            ui.tap_owned(&mut segment, camera, pane, step).unwrap(),
+            Tap::ReplayCapped
+        );
+        assert_eq!(segment.world().canonical_bytes().unwrap(), terminal);
+        assert_eq!(
+            segment.reopen().unwrap().canonical_bytes().unwrap(),
+            terminal
+        );
+        segment.rollover().unwrap();
+        assert_eq!(
+            segment.stats(),
+            SegmentStats {
+                anchor_tick: 2,
+                tick: 2,
+                actions: 0,
+                rollovers: 1
+            }
+        );
+        assert_eq!(segment.world().canonical_bytes().unwrap(), terminal);
+        assert_eq!(
+            ui.tap_owned(&mut segment, camera, pane, step).unwrap(),
+            Tap::Stepped
+        );
+        assert_eq!(segment.stats().tick, 3);
+        assert_eq!(
+            segment.reopen().unwrap().canonical_bytes().unwrap(),
+            segment.world().canonical_bytes().unwrap()
+        );
+    }
+
     #[test]
     fn local_256_suffix_reopens_and_rolls_with_same_tick_last_writer_at_far_edge() {
         const SEED: u64 = 31;
