@@ -22,6 +22,7 @@ pub struct Pantheon {
     cursor: usize,
     last: Option<u64>,
     answered_at: Option<u64>,
+    breach_at: Option<u64>,
 }
 
 struct Circle {
@@ -34,6 +35,7 @@ struct Circle {
     unanswered: u16,
     last_loss: Option<u32>,
     discovery: bool,
+    meeting_due: Option<u64>,
     omen: bool,
     domain: Domain,
 }
@@ -299,15 +301,48 @@ impl Pantheon {
         if towns.is_empty() {
             return;
         }
-        // Rotate work and cap the community sample. A treaty, death or
-        // departure can break an existing circle on its next meeting.
-        let Some(t) = (0..towns.len())
-            .map(|i| &towns[(self.cursor + i) % towns.len()])
-            .find(|t| civ.population(t.id) > 0)
-        else {
-            return;
+        // The player has at least twelve ticks to respond to an omen.
+        // Alternate hearings with ordinary meetings, preserving the turn
+        // of every town even if several circles find new names together.
+        let due = if tick % 8 == 0 {
+            self.circles
+                .iter()
+                .filter_map(|(&id, c)| {
+                    c.meeting_due
+                        .filter(|&when| when <= tick)
+                        .map(|when| (when, id))
+                })
+                .min()
+        } else {
+            None
         };
-        self.cursor = t.id as usize % towns.len();
+        let t = if let Some((_, id)) = due {
+            let Some(t) = towns
+                .iter()
+                .find(|t| t.id == id && civ.population(t.id) > 0)
+            else {
+                self.circles.remove(&id);
+                return;
+            };
+            t
+        } else {
+            let Some(t) = (0..towns.len())
+                .map(|i| &towns[(self.cursor + i) % towns.len()])
+                .find(|t| {
+                    self.circles
+                        .get(&t.id)
+                        .map_or(true, |c| c.meeting_due.is_none())
+                        && civ.population(t.id) > 0
+                })
+            else {
+                return;
+            };
+            self.cursor = t.id as usize % towns.len();
+            t
+        };
+        if let Some(c) = self.circles.get_mut(&t.id) {
+            c.meeting_due = None;
+        }
         let ids: Vec<_> = civ
             .workers()
             .iter()
@@ -359,6 +394,7 @@ impl Pantheon {
                     unanswered: 0,
                     last_loss: None,
                     discovery: false,
+                    meeting_due: None,
                     omen: false,
                     domain: d,
                 },
@@ -371,6 +407,9 @@ impl Pantheon {
             if c.last_loss != Some(lost) {
                 c.last_loss = Some(lost);
                 let name = c.name.clone();
+                if c.omen || c.discovery {
+                    c.meeting_due = Some(tick.saturating_add(12));
+                }
                 self.note(
                     tick,
                     format!("{name} left a lamp in {city} for their {role}, {person}."),
@@ -439,20 +478,32 @@ impl Pantheon {
             }
         }
         let result = c.deliberate(strain, mind, 1 + memories, oracle, sheltered);
+        if matches!(result, Outcome::Discover | Outcome::Warning) {
+            c.meeting_due = Some(tick.saturating_add(12));
+        }
         let god = deity(seed, c.domain);
         let name = c.name.clone();
         let (x, y) = (t.x, t.y);
         let kind = c.domain;
-        let within_truce = self
-            .answered_at
-            .is_some_and(|prev| tick.saturating_sub(prev) < 96);
+        // A blessing in another district cannot silently dissolve a
+        // dangerous local rite. Keep a separate limit on actual breaches.
+        let within_truce = if result == Outcome::Breach {
+            self.breach_at.is_some_and(|p| tick.saturating_sub(p) < 192)
+        } else {
+            self.answered_at
+                .is_some_and(|p| tick.saturating_sub(p) < 96)
+        };
         let msg=match result{
             Outcome::Study=>return,
-            Outcome::Discover=>format!("After {} unanswered petitions, {name} found the name of {forbidden} beneath a prayer to {god} in {city}.",c.unanswered),
+            Outcome::Discover=>{
+                let missed=if c.unanswered==1 {"one unanswered petition".to_owned()}else{format!("{} unanswered petitions",c.unanswered)};
+                format!("After {missed}, {name} found the name of {forbidden} beneath a prayer to {god} in {city}.")
+            },
             Outcome::Warning=>format!("{name} gathered {} followers in {city}. A forbidden rite for {forbidden} is forming. Peace, food or a stocked fort can turn them back.",c.devotees.len()),
             Outcome::Reconcile=>format!("{name} abandoned the rite. The circle in {city} reconciled."),
             Outcome::Silence=>format!("{name} prayed {}. {god} stayed silent.",strain.motive()),
-            Outcome::Breach|Outcome::Bless if within_truce=>format!("The last answer still echoes. {god} passed over {city}."),
+            Outcome::Breach if within_truce=>format!("The last breach left the seal cold. {name} could not call {forbidden} into {city}."),
+            Outcome::Bless if within_truce=>format!("The last answer still echoes. {god} passed over {city}."),
             Outcome::Bless=>{
                 let power=kind.blessing();
                 let command=Command::Power{x,y,power,direction:Direction::North,brush:None};
@@ -470,7 +521,7 @@ impl Pantheon {
                     if j.commit(w,Command::Summon{kind:beast,x,y}).is_ok(){landed=true;break;}
                 }
                 if landed{
-                    self.answered_at=Some(tick);
+                    self.breach_at=Some(tick);
                     format!("{} emerged in {city} after {name} broke the seal of {forbidden}.",beast.label())
                 }else{format!("The ground in {city} rejected {name}’s rite.")}
             }
@@ -534,9 +585,9 @@ impl Pantheon {
                     forbidden_name(w.seed(), c.speaker, c.domain),
                     c.unanswered,
                     if c.omen {
-                        "rite at the next meeting"
+                        format!("rite from tick {}", c.meeting_due.unwrap_or(w.tick()))
                     } else {
-                        "studying"
+                        "studying".into()
                     }
                 );
             }
@@ -572,6 +623,7 @@ mod tests {
                 unanswered: 0,
                 last_loss: None,
                 discovery: false,
+                meeting_due: None,
                 omen: false,
                 domain: Domain::Silence,
             };
