@@ -216,7 +216,7 @@ pub(crate) fn emitter(
                 && !wall(c)
         })
     };
-    if !(16..=128).contains(&side) || !valid_tile(fort.tile) {
+    if (!(16..=128).contains(&side) && side != 256) || !valid_tile(fort.tile) {
         return Err(Reject::Bounds);
     }
     if town != fort.town || !(1..=12).contains(&town) || !fort.fortified || !ground(fort.tile) {

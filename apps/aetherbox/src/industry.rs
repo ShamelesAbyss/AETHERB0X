@@ -326,7 +326,10 @@ struct Workshop {
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Industry {
-    towns: [Workshop; MAX_TOWNS],
+    // The private checkpoint codec retains its original bounds. Frontier
+    // workshops exist only after a verified debit and reopen by full replay.
+    towns: std::collections::BTreeMap<usize, Workshop>,
+    frontier: bool,
 }
 fn index(id: u32) -> Option<usize> {
     let i = id.checked_sub(1)? as usize;
@@ -334,14 +337,23 @@ fn index(id: u32) -> Option<usize> {
 }
 
 impl Industry {
+    pub(crate) fn frontier() -> Self {
+        Self { frontier: true, ..Self::default() }
+    }
+    fn slot(&self, id: u32) -> Option<usize> {
+        if self.frontier { id.checked_sub(1).map(|n| n as usize) } else { index(id) }
+    }
+    fn workshop(&self, i: usize) -> Workshop {
+        self.towns.get(&i).copied().unwrap_or_default()
+    }
     pub fn tier(&self, id: u32) -> WorkshopTier {
-        index(id).map_or(WorkshopTier::None, |i| self.towns[i].tier)
+        self.slot(id).map_or(WorkshopTier::None, |i| self.workshop(i).tier)
     }
     pub fn equipment(&self, id: u32) -> Equipment {
-        let Some(i) = index(id) else {
+        let Some(i) = self.slot(id) else {
             return Equipment::default();
         };
-        let w = self.towns[i];
+        let w = self.workshop(i);
         let mut e = match w.tier {
             WorkshopTier::None => return Equipment::default(),
             WorkshopTier::Fieldcraft => Equipment {
@@ -378,13 +390,13 @@ impl Industry {
     /// later terrain, stocks, automatic scheduling, or the external debit.
     pub fn preview_next(&self, tick: u64, town: &Town, survey: WorkshopSurvey) -> WorkshopPreview {
         let unknown = Some(IndustryBlock::UnknownTown);
-        let Some(i) = index(town.id) else {
+        let Some(i) = self.slot(town.id) else {
             return WorkshopPreview {
                 blocker: unknown,
                 ..WorkshopPreview::default()
             };
         };
-        let w = self.towns[i];
+        let w = self.workshop(i);
         let mut preview = WorkshopPreview {
             current: w.tier,
             ..WorkshopPreview::default()
@@ -443,7 +455,7 @@ impl Industry {
         let (Some(tier), Some(spent)) = (preview.next, preview.cost) else {
             return CraftOutcome::Complete;
         };
-        let i = index(town.id).expect("ready workshop has valid town ID");
+        let i = self.slot(town.id).expect("ready workshop has valid town ID");
         if !debit(town.id, spent) {
             return CraftOutcome::Blocked(IndustryBlock::DebitRefused);
         }
@@ -470,7 +482,7 @@ impl Industry {
         let i = index(r.town_id)
             .filter(|_| r.valid())
             .ok_or(IndustryBlock::DuplicateOrOutOfOrderReceipt)?;
-        let w = self.towns[i];
+        let w = self.workshop(i);
         if w.tick >= r.tick
             || w.tier.next() != Some(r.tier)
             || w.culture.is_some_and(|c| c != r.culture)
@@ -488,7 +500,7 @@ impl Industry {
     /// successful tick for every workshop. Transient failed attempts have
     /// never changed the workshop clock and intentionally carry no state.
     pub fn encode_checkpoint(&self) -> Vec<u8> {
-        let receipts = || self.towns.iter().flat_map(|w| w.paid.iter().flatten());
+        let receipts = || self.towns.values().flat_map(|w| w.paid.iter().flatten());
         let count = receipts().count();
         let mut out =
             Vec::with_capacity(CHECKPOINT_HEADER + count * RECEIPT_BYTES + CHECKPOINT_CRC);
@@ -550,7 +562,7 @@ impl Industry {
     }
 
     fn commit(&mut self, i: usize, r: CraftReceipt) {
-        let w = &mut self.towns[i];
+        let w = self.towns.entry(i).or_default();
         w.tier = r.tier;
         w.culture = Some(r.culture);
         w.tick = r.tick;

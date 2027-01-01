@@ -11,6 +11,8 @@ use eidolith::{entropy::EntropyMaterial, nexus::crc32_ieee};
 pub const MAX_COMMANDS: usize = 8192;
 pub const MAX_TICK: u64 = 65_536;
 pub const MAX_CELL_STEPS: u64 = 67_108_864;
+/// Frontier extends the replay budget, never the accepted cost of old saves.
+pub const FRONTIER_CELL_STEPS: u64 = MAX_CELL_STEPS * 8;
 const HEADER: usize = 28;
 const RECORD: usize = 32;
 const CHECKSUM: usize = 4;
@@ -337,6 +339,7 @@ pub struct Journal {
     preset: Preset,
     side: u16,
     ruleset: crate::Ruleset,
+    frontier: bool,
     tick: u64,
     entries: Vec<Entry>,
     imports: usize,
@@ -364,12 +367,23 @@ impl Journal {
         side: u16,
         ruleset: crate::Ruleset,
     ) -> Result<Self, JournalError> {
-        check_budget(side, 0)?;
+        Self::create(seed, preset, side, ruleset, false)
+    }
+
+    pub fn new_frontier(seed: u64, preset: Preset, side: u16) -> Result<Self, JournalError> {
+        Self::create(seed, preset, side, crate::Ruleset::V020, true)
+    }
+
+    fn create(seed: u64, preset: Preset, side: u16, ruleset: crate::Ruleset, frontier: bool)
+        -> Result<Self, JournalError>
+    {
+        check_budget(side, 0, frontier)?;
         Ok(Self {
             seed,
             preset,
             side,
             ruleset,
+            frontier,
             tick: 0,
             entries: Vec::new(),
             imports: 0,
@@ -412,8 +426,9 @@ impl Journal {
     /// Read-only explicit ceiling of this replay-only save envelope.
     pub fn replay_ticks_remaining(&self) -> u64 {
         let cell_steps = u64::from(self.side).pow(2);
+        let steps = if self.frontier { FRONTIER_CELL_STEPS } else { MAX_CELL_STEPS };
         MAX_TICK
-            .min(MAX_CELL_STEPS / cell_steps)
+            .min(steps / cell_steps)
             .saturating_sub(self.tick)
     }
 
@@ -424,7 +439,8 @@ impl Journal {
             world.side(),
             world.tick(),
             world.ruleset(),
-        ) != (self.seed, self.preset, self.side, self.tick, self.ruleset)
+            world.is_frontier(),
+        ) != (self.seed, self.preset, self.side, self.tick, self.ruleset, self.frontier)
         {
             return Err(JournalError::WorldMismatch);
         }
@@ -461,6 +477,7 @@ impl Journal {
         check_budget(
             self.side,
             self.tick.checked_add(1).ok_or(JournalError::Limit)?,
+            self.frontier,
         )?;
         world.advance()?;
         self.tick += 1;
@@ -470,11 +487,11 @@ impl Journal {
 
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(encoded_len(self.entries.len(), self.imports));
-        out.extend_from_slice(journal_magic(self.ruleset, &self.entries, self.imports));
+        out.extend_from_slice(journal_magic(self.ruleset, &self.entries, self.imports, self.frontier));
         out.extend_from_slice(&self.seed.to_le_bytes());
         out.extend_from_slice(&self.side.to_le_bytes());
         out.push(encode_enum(&PRESETS, self.preset));
-        out.push(self.ruleset as u8);
+        out.push(self.ruleset as u8 | if self.frontier { 0x80 } else { 0 });
         out.extend_from_slice(&self.tick.to_le_bytes());
         out.extend_from_slice(&(self.entries.len() as u32).to_le_bytes());
         for &e in &self.entries {
@@ -515,8 +532,11 @@ impl Journal {
     /// input cannot alter the caller's current World or disk copy.
     pub fn reopen(bytes: &[u8]) -> Result<(Self, World), JournalError> {
         let journal = Self::decode(bytes)?;
-        let mut world =
-            World::new_with_ruleset(journal.seed, journal.preset, journal.side, journal.ruleset)?;
+        let mut world = if journal.frontier {
+            World::new_frontier(journal.seed, journal.preset, journal.side)?
+        } else {
+            World::new_with_ruleset(journal.seed, journal.preset, journal.side, journal.ruleset)?
+        };
         for &e in &journal.entries {
             while world.tick() < e.tick {
                 world.advance()?;
@@ -534,13 +554,17 @@ impl Journal {
         if !(HEADER + CHECKSUM..=MAX_BYTES).contains(&bytes.len())
             || !matches!(
                 &bytes[..4],
-                b"ABJ1" | b"ABJ2" | b"ABJ3" | b"ABJ4" | b"ABJ5" | b"ABJ6" | b"ABJ7" | b"ABJ8" | b"ABJ9"
+                b"ABJ1" | b"ABJ2" | b"ABJ3" | b"ABJ4" | b"ABJ5" | b"ABJ6" | b"ABJ7" | b"ABJ8" | b"ABJ9" | b"ABJF"
             )
         {
             return Err(JournalError::Envelope);
         }
-        let ruleset = crate::Ruleset::from_byte(bytes[15]).ok_or(JournalError::Envelope)?;
-        let is_v020 = matches!(&bytes[..4], b"ABJ8" | b"ABJ9");
+        let frontier = &bytes[..4] == b"ABJF";
+        if frontier != (bytes[15] & 0x80 != 0) {
+            return Err(JournalError::Envelope);
+        }
+        let ruleset = crate::Ruleset::from_byte(bytes[15] & 0x7f).ok_or(JournalError::Envelope)?;
+        let is_v020 = matches!(&bytes[..4], b"ABJ8" | b"ABJ9" | b"ABJF");
         if is_v020 != (ruleset == crate::Ruleset::V020) {
             return Err(JournalError::Envelope);
         }
@@ -554,7 +578,7 @@ impl Journal {
         let preset = decode_enum(&PRESETS, bytes[14])?;
         let tick = u64_at(bytes, 16);
         let count = u32_at(bytes, 24) as usize;
-        check_budget(side, tick)?;
+        check_budget(side, tick, frontier)?;
         if count > MAX_COMMANDS {
             return Err(JournalError::Limit);
         }
@@ -621,7 +645,7 @@ impl Journal {
         }
         if pos != end
             || imports != expected_imports
-            || journal_magic(ruleset, &entries, imports) != &bytes[..4]
+            || journal_magic(ruleset, &entries, imports, frontier) != &bytes[..4]
         {
             return Err(JournalError::Envelope);
         }
@@ -630,6 +654,7 @@ impl Journal {
             preset,
             side,
             ruleset,
+            frontier,
             tick,
             entries,
             imports,
@@ -640,7 +665,10 @@ impl Journal {
 // Unchanged V020 histories keep ABJ8; only an accepted awakening promotes
 // the envelope to ABJ9 without changing the simulation ruleset. Legacy journals
 // keep the highest native feature marker justified by their accepted records.
-fn journal_magic(ruleset: crate::Ruleset, entries: &[Entry], imports: usize) -> &'static [u8; 4] {
+fn journal_magic(ruleset: crate::Ruleset, entries: &[Entry], imports: usize, frontier: bool) -> &'static [u8; 4] {
+    if frontier {
+        return b"ABJF";
+    }
     if ruleset == crate::Ruleset::V020 {
         if entries.iter().any(|e| matches!(e.command, Command::AwakenGrove { .. })) {
             b"ABJ9"
@@ -678,10 +706,13 @@ fn encoded_len(count: usize, imports: usize) -> usize {
     HEADER + count * RECORD + imports * CARD_BYTES + CHECKSUM
 }
 
-fn check_budget(side: u16, tick: u64) -> Result<(), JournalError> {
-    if !(16..=128).contains(&side)
-        || tick > MAX_TICK
-        || tick.saturating_mul(u64::from(side).pow(2)) > MAX_CELL_STEPS
+fn check_budget(side: u16, tick: u64, frontier: bool) -> Result<(), JournalError> {
+    let (valid, steps) = if frontier {
+        (matches!(side, 64 | 96 | 128 | 256), FRONTIER_CELL_STEPS)
+    } else {
+        ((16..=128).contains(&side), MAX_CELL_STEPS)
+    };
+    if !valid || tick > MAX_TICK || tick.saturating_mul(u64::from(side).pow(2)) > steps
     {
         return Err(JournalError::Limit);
     }

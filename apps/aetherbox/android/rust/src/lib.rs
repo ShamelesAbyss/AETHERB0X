@@ -40,7 +40,7 @@ fn preset_by_index(index:u32) -> Option<Preset> {
 pub unsafe extern "C" fn ab_android_preview(seed:u64,index:u32,side:u32,out:*mut u32,cap:usize)->bool {
     boundary(false,||{
         let Some(preset)=preset_by_index(index) else {return false};
-        if !matches!(side,64|96|128) || out.is_null() || cap!=(side*side) as usize {return false;}
+        if !matches!(side,64|96|128|256) || out.is_null() || cap!=(side*side) as usize {return false;}
         let cells=aetherbox::terrain::build(seed,preset,side as u16);
         if cells.len()!=cap {return false}
         let target=unsafe {slice::from_raw_parts_mut(out,cap)};
@@ -263,6 +263,7 @@ pub extern "C" fn ab_android_create(seed: u64, preset: u32, ecology: bool) -> *m
 }
 
 const RULESET_V020_FLAG: u32 = 1 << 8;
+const FRONTIER_FLAG: u32 = 1 << 10;
 
 #[no_mangle]
 pub extern "C" fn ab_android_create_sized(
@@ -276,6 +277,9 @@ pub extern "C" fn ab_android_create_sized(
         };
         // Selectors 6–8 are the old Android starters. Selector 9 maps to
         // ABJ preset 6. The optional landfall bit only adds ordinary commands.
+        let frontier = preset & FRONTIER_FLAG != 0;
+        if frontier && ruleset != aetherbox::Ruleset::V020 {return ptr::null_mut();}
+        let preset=preset & !FRONTIER_FLAG;
         let landfall = preset == (0x200 | RULESET_V020_FLAG | 9);
         if landfall && ecology { return ptr::null_mut(); }
         let raw_preset = if landfall { 9 } else { preset & !RULESET_V020_FLAG };
@@ -301,14 +305,16 @@ pub extern "C" fn ab_android_create_sized(
         }
         let Some(preset) = preset_by_index(if raw_preset == 9 {6} else {raw_preset})
             else {return ptr::null_mut()};
-        let side = match side { 64 | 96 | 128 => side as u16, _ => return ptr::null_mut() };
-        let Ok(mut world) = World::new_with_ruleset(seed, preset, side, ruleset) else {
+        let side = match side { 64 | 96 | 128 => side as u16, 256 if frontier=>256, _ => return ptr::null_mut() };
+        let Ok(mut world) = (if frontier { World::new_frontier(seed,preset,side) }
+            else { World::new_with_ruleset(seed, preset, side, ruleset) }) else {
             return ptr::null_mut();
         };
         let Ok(atlas) = StudioAtlas::bake(seed) else {
             return ptr::null_mut();
         };
-        let Ok(mut journal) = Journal::new_with_ruleset(seed, preset, side, ruleset) else {
+        let Ok(mut journal) = (if frontier { Journal::new_frontier(seed,preset,side) }
+            else { Journal::new_with_ruleset(seed, preset, side, ruleset) }) else {
             return ptr::null_mut();
         };
         if landfall {
@@ -612,7 +618,7 @@ pub unsafe extern "C" fn ab_android_take_export(p: *mut Host, out: *mut u8, cap:
 }
 
 fn inspected_token(tile: [u16; 2]) -> u32 {
-    // World sides are bounded to 128, making zero safe to reserve for no inspection.
+    // Coordinates never exceed 255. Zero remains reserved for no inspection.
     1 + (u32::from(tile[0])<<16) + u32::from(tile[1])
 }
 
@@ -2225,6 +2231,30 @@ mod tests {
             ab_android_destroy(result);
             ab_android_destroy(previous);
         }
+    }
+
+    #[test]
+    fn frontier_sizes_open_and_replay_with_the_same_towns() {
+        for side in [64,96,128,256] {
+            let p=ab_android_create_sized(9181,0x709,false,side);
+            assert!(!p.is_null(),"Frontier size {side}");
+            unsafe {
+                let host=own(p).unwrap();
+                assert!(host.world.is_frontier() && host.world.civic_expansion());
+                assert!(host.world.civilizations().towns().len()>=2);
+                for _ in 0..3 { host.journal.advance(&mut host.world).unwrap(); }
+                let saved=host.journal.encode();
+                assert_eq!(&saved[..4],b"ABJF");
+                let (j,w)=Journal::reopen(&saved).unwrap();
+                assert_eq!(j.encode(),saved);
+                assert_eq!(w.canonical_bytes().unwrap(),host.world.canonical_bytes().unwrap());
+                assert_eq!(w.side() as u32,side);
+                assert!(w.is_frontier() && w.civic_expansion());
+                ab_android_destroy(p);
+            }
+        }
+        assert!(ab_android_create_sized(9181,0x409,false,64).is_null());
+        assert!(ab_android_create_sized(9181,0x709,true,64).is_null());
     }
 
     #[test]

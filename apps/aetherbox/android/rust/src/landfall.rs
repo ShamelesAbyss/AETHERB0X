@@ -43,7 +43,8 @@ pub(super) fn settle(world: &mut World, journal: &mut Journal) -> bool {
         }
         homes.push((x,y));
     }
-    if homes.len()<2 || journal.commit(world,Command::SetCivicExpansion(true)).is_err() {return false;}
+    if homes.len()<2 || (!world.civic_expansion()
+        && journal.commit(world,Command::SetCivicExpansion(true)).is_err()) {return false;}
     let mut occupied = homes.clone();
     let area = u32::from(side).pow(2);
     for (k,kind) in Kind::ALL.into_iter().enumerate() {

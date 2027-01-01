@@ -96,7 +96,7 @@ std::vector<uint8_t> exactJournal(AppWorld* world) {
 }
 
 extern "C" JNIEXPORT jintArray JNICALL APP(terrainPreview)(JNIEnv* env,jclass,jlong seed,jint index,jint side) {
-    if(index<0 || index>6 || (side!=64 && side!=96 && side!=128))return nullptr;
+    if(index<0 || index>6 || (side!=64 && side!=96 && side!=128 && side!=256))return nullptr;
     try {
         std::vector<uint32_t> pixels(side*side);
         if(!ab_android_preview(static_cast<uint64_t>(seed),index,side,pixels.data(),pixels.size()))return nullptr;
