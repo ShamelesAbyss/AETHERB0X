@@ -1,10 +1,24 @@
-# Operation Omnigenesis · Living History
+# AETHERB0X · Rise of Empires
 
-## What to pick up next
+## Rise of Empires · 2027-01-01 UTC
+
+Start with [PR #10](https://github.com/ShamelesAbyss/AETHERB0X/pull/10) and the [player notes](../apps/aetherbox/RELEASE_NOTES_v0.6.0.md). The mainline baseline was `f811fa75f60a30e930664893d3c8299a721283c3`. Living History 0.5.0 build 6 was in development there. The published Android build remains First Light 0.4.0 code 5, tag target `cefec50717fcb167025de9c95b9efec8e8c12a44`. Keep that release and signing identity immutable.
+
+The new branch integrates the existing Kinship, Routes, Lantern Years and Trade Winds work. PR #3 at `fb2a17a` has a bounded experimental durable codec that excludes active civic histories. PR #4 at `fc238e7` adds a separate sanctuary roster. Neither replaces the later mainline implementation. Preserve the existing ETHELIA population and life stages.
+
+Android starts in WorldActivity, enters through JNI and the Rust host, then records founding and wildlife via landfall. The host passes the frontier and peace bits to World and Journal. World advances transport, work, diplomacy and realms independently of the view. ABJF replays those inputs. The Android and desktop views consume the same civic workers, campaigns and buildings. Keep old saves on their existing simulation paths.
+
+The gallery in the root README is from Android 15 x86_64 with software Vulkan at `68c0846`, Watershed 9181, side 64, one tap on Play and a fixed camera. In that revision, the observation strip counts people immediately and reports Chronicle totals through the preceding tick. At `8f82dfb` these totals moved to the same tick.
+
+At `a8f87bb`, the same Android start on a Windows host reached 1,425 residents and 56 live towns at tick 512. Seed 31415 supported four simultaneous civilian vessels. The separate controlled fleet test provisions 100 paid supply voyages between 200 deliberately placed harbors. Keep these measurements distinct. The D-drive evidence contains individual journals for mid-action replays and an untouched control beside a fork where a riverbank was lowered and flooded.
+
+Prioritize safe long-history rollover and bounded cold-open latency before publication. The engine’s single Entropy surface supports 65,536 cells. Keep larger regional experiments separate. Run the emulator upgrade and wide-screen journey at the final source SHA before calling the candidate qualified.
+
+## Historical milestones
 
 Work on AETHERB0X in the private repository. Keep release work on reviewed, exact revisions and continue independent gameplay work in isolated branches. The owner removed the four-hour continuation. Resume here on interruption, without competing scheduled jobs. Check the live PRs and the latest release before relying on this snapshot.
 
-The aim is a world worth visiting again. Let inhabitants carry individual stories into other settlements, let civilizations react to terrain and each other, and give the player meaningful ways to intervene. Use EIDOLITH, ETHELIA and PROMETHEUS for original procedural worlds, creatures, cultures, journeys and art. Preserve older journals, the production signing identity, the private repository and the final dedication in the root README.
+The priority is autonomous settlement growth, visible work and government decisions in ordinary playable worlds. Preserve older journals, the production signing identity and the private repository. Use AETHERB0X, EIDOLITH and Shameless Abyss in player-facing material.
 
 ## Routes checkpoint · 2027-01-01 UTC
 

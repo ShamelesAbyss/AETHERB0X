@@ -2,6 +2,10 @@
 
 A standalone, original god-sandbox prototype on EIDOLITH v0.8.0 ETHELIA. This checkout adds only the opt-in app. No existing engine workspaces, native targets, save codecs or release tags are changed.
 
+## Rise of Empires · Android 0.6.0 preview
+
+Shameless Abyss builds AETHERB0X on EIDOLITH. Start with Watershed 9181 at 64 × 64. Zoom in on the river and press Play in Watch mode. Follow a carrier to the storehouse, find a new colony or track an army to its destination. See the [preview notes](RELEASE_NOTES_v0.6.0.md) for the save boundary and test settings.
+
 ## First Light · Android 0.4.0
 
 Begin on Watershed seed 9181, press **Play** and use **Menu → Find & follow** to travel with a founder. Hold **World** for fullscreen observation. Visit **Menu → Chronicle** to see who arrived, which settlements grew and who ran out of food. Clear **First Light** in the new-world preview to begin with empty land.
@@ -151,13 +155,3 @@ of the transport cost, lands only on a valid dock and returns the same
 resident. Broken pacts and blocked landings do not credit the destination.
 The Android living ambience preview is original procedural sound triggered
 by the user; it is not yet a continuous device soundtrack.
-
-### In Loving Memory of Ashlan Haley Rapponotti
-
-*June 21, 2003 – November 13, 2026*
-
-For the beautiful woman who listened to my passions, believed in me, and made my world a happier place simply by being part of it.
-
-Every creation, every discovery, and every milestone reached carries a piece of my heart dedicated to you.
-
-**Forever loved. Forever missed. Forever remembered.** 💜

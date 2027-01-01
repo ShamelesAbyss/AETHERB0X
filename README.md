@@ -1,8 +1,6 @@
-<p align="center"><img src="docs/first-light/banner.png" width="100%" alt="AETHERB0X · First Light. Dawn breaks over two villages on a mountain river."></p>
-
 <h1 align="center">AETHERB0X</h1>
-<p align="center"><b>Carve a river. Follow a life. Come back centuries later.</b></p>
-<p align="center">A living world sandbox for Android · ARM64 · Vulkan · Built with EIDOLITH</p>
+<p align="center"><b>Shape a river. Watch cities rise along its banks.</b></p>
+<p align="center">An Android world sandbox by Shameless Abyss · EIDOLITH · ARM64 Vulkan</p>
 <p align="center">
   <a href="https://github.com/ShamelesAbyss/AETHERB0X/releases/latest"><b>Latest release</b></a> &nbsp; · &nbsp;
   <a href="https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.4.0/AETHERB0X-v0.4.0-arm64.apk"><b>Download stable APK · v0.4.0</b></a> &nbsp; · &nbsp;
@@ -10,7 +8,17 @@
   <a href="apps/aetherbox/RELEASE_NOTES_v0.4.0.md">First Light notes</a>
 </p>
 
-## Living History · v0.5.0 in development
+## Rise of Empires · 0.6.0 preview
+
+<p align="center"><img src="docs/rise-of-empires/first-minute.png" width="100%" alt="One minute on the same stretch of river, from four small halls to working farms, streets, houses and armies."></p>
+
+Watershed seed **9181**, 64 × 64, Android 15 emulator. The camera stayed fixed. Twenty founders from four cultures chose the river valley. The first roads followed their trips for food, wood and stone. When claims overlapped, some of the same workers put down their tools and took up standards.
+
+In the preview, start a **Living World**, zoom in twice and enter **Watch**. Press **Play**. Open the town directory to follow a worker, or start the same seed with **Peaceful councils** and see how far the towns spread without war.
+
+[Read the preview notes](apps/aetherbox/RELEASE_NOTES_v0.6.0.md) · [Development and testing](docs/OMNIGENESIS-STATE.md)
+
+## Living History · 0.5.0
 
 At tick 679, Erik Slate founded Cairnreach. One tick later his sibling Krag welcomed Thorn into the family. Their stories started in the same valley. You can now trace the journey between them.
 
@@ -78,20 +86,4 @@ The Rust simulation produces reproducible worlds from seeds and player actions. 
 - [Version history](CHANGELOG.md) · [Development chronicle](docs/first-light/CHRONICLE.md) · [Verification runs](https://github.com/ShamelesAbyss/AETHERB0X/actions)
 - [EIDOLITH engine and SDK](https://github.com/ShamelesAbyss/EIDOLITH/releases/tag/v0.8.0) · [ETHELIA](docs/ethelia/README.md) · [PROMETHEUS](docs/prometheus/DOWNSTREAM_ADOPTION_GUIDE.md) · [Apache 2.0 license](LICENSE)
 
-## Beyond First Light
-
-Longer recoverable histories, family relationships and succession are the next questions. What would it take to find a founder's descendants in a city that no longer remembers its first name? Today, one civic year spans 32 ticks. First Light can record births and losses, but residents do not yet age through generations.
-
-Created by **Shameless Abyss**. The Android qualification approach draws on the team's [Vesperwake](https://github.com/ShamelesAbyss/Vesperwake) journeys. AETHERB0X has its own worlds, artwork, gameplay, instrumentation and release process.
-
-<p align="center"><i>In loving memory of <a href="https://github.com/ShamelesAbyss/Ashlan-Eternal-Memory">Ashlan Haley Rapponotti</a></i><br>June 21, 2003 · November 13, 2026</p>
-
-### In Loving Memory of Ashlan Haley Rapponotti
-
-*June 21, 2003 – November 13, 2026*
-
-For the beautiful woman who listened to my passions, believed in me, and made my world a happier place simply by being part of it.
-
-Every creation, every discovery, and every milestone reached carries a piece of my heart dedicated to you.
-
-**Forever loved. Forever missed. Forever remembered.** 💜
+**Shameless Abyss** · AETHERB0X on EIDOLITH

@@ -37,7 +37,7 @@ Compare the printed hashes with the approved record. Preserve the reviewed input
 python -B -I $tool assemble @inputs --approval $approved --assets $assets
 ```
 
-The tool stages the eight inputs, signed ARM64 APK, exact Git source ZIP with the final README dedication, ten-entry release manifest and eleven-entry checksum list. It runs the publication controller's local validation before renaming the completed folder into place. Preserve the printed SHA-256 of `SHA256SUMS.txt` separately for the controller's `--checksums-sha256` argument. Publication is a separate operation with fresh remote checks.
+The tool stages the eight inputs, signed ARM64 APK, exact Git source ZIP, ten-entry release manifest and eleven-entry checksum list. It checks the AETHERB0X, EIDOLITH and Shameless Abyss credits and compares the archived README to the reviewed commit. The controller validates the folder before installation. Preserve the printed SHA-256 of `SHA256SUMS.txt` separately for the controller's `--checksums-sha256` argument. Publication is a separate operation with fresh remote checks.
 
 Repeat the same command to verify an existing bundle. Changed, incomplete or extra files stop the run. Preserve any failed output for investigation and use a fresh destination after resolving the discrepancy. Use the same Git version, configuration and timezone for byte-identical ZIP regeneration.
 
