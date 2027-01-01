@@ -333,10 +333,15 @@ impl Streets {
         let window = Window::new(camera, pane);
         let civ = state.civilizations();
         battle::marshal(state, window, progress, &mut streets.gear);
+        // At most a quarter of the existing optional architecture budget.
+        let mut dormers = if window.pitch >= 16. { 24 } else { 0 };
         for &b in civ.buildings().iter().filter(|s| window.sees(s.x, s.y)) {
             streets.roofs.insert((b.x, b.y));
-            if window.pitch >= 12. && (b.kind == CivicBuildingKind::Hall || b.stage.is_some()) {
+            if window.pitch >= 12. && (b.kind == CivicBuildingKind::Hall || b.stage.is_some() || dormers > 0) {
                 if let Some(details) = architecture::Detail::at(state, b) {
+                    if matches!(details, architecture::Detail::Dormer { .. }) {
+                        dormers -= 1;
+                    }
                     streets.architecture.insert(building_id(b), details);
                 }
             }

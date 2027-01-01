@@ -5,6 +5,7 @@
 use crate::studio::{StudioFrame as F, INNER};
 use eidolith_prometheus::png::ImageRgba;
 mod armory;
+mod dormers;
 mod folk;
 mod hedgerow;
 mod heraldry;
@@ -432,6 +433,7 @@ pub(crate) fn paint(k: F) -> ImageRgba {
         match k {
             F::RivetHall | F::RivetCottage | F::RivetLoft | F::RivetLodge => p.rivet_home(i - F::RivetHall as usize),
             F::RivetCitizen | F::RivetStride => p.goblin(k == F::RivetStride),
+            F::TownDormers | F::GroveDormers => p.dormers(k),
             F::Cindercoil => p.dragon(),
             F::Flintskitter => p.skitter(),
             F::FoamCorner => p.bank(0),
