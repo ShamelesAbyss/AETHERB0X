@@ -64,7 +64,7 @@ fn binding(w: &World) -> Binding {
 }
 fn frame(w: &World) -> Result<Vec<u8>, Error> {
     let custody = &w.civilizations().migration;
-    if custody.active().is_none() {
+    if custody.active().is_none() || !custody.additional.is_empty() {
         return Err(Error::Unsupported);
     }
     let b = binding(w);
@@ -184,6 +184,7 @@ fn decode(raw: &[u8], b: Binding, c: &Civilizations) -> Result<MigrationCustody,
         None
     };
     let owner = MigrationCustody {
+        additional: Vec::new(),
         next,
         active: Some(Lease {
             id,

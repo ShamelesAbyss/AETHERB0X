@@ -691,7 +691,13 @@ fn append_worker(
     }
     if civ.is_frontier() {
         use aetherbox::civilizations::{CivicRole,Job};
-        if let Some((target,commander))=civ.campaign_role(worker.id) {
+        if let Some(home)=civ.address(worker.id) {
+            let (present,beds)=civ.occupancy(home.town,home.ordinal).unwrap_or_default();
+            let _=writeln!(out,"Home {} · {}, {} · {present}/{beds} beds assigned",home.ordinal,home.tile.0,home.tile.1);
+        }
+        if let Some(migrant)=civ.expeditions().find(|m|m.worker_id==worker.id){
+            let _=writeln!(out,"Settler · {:?} · site {}, {} · charter #{}",migrant.phase,migrant.destination.0,migrant.destination.1,migrant.lease_id);
+        }else if let Some((target,commander))=civ.campaign_role(worker.id) {
             if let Some(army)=civ.campaigns().iter().find(|a|a.roster.contains(&worker.id)){
                 let role=if commander{"Standard bearer"}else{"Soldier"};
                 let _=writeln!(out,"{role} · {:?} · Town #{target} ({}, {})\n{} · ordered by #{}\n{} of {} mustered · {} provisions",army.phase,

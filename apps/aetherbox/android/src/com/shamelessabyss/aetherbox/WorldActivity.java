@@ -61,8 +61,9 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private SurfaceView board;
     private LinearLayout rootLayout;
     private TextView status;
-    private Button play, studioPoseButton, watchPlay, watchSpeed;
+    private Button play, studioPoseButton, watchPlay, watchNormal, watchSpeed;
     private TextView watchTick;
+    private int displayedSpeed=-1;
     private LinearLayout simRow, studioRow, watchRow;
     private static final int SHELL=0xff11191d, PAPER=0xffeedbc0, BRASS=0xffd9a762;
     private String statusDetail;
@@ -349,14 +350,25 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         byte[] summary=prepareExport(nativeHost,CENSUS_TEXT);
         String detail=summary!=null&&summary.length>0&&summary.length<=2048
                 ?new String(summary,StandardCharsets.UTF_8):tick;
-        final String setting=STEP_SPEED[speed];
+        final int selected=speed;
         final long revision=worldRevision;
         ui.post(()->{
             if(!observing||destroyed||revision!=worldRevision)return;
             watchTick.setText(tick);
             watchTick.setContentDescription(detail);
-            watchSpeed.setText(setting+" »");
-            watchSpeed.setContentDescription("Target speed "+setting+". Tap to speed up, hold for all speeds.");
+            if(displayedSpeed!=selected){
+                displayedSpeed=selected;
+                boolean normal=selected==1;
+                watchNormal.setSelected(normal);
+                watchSpeed.setSelected(!normal);
+                decorateControl(watchNormal,normal,normal);
+                decorateControl(watchSpeed,!normal,!normal);
+                watchSpeed.setTextSize(normal?20:13);
+                watchSpeed.setText(normal?"»":STEP_SPEED[selected]+" »");
+                String next=STEP_SPEED[selected==STEP_SPEED.length-1?1:selected+1];
+                watchSpeed.setContentDescription("Target speed "+STEP_SPEED[selected]+
+                        ". Tap for "+next+", hold for all speeds.");
+            }
         });
     }
 
@@ -436,7 +448,9 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         root.setOnApplyWindowInsetsListener((v,insets)->{
             if (android.os.Build.VERSION.SDK_INT>=30) {
                 android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
-                v.setPadding(bars.left,bars.top,bars.right,bars.bottom);
+                // Watch hides all top controls. Map pixels may reach behind a
+                // camera cutout there. Keep the time strip inside safe edges.
+                v.setPadding(bars.left,observing?0:bars.top,bars.right,bars.bottom);
             }
             return insets;
         });
@@ -475,8 +489,8 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         watchRow=controlRail(root);
         watchRow.setVisibility(android.view.View.GONE);
         watchPlay=button(watchRow,"Play","Play simulation",true,this::togglePlayback);
-        button(watchRow,"1×","Return to normal speed",false,()->watchSpeed(true));
-        watchSpeed=button(watchRow,"1× »","Cycle simulation speed",false,()->watchSpeed(false));
+        watchNormal=button(watchRow,"1×","Return to normal speed",true,()->watchSpeed(true));
+        watchSpeed=button(watchRow,"»","Cycle simulation speed",false,()->watchSpeed(false));
         watchSpeed.setOnLongClickListener(v->{chooseSimulationSpeed();return true;});
         watchTick=new TextView(this);
         watchTick.setSingleLine(true);
@@ -881,6 +895,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 simRow.setVisibility(visibility);
                 status.setVisibility(visibility);
                 watchRow.setVisibility(hide?android.view.View.VISIBLE:android.view.View.GONE);
+                rootLayout.requestApplyInsets();
                 work.post(this::updatePlay);
                 if(android.os.Build.VERSION.SDK_INT>=30){
                     android.view.WindowInsetsController bars=getWindow().getInsetsController();

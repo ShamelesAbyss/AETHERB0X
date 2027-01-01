@@ -231,7 +231,7 @@ impl LandCaravans {
         if a == b || from.residents < 2 || to.residents == 0 {
             return Err(CaravanError::IncompatibleTowns);
         }
-        if self.active.len() == MAX_ACTIVE
+        if (!civ.is_frontier() && self.active.len() == MAX_ACTIVE)
             || self.next == u32::MAX
             || self.ports_busy(origin, destination)
             || civ.migration_port_busy(origin, destination)
@@ -266,6 +266,7 @@ impl LandCaravans {
             .enumerate()
             .filter(|(_, w)| {
                 w.town == origin && (w.x, w.y) == start && w.hp >= 70
+                    && (!civ.is_frontier() || !civ.leader(origin).is_some_and(|l|l.worker_id==w.id))
                     && !civ.worker_away(w.id) && !civ.is_hauling(w.id)
             })
             .min_by_key(|(_, w)| w.id)
@@ -397,6 +398,9 @@ impl LandCaravans {
                 c.cargo = Cargo::Stone;
                 c.returning = true;
                 self.note(tick, &c, CaravanEventKind::Exchanged, PARCEL);
+                if civ.is_frontier() {
+                    civ.remember(c.origin, c.destination, super::EventKind::Trade, u32::from(PARCEL) * 2);
+                }
             } else if next == 0 && self.credit_return(civ, a, &c) {
                 continue;
             }

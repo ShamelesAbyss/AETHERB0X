@@ -72,7 +72,14 @@ impl World {
         }
         self.resolve_halls(tick, &live);
         if tick % 8 == 0 {
-            self.council_dispatch(tick, &live);
+            // Stagger deliberations. Each port gets a turn every four
+            // councils even when the population spreads across the world.
+            let turn = (tick / 8 - 1) as usize;
+            for (index, &a) in live.iter().enumerate() {
+                if index % 4 == turn % 4 {
+                    self.council_dispatch(tick, a, &live);
+                }
+            }
             self.elect_capitals(&live);
         }
     }
@@ -101,7 +108,10 @@ impl World {
             let mut attackers = BTreeMap::new();
             let mut defenders = 0;
             for w in civ.workers() {
-                if w.hp == 0 || w.x.abs_diff(t.x) + w.y.abs_diff(t.y) > 1 || civ.worker_in_transit(w.id) {
+                if w.hp == 0
+                    || w.x.abs_diff(t.x) + w.y.abs_diff(t.y) > 1
+                    || civ.worker_in_transit(w.id)
+                {
                     continue;
                 }
                 if w.town == t.id {
@@ -188,18 +198,125 @@ impl World {
         self.realms.capitals = seats;
     }
 
-    // One port plans per council, rotating deterministically among its
-    // neighbours. Native routes, cargo, crew, costs and cooldowns still apply.
-    fn council_dispatch(&mut self, tick: u64, towns: &[Town]) {
-        let turn = (tick / 8 - 1) as usize;
-        let a = towns[turn % towns.len()];
-        let mut others: Vec<_> = towns.iter().copied().filter(|b| b.id != a.id && self.civilizations.knows(a.id,b.id)).collect();
-        if others.is_empty() {return;}
+    pub(super) fn has_harbor(&self, x: u16, y: u16) -> bool {
+        [(1i16, 0i16), (0, 1), (-1, 0), (0, -1)]
+            .into_iter()
+            .any(|(dx, dy)| {
+                let (Some(i), Some(j)) = (x.checked_add_signed(dx), y.checked_add_signed(dy))
+                else {
+                    return false;
+                };
+                i < self.side()
+                    && j < self.side()
+                    && self
+                        .cell(i, j)
+                        .is_some_and(|c| super::civilizations::navigable(&c))
+            })
+    }
+
+    // Survey short crossings on the line of a blocked trade route. Building
+    // spends local timber and is distinct from the paid journey that uses it.
+    fn cross_market(&mut self, a: Town, b: Town) {
+        use super::footbridges::{BridgeAxis, BridgeSpec, Footbridge, MAX_WATER, MIN_WATER};
+        let dist = |x: u16, y: u16, i: u16, j: u16| x.abs_diff(i) + y.abs_diff(j);
+        let length = dist(a.x, a.y, b.x, b.y);
+        if length > 18 {
+            return;
+        }
+        let built: Vec<_> = self
+            .footbridges()
+            .into_iter()
+            .flat_map(|f| f.bridges())
+            .copied()
+            .filter(|span| {
+                let (x, y) = span.spec.wet;
+                dist(a.x, a.y, x, y) + dist(x, y, b.x, b.y) <= length + 2 && self.bridge_live(*span)
+            })
+            .collect();
+        for bridge in built {
+            if self.launch_bridge_caravan(a.id, b.id, bridge.id).is_ok() {
+                return;
+            }
+        }
+        if a.wood < 12
+            || self
+                .footbridges()
+                .is_some_and(|f| f.bridges().iter().any(|p| p.spec.town == a.id))
+        {
+            return;
+        }
+        let reach = u16::from(a.radius).min(6) + 1;
+        for y in a.y.saturating_sub(reach)..=(a.y + reach).min(self.side() - 1) {
+            for x in a.x.saturating_sub(reach)..=(a.x + reach).min(self.side() - 1) {
+                if dist(a.x, a.y, x, y) + dist(x, y, b.x, b.y) > length + 2
+                    || !self
+                        .cell(x, y)
+                        .is_some_and(|c| (MIN_WATER..=MAX_WATER).contains(&c.water_mu))
+                {
+                    continue;
+                }
+                for axis in [BridgeAxis::EastWest, BridgeAxis::NorthSouth] {
+                    let spec = BridgeSpec {
+                        town: a.id,
+                        wet: (x, y),
+                        axis,
+                    };
+                    let Some([l, r]) = (Footbridge { id: 0, spec }).banks() else {
+                        continue;
+                    };
+                    let via = |u: (u16, u16), v: (u16, u16)| {
+                        dist(a.x, a.y, u.0, u.1) + 2 + dist(v.0, v.1, b.x, b.y)
+                    };
+                    if via(l, r).min(via(r, l)) > length + 2 {
+                        continue;
+                    }
+                    if let Ok(id) = self.build_footbridge(spec) {
+                        let _ = self.launch_bridge_caravan(a.id, b.id, id);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    fn council_dispatch(&mut self, tick: u64, a: Town, towns: &[Town]) {
+        let turn = ((tick / 8 - 1) / 4) as usize;
+        let mut others: Vec<_> = towns
+            .iter()
+            .copied()
+            .filter(|b| b.id != a.id && self.civilizations.knows(a.id, b.id))
+            .collect();
+        if others.is_empty() {
+            return;
+        }
         others.sort_by_key(|b| (a.x.abs_diff(b.x) + a.y.abs_diff(b.y), b.id));
-        let b = others[(turn / towns.len()) % others.len().min(5)];
+        let reserve = 4 * u16::from(a.residents);
+        // A crew must be standing in a real shoreline hall, and an entire
+        // deep-water lane must exist. Aid goes to less well stocked allies.
+        if a.food > reserve + 16 && a.residents >= 4 && a.wood >= 12 && self.has_harbor(a.x, a.y) {
+            let mut ports: Vec<_> = others
+                .iter()
+                .filter(|t| self.has_harbor(t.x, t.y))
+                .collect();
+            ports.sort_by_key(|p| p.food / u16::from(p.residents));
+            for p in ports.into_iter().take(4) {
+                if self.civilizations.accord(a.id, p.id) == Some(Accord::Alliance)
+                    && a.food / u16::from(a.residents) > p.food / u16::from(p.residents) + 1
+                    && self.launch_supply(a.id, p.id).is_ok()
+                {
+                    return;
+                }
+                if a.culture == p.culture
+                    && a.residents > p.residents.saturating_add(3)
+                    && self.launch_voyage(a.id, p.id).is_ok()
+                {
+                    return;
+                }
+            }
+        }
+        let b = others[turn % others.len().min(5)];
         let rel = self.civilizations.relation(a.id, b.id);
         let pact = self.civilizations.accord(a.id, b.id);
-        let reserve = 4 * u16::from(a.residents);
         if rel == Some(Relation::War) {
             if a.hungry_ticks > 12 && b.hungry_ticks > 12 {
                 let _ = self.decree(a.id, b.id, Decree::Truce);
@@ -243,8 +360,22 @@ impl World {
             {
                 return;
             }
-            if self.launch_caravan(a.id, b.id).is_ok() {
-                return;
+        }
+        if (rel == Some(Relation::Trade)
+            || self.civilizations.accord(a.id, b.id) == Some(Accord::Alliance))
+            && a.wood >= 8
+            && b.stone >= 4
+            && a.stone < 500
+            && b.wood < 500
+        {
+            match self.launch_caravan(a.id, b.id) {
+                Ok(_) => return,
+                Err(super::WorldError::CaravanRejected(
+                    super::civilizations::CaravanError::NoRoute,
+                )) => {
+                    self.cross_market(a, b);
+                }
+                _ => {}
             }
         }
         if a.culture == b.culture && a.residents > b.residents.saturating_add(2) {
