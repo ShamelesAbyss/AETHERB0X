@@ -22,7 +22,8 @@ final class WorldSlots {
     static final int MAX_JOURNAL = 28 + 8192 * 32 + 4;
     static final int MAX_SLOTS = 32;
     static final String LEGACY = "legacy";
-    static final String[] PRESETS = {"Continents", "Archipelago", "Ring", "Box World", "Wasteland", "Custom", "Watershed"};
+    static final String[] PRESETS = {"Continents", "Archipelago", "Ring", "Box World", "Wasteland", "Custom", "Watershed",
+        "Shattered Seas", "Drowned Crown", "Wandering Continents", "River Kingdoms", "Rift Coast", "Emberlands", "Blank canvas"};
     private static final String SHELF = "aetherbox-realms";
     private static final String OLD = "aetherbox-world.abj1";
     private static final String SUFFIX = ".abj1";
@@ -56,6 +57,7 @@ final class WorldSlots {
             int side=(head[12]&255)|((head[13]&255)<<8);
             if(frontier && side!=64 && side!=96 && side!=128 && side!=256)return CheckpointStatus.RECOVERY;
             int rules=head[15]&255;
+            if((head[14]&255)>=7&&(!frontier||(rules&32)==0))return CheckpointStatus.RECOVERY;
             if((head[14]&255)>=PRESETS.length||(frontier?(rules!=129&&rules!=193&&rules!=161&&rules!=225&&rules!=177&&rules!=241):rules!=1))return CheckpointStatus.RECOVERY;
             long count=0;
             for(int i=0;i<4;i++)count|=((long)head[24+i]&255)<<(8*i);
@@ -65,7 +67,7 @@ final class WorldSlots {
             return CheckpointStatus.READY;
         }
         if(version!='1'&&version!='2'&&version!='3'&&version!='4'&&version!='5'&&version!='6'&&version!='7')return CheckpointStatus.RECOVERY;
-        if((head[14]&255)>=PRESETS.length||head[15]!=0)return CheckpointStatus.RECOVERY;
+        if((head[14]&255)>=7||head[15]!=0)return CheckpointStatus.RECOVERY;
         long count=0;
         for(int i=0;i<4;i++)count|=((long)head[24+i]&255)<<(8*i);
         final long extra=length-32-count*32;
