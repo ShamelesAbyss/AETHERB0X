@@ -28,6 +28,12 @@ That is why the field guide includes the moment *before* the choice as a playabl
 - The river comparison began as an eight-cell experiment. At tick 48, every lowered tile held water and every untouched comparison tile was dry. Reloading and stepping both journals produced the same state as uninterrupted play.
 - Early trials of the camera and wider layout exposed how easily the map could get lost behind controls. Observation mode and a compact follow view leave the world visible while people move.
 
+### The release run
+
+[First Light v0.4.0](https://github.com/ShamelesAbyss/AETHERB0X/releases/tag/v0.4.0) ships build 5. Two clean builds produced the same unsigned APK. After production signing, all ten entries still matched. The v2 and v3 signatures use the same certificate as Living Worlds. The twelve published assets were downloaded and verified before the release became the latest stable version.
+
+The first hosted Android run reached Save but timed out before the cold reopen finished. We separated the time limits for video and gameplay, reduced the portrait size to the tested 864 × 1728 and allowed the resident dialog to settle. The second runner lacked room for the default virtual disk. The emulator now uses a 3 GiB data partition. The [final Android checks](https://github.com/ShamelesAbyss/AETHERB0X/actions/runs/53093257117) and [hosted engine checks](https://github.com/ShamelesAbyss/AETHERB0X/actions/runs/53093257109) passed. In the last local Android run, the signed QA update retained the tick 26 journal byte for byte. A second journal, saved at tick 16, survived the wider display with the favorite intact.
+
 ### Where the story goes next
 
 A favorite can be found after reopening a world. What happens when that person is gone? The next investigation will distinguish households, descent and historical memory. Each claim about a relationship must be traceable to an event in that world's history. Existing worlds must remain recoverable.

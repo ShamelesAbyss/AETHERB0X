@@ -5,8 +5,8 @@
 <p align="center">A living world sandbox for Android · ARM64 · Vulkan · Built with EIDOLITH</p>
 <p align="center">
   <a href="https://github.com/ShamelesAbyss/AETHERB0X/releases/latest"><b>Latest release</b></a> &nbsp; · &nbsp;
-  <a href="https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.3.0/AETHERB0X-v0.3.0-arm64.apk"><b>Download stable APK · v0.3.0</b></a> &nbsp; · &nbsp;
-  <a href="docs/first-light/GUIDE.md">Field guide</a> &nbsp; · &nbsp;
+  <a href="https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.4.0/AETHERB0X-v0.4.0-arm64.apk"><b>Download stable APK · v0.4.0</b></a> &nbsp; · &nbsp;
+  <a href="https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.4.0/First-Light.html">Interactive field guide</a> &nbsp; · &nbsp;
   <a href="apps/aetherbox/RELEASE_NOTES_v0.4.0.md">First Light notes</a>
 </p>
 
@@ -32,6 +32,8 @@ Want to build the first settlement yourself? Clear **First Light** in the new wo
 
 *The animation and gallery show First Light gameplay captured on a disposable Android 15 emulator using SwiftShader Vulkan. The banner is original pixel artwork.*
 
+[Android recording](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.4.0/Android-gameplay.mp4) · [Unfolded view](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.4.0/Android-unfolded.mp4) · [Desktop Vulkan film](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.4.0/Desktop-Vulkan.mp4) · [11 playable worlds](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.4.0/Playable-worlds.zip)
+
 ## A world with consequences
 
 **Geography.** Watershed builds an uneven landscape from overlapping landforms and ridges. A drainage pass directs runoff through basins. On the coast, depth changes the color of the water. Wind, foam and glints move over the shallows. An eight-tile cut can join two streams.
@@ -51,6 +53,8 @@ Want to build the first settlement yourself? Clear **First Light** in the new wo
 1. Use an ARM64 Android device running Android 8.0 or later with Vulkan support. Get the APK and checksum file from the [latest stable release](https://github.com/ShamelesAbyss/AETHERB0X/releases/latest).
 2. Before upgrading, export your favorite worlds and keep the original backups. Open the signed APK over the existing app. Android should offer an update. If Android reports a signature conflict, leave the existing installation intact.
 3. To try a demonstration save, extract the archive and use **World → Import world backup as new slot**, then **World → Load saved world**. Worlds using Watershed require First Light or later.
+
+[Release manifest](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.4.0/release-manifest.json) · [SHA-256 checksums](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.4.0/SHA256SUMS.txt) · [Verification evidence](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.4.0/Qualification.zip)
 
 The official Android application ID is `com.shamelessabyss.aetherbox`. The internal side-by-side test app has its own storage and signing key. Never uninstall the original game to resolve an installation problem.
 

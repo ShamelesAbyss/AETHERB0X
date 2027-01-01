@@ -1,6 +1,8 @@
 # First Light • Field guide
 
-[Return to AETHERB0X](../../README.md) · [How these worlds were tested](../../apps/aetherbox/OMNIGENESIS.md) · [Release downloads](https://github.com/ShamelesAbyss/AETHERB0X/releases)
+[Return to AETHERB0X](../../README.md) · [How these worlds were tested](../../apps/aetherbox/OMNIGENESIS.md) · [First Light downloads](https://github.com/ShamelesAbyss/AETHERB0X/releases/tag/v0.4.0)
+
+[Open the offline guide](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.4.0/First-Light.html) · [Get the eleven .abj worlds](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.4.0/Playable-worlds.zip)
 
 **Start with one life.** Open **World → New world**, choose Watershed, enter **9181** at **64 × 64** and leave First Light checked. Press **Play**. In **Menu → Find & follow**, choose **Brial Briar**. A flag marks Brial's home. Watch which side of the stream the first houses go up on.
 

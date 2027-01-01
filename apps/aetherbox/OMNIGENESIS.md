@@ -45,14 +45,14 @@ cargo run --release --locked --offline --example river_diversion -- river
 
 The release-mode suites passed 463 app tests and 47 Android Rust host tests. Six tests were marked ignored in those runs. The terrain diagnostic and desktop film were exercised separately. Six Java suites passed for world slots, local checkpoints, durable pairs, score cues, deferred cues and sound level. The app test suite includes corrupted-save rejection. No whole-engine recertification is implied.
 
-Terrain-only host timing, 100 seeds per side, in milliseconds.
+Terrain-only host timings from development, 100 seeds per side, in milliseconds. The release rerun used the same workload. Both report elapsed time on this host.
 
-| Tiles | Median | 95th percentile |
-| --- | ---: | ---: |
-| 32 × 32 | 0.769 | 0.801 |
-| 64 × 64 | 3.172 | 5.116 |
-| 96 × 96 | 2.920 | 6.805 |
-| 128 × 128 | 12.370 | 13.898 |
+| Tiles | Development median | Development p95 | Release median | Release p95 |
+| --- | ---: | ---: | ---: | ---: |
+| 32 × 32 | 0.769 | 0.801 | 0.781 | 5.664 |
+| 64 × 64 | 3.172 | 5.116 | 3.145 | 6.495 |
+| 96 × 96 | 2.920 | 6.805 | 6.934 | 7.889 |
+| 128 × 128 | 12.370 | 13.898 | 12.481 | 13.357 |
 
 These timings exclude atlas creation, rendering, simulation and loading. A 32 × 32 two-valley host run took 4.001 seconds for 8192 ticks, with 3.724 seconds for cold replay and checks. The Android creation UI offers 64, 96 and 128. The 32-cell examples are importable experiments.
 
@@ -93,7 +93,7 @@ Two clean builds, 463 application tests, 47 Android host tests and six JVM suite
 
 The local v0.4.0 player ran on an Android 15 x86_64 emulator using SwiftShader. A first-boot System UI stall interrupted the initial attempt. After startup settled, the signed build 4 to 5 upgrade preserved a tick 24 Three Hearths journal. A portrait run missed the Favorite control during a transition. With emulator animations off, all portrait checks passed, including 1,023 changed zoom samples, and the tick 18 save reopened with its favorite on the 1024 × 1000 display. All four recordings decoded successfully. The driver now waits for the resident dialog and checks its Unstar control before following.
 
-The [first hosted run](https://github.com/ShamelesAbyss/AETHERB0X/actions/runs/53090451124) passed ARM64 verification and preserved the older journal at tick 32. The journey then reached Save before exceeding its 165-second limit. The runner now uses the tested portrait size, SwiftShader, disabled transitions and separate time budgets for video and journal validation. Preserve the outcome of the final run with the release. The [hosted engine checks](https://github.com/ShamelesAbyss/AETHERB0X/actions/runs/53090451023) passed on both jobs.
+The [first hosted run](https://github.com/ShamelesAbyss/AETHERB0X/actions/runs/53090451124) passed ARM64 verification and preserved the older journal at tick 32. The journey then reached Save before exceeding its 165-second limit. The runner now uses the tested portrait size, SwiftShader, disabled transitions and separate time budgets for video and journal validation. The [second host](https://github.com/ShamelesAbyss/AETHERB0X/actions/runs/53091602631) lacked space for the default emulator disk. After setting a 3 GiB data partition, the [final journey](https://github.com/ShamelesAbyss/AETHERB0X/actions/runs/53093257117) passed. On that hosted guest, the older journal survived at tick 29 and Watershed at tick 18. The emulator reported color buffer errors, but all phases completed. The 80.8-second recording decoded in full, and the three wide captures showed the reopened map, tracked founder and Chronicle. The final local run preserved the previous journal at tick 26 and the new Watershed save at tick 16. The [release evidence](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.4.0/Qualification.zip) includes both successful local runs, the final four phases, the production certificate and the hosted checks. The [hosted engine checks](https://github.com/ShamelesAbyss/AETHERB0X/actions/runs/53090451023) passed on both jobs.
 
 To rebuild the offline guide, run the three examples above with destinations `valleys`, `sunwash.abj` and `river` in the same scratch directory. Extract Screenshots.zip into that directory. From the app directory, run `python tools/field_guide.py INPUTS NEW_OUTPUT` using the scratch directory as INPUTS.
 
