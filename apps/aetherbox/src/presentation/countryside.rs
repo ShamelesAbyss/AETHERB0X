@@ -207,7 +207,35 @@ pub(crate) fn littoral(
         });
     }
     let [dx, dy] = dir;
-    let line = if slope > 3 && (salt >> 9) % 4 != 0 {
+    let line = if face.count_ones() == 1 {
+        // A breaker travels inward along the normal of a real dry bank.
+        // Neighbors on one shore have a short phase lag along the coast.
+        let east_west = face & 10 != 0;
+        let along = f32::from(if east_west { y } else { x });
+        let wave = (phase + along * 0.103).fract();
+        let energy = 4. * wave * (1. - wave);
+        let start = 0.26 * (1. - wave);
+        let end = start + 0.30;
+        let (l, r) = if face & 6 != 0 {
+            (1. - end, 1. - start)
+        } else {
+            (start, end)
+        };
+        Some(WaterDetail {
+            frame: if east_west {
+                F::CurrentEast
+            } else {
+                F::CurrentSouth
+            },
+            flip: [face == 8, face == 1],
+            rect: if east_west {
+                [l, 0., r, 1.]
+            } else {
+                [0., l, 1., r]
+            },
+            alpha: energy * 0.86,
+        })
+    } else if slope > 3 && (salt >> 9) % 4 != 0 {
         let t = (cycle - 0.5) * 0.43;
         let cx = 0.5 + dx as f32 * t;
         let cy = 0.5 + dy as f32 * t;
@@ -283,5 +311,36 @@ mod tests {
             }
         });
         assert_eq!(shore[0].as_ref().unwrap().flip, [true, true]);
+    }
+
+    #[test]
+    fn breaker_rolls_toward_the_adjacent_bank_without_crossing_it() {
+        let water = EntropyCell {
+            water_mu: 440,
+            ..Default::default()
+        };
+        let rock = EntropyCell {
+            material: eidolith::entropy::EntropyMaterial::Stone,
+            ..Default::default()
+        };
+        for dir in [(0, -1), (1, 0), (0, 1), (-1, 0)] {
+            let at = |phase| {
+                let [_, wave] = littoral([0, 0], water, phase, |x, y| {
+                    Some(if (x, y) == dir { rock } else { water })
+                });
+                let wave = wave.unwrap();
+                assert!(wave.rect.into_iter().all(|k| (0. ..=1.).contains(&k)));
+                assert_eq!(
+                    wave.frame,
+                    if dir.0 == 0 {
+                        F::CurrentSouth
+                    } else {
+                        F::CurrentEast
+                    }
+                );
+                wave.rect[0] * dir.0 as f32 + wave.rect[1] * dir.1 as f32
+            };
+            assert!(at(0.75) > at(0.15));
+        }
     }
 }

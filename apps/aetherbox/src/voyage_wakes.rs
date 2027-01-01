@@ -109,7 +109,7 @@ fn sculpt(
         origin[1] + (f32::from(span.from.1) + 0.66) * pitch,
     ];
     let flow = 0.65 + 0.35 * (4.0 * progress * (1.0 - progress));
-    let thin = (pitch * 0.032).clamp(0.55, 2.20) / pitch;
+    let thin = (pitch * 0.021).clamp(0.58, 3.40) / pitch;
     let put = |(back, cross, a, b): (f32, f32, f32, f32), pigment| {
         let center = std::array::from_fn(|i| {
             anchor[i] + pitch * (d[i] * (progress - back) + side[i] * cross)
@@ -135,16 +135,16 @@ fn sculpt(
     );
     for i in 0..3 {
         let f = i as f32;
-        let separation = 0.103 + 0.038 * f + 0.022 * progress;
-        let power = (0.48 - 0.105 * f) * flow;
-        let tail = 0.29 + f * 0.124;
+        let separation = 0.124 + 0.071 * f + 0.032 * progress;
+        let power = (0.94 - 0.095 * f) * flow;
+        let tail = 0.48 + f * 0.16 + 0.19 * progress;
         for j in 0..2 {
             let cross = if j == 0 { separation } else { -separation };
             q[2 + i * 2 + j] = put(
-                (tail, cross, 0.066 - 0.008 * f, thin),
+                (tail, cross, 0.102 - 0.012 * f, thin),
                 Pigment {
-                    top: [0.64, 0.89, 0.86, power],
-                    base: [0.32, 0.62, 0.72, power * 0.58],
+                    top: [0.84, 1., 0.96, power],
+                    base: [0.43, 0.89, 1., power * 0.71],
                 },
             );
         }

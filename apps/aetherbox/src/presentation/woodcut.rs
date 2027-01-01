@@ -9,6 +9,7 @@ mod hedgerow;
 mod heraldry;
 mod masonry;
 mod scales;
+mod sea;
 
 type Color = u32;
 const INK: Color = 0x252037;
@@ -75,41 +76,6 @@ impl Pen {
     fn post(&mut self, x: i32, t: i32, b: i32) {
         self.rect(x, t, x + 1, b, DARK);
         self.line(x, t, x, b, WOOD);
-    }
-    fn sail(&mut self) {
-        self.rect(14, 3, 15, 23, DARK);
-        self.line(15, 3, 25, 4, 0xd43a3e);
-        self.line(15, 4, 20, 5, 0xff8a37);
-        self.line(14, 5, 3, 20, BEAM);
-        self.line(16, 5, 28, 20, BEAM);
-        for i in 0..13 {
-            let bend = (i * (13 - i)) / 13;
-            self.line(
-                16 + bend,
-                6 + i,
-                16 + i,
-                6 + i,
-                if i % 5 == 0 { 0xd88c49 } else { LIGHT },
-            );
-            self.line(13 - i * 2 / 3, 7 + i, 13, 7 + i, CREAM);
-        }
-        self.line(19, 12, 23, 12, 0xea6144);
-        self.line(22, 10, 22, 16, 0xea6144);
-        for i in 0..7 {
-            self.line(
-                2 + i,
-                20 + i,
-                29 - i,
-                20 + i,
-                [INK, HONEY, BEAM, WOOD, DARK, 0x246475, INK][i as usize],
-            );
-        }
-        for i in [8, 12, 16, 20] {
-            self.dot(i, 23, CREAM)
-        }
-        self.line(5, 27, 22, 27, 0x7ce5df);
-        self.line(23, 26, 28, 26, LIGHT);
-        self.line(12, 29, 17, 29, 0xa3f8fd);
     }
     fn wagon(&mut self, k: F) {
         self.rect(4, 16, 25, 22, DARK);
@@ -246,89 +212,6 @@ impl Pen {
                         if j % 2 == 0 { lit } else { dark },
                     );
                     self.dot(edge, y + 3 + d, mid);
-                }
-            }
-        }
-    }
-
-    // Mask order follows the same compass as lanes. The edge profile melts
-    // consecutive banks into the inside of a rounded cove. Mid-channel texels
-    // are transparent, exposing the original motion and depth tint below.
-    fn bank(&mut self, mask: u32) {
-        for y in 0..32i32 {
-            for x in 0..32i32 {
-                let mut d = 64;
-                if mask == 0 {
-                    d = x + y + (x - y).abs() / 4;
-                } else {
-                    let edges = [y, 31 - x, 31 - y, x];
-                    for i in 0..4 {
-                        if mask & (1 << i) == 0 {
-                            continue;
-                        }
-                        let a = edges[i];
-                        let b = edges[(i + 1) % 4];
-                        let along = if i % 2 == 0 { x } else { y };
-                        let wobble = match along {
-                            4..=7 | 18..=23 => 1,
-                            10..=12 | 26..=27 => -1,
-                            _ => 0,
-                        };
-                        d = d.min(a - wobble);
-                        if mask & (1 << ((i + 1) % 4)) != 0 {
-                            d = d.min(a + b - 6);
-                        }
-                    }
-                }
-                let pebble = (x * 37 + y * 43 + x * y * 3) % 19;
-                let color = match d {
-                    ..=0 if pebble < 6 => 0x6e805b,
-                    ..=0 => 0x9f9965,
-                    1 if pebble < 6 => 0xf4d290,
-                    1 => 0xdfb276,
-                    2 => 0x88bd9f,
-                    3 if pebble % 5 != 0 => 0xeffdd7,
-                    3..=4 => 0x69e4d1,
-                    5 if pebble < 10 => 0x46c2c0,
-                    6 if pebble < 2 => 0xc0ffff,
-                    _ => continue,
-                };
-                self.dot(x, y, color)
-            }
-        }
-    }
-
-    fn swell(&mut self, k: F) {
-        for (d, y, w) in [(4, 10, 14i32), (12, 17, 15), (9, 23, 8)] {
-            for u in 0..w {
-                let fine = (u * 7 + y * 5) % 11;
-                if fine == 1 {
-                    continue;
-                }
-                let dx = if k == F::SwellB { (y % 3) - 1 } else { 0 };
-                let x = d + u + dx;
-                let v = y + (2 * u - w).abs() / 5 + dx;
-                let tint = if fine > 4 { 0xe5ffff } else { 0x85d8ef };
-                match k {
-                    F::CurrentSouth => {
-                        self.dot(x, v, tint);
-                        if fine > 6 {
-                            self.dot(x, v - 2, 0x358fbc);
-                        }
-                    }
-                    F::CurrentEast => {
-                        self.dot(v, x, tint);
-                        if fine > 6 {
-                            self.dot(v - 2, x, 0x358fbc);
-                        }
-                    }
-                    _ => {
-                        self.dot(x, v - 1, 0x429ac0);
-                        self.dot(x, v, tint);
-                        if fine > 6 {
-                            self.dot(x + 1, v + 1, 0xb3ffff);
-                        }
-                    }
                 }
             }
         }
