@@ -130,7 +130,7 @@ if stream.get("codec_name") != "h264" or float(stream.get("duration", 0)) < 25:
 required = {
     "upgrade": {"baseline-saved", "upgrade-restored", "upgrade-towns"},
     "journey": {"preview", "valley", "close", "pan", "raised", "annals", "journey-playing",
-                "following", "observe", "saved", "favorite-reopened", "towns", "people"},
+                "following", "observe", "saved", "favorite-reopened", "towns", "people", "family"},
     "unfolded": {"wide-reopened", "wide-following", "wide-annals"},
 }
 for phase, expected in required.items():

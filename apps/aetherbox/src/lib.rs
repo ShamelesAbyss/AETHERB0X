@@ -29,6 +29,7 @@ pub mod harbor_pact;
 pub mod hud;
 pub mod industry;
 pub mod journal;
+pub mod kinship;
 pub mod living_ambience;
 pub mod local_checkpoint_payload;
 mod migrant_route;
@@ -425,7 +426,13 @@ impl World {
             age_cycle: None,
             sounds: VecDeque::new(),
             next_sound_id: 1,
-            civilizations: civilizations::Civilizations::new_with_ruleset(seed, side, ruleset),
+            civilizations: {
+                let mut civ = civilizations::Civilizations::new_with_ruleset(seed, side, ruleset);
+                if preset == Preset::Watershed && ruleset == Ruleset::V020 {
+                    civ.households = Some(Default::default());
+                }
+                civ
+            },
             annals: Default::default(),
             previous_animals: BTreeMap::new(),
             previous_exotics: BTreeMap::new(),

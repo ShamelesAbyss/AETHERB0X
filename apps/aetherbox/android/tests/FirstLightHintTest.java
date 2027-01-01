@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.shamelessabyss.aetherbox;
+
+import com.shamelessabyss.aetherbox.WorldActivity.FirstLightHint;
+
+/** Host JVM regression. The nested hint class has no Android or JNI dependencies. */
+public final class FirstLightHintTest {
+    public static void main(String[] args) {
+        String welcome = FirstLightHint.WELCOME;
+        assert welcome.contains("Press Play");
+        assert FirstLightHint.afterPlayback(welcome, false).equals(welcome);
+        String started = FirstLightHint.afterPlayback(welcome, true);
+        assert started.contains("Find & follow") && !started.contains("Press Play");
+        assert FirstLightHint.afterPlayback(started, false).equals(started);
+        assert FirstLightHint.afterPlayback(started, true).equals(started);
+        for (String note : new String[]{"Following Brial Briar · drag to release",
+                "Saved worlds  ·  World → Load", "Sound muted", "Simulation step refused",
+                "First Light  ·  Press Play to wake the valley · custom notice"}) {
+            assert FirstLightHint.afterPlayback(note, true).equals(note);
+            assert FirstLightHint.afterPlayback(note, false).equals(note);
+        }
+        System.out.println("First Light welcome, Play, Pause, resume and other notices passed.");
+    }
+}

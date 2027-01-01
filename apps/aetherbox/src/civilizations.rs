@@ -722,6 +722,9 @@ impl SlotHistory {
 }
 
 pub struct Civilizations {
+    // Replayed player history only. Excluded from all authoritative hashes
+    // and checkpoint codecs, like the parent World's Chronicle.
+    pub(crate) households: Option<crate::kinship::Households>,
     seed: u64,
     side: u16,
     ruleset: crate::Ruleset,
@@ -982,6 +985,7 @@ impl Civilizations {
             tick: 0,
             next_id: 1,
             towns: Vec::new(),
+            households: None,
             fortified: [false; MAX_TOWNS],
             fort_hp: [0; MAX_TOWNS],
             construction: [None; MAX_TOWNS],
@@ -1113,6 +1117,11 @@ impl Civilizations {
             radius: 3,
             hungry_ticks: 0,
         });
+        if let Some(book) = &mut self.households {
+            for worker in &self.workers[first..] {
+                book.founder(worker.id, id, self.tick);
+            }
+        }
         self.remember(id, 0, EventKind::Founded, 3);
         self.update_leader(self.towns.len() - 1);
         Some(id)
@@ -3080,6 +3089,10 @@ impl Civilizations {
                 if let Some(id) = self.add_worker(t.id, t.culture, (t.x, t.y)) {
                     self.towns[i].food -= 8;
                     self.towns[i].residents += 1;
+                    if let Some(mut book) = self.households.take() {
+                        book.welcome(self, id, t.id, self.tick);
+                        self.households = Some(book);
+                    }
                     self.remember(t.id, 0, EventKind::Birth, id);
                 }
             }
@@ -3155,6 +3168,9 @@ impl Civilizations {
                 self.towns[w.town as usize - 1].residents.saturating_sub(1);
             if self.cortex.destroy_agent(w.brain).is_ok() {
                 self.slot_history.released(w.brain);
+            }
+            if let Some(book) = &mut self.households {
+                book.loss(w.id, self.tick);
             }
             self.remember(w.town, 0, EventKind::Lost, w.id);
         }
