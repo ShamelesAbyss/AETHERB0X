@@ -207,8 +207,7 @@ impl LocalSegment {
         Ok(())
     }
 
-    #[cfg(test)]
-    fn test_default_rain(command: Command) -> bool {
+    fn is_default_rain(command: Command) -> bool {
         matches!(
             command,
             Command::Power {
@@ -230,7 +229,7 @@ impl LocalSegment {
                     ..
                 } | Command::Spawn { .. }
             )
-            && !Self::test_default_rain(command)
+            && !Self::is_default_rain(command)
         {
             return Err(SegmentError::Binding);
         }
@@ -657,6 +656,11 @@ mod tests {
 #[cfg(feature = "private-durable-preview")]
 pub const PRIVATE_DURABLE_PROFILE: [u8; 16] = *b"ABX-V020-ALS-001";
 
+/// Detached reader of the baseline frame kinds plus exact default Rain Halo
+/// receipts. The caller must authenticate this compatibility ID explicitly.
+#[cfg(feature = "private-durable-preview")]
+pub const PRIVATE_DURABLE_RAIN_PROFILE: [u8; 16] = *b"ABX-V020-ALS-002";
+
 #[cfg(feature = "private-durable-preview")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DurableSlotDescriptor {
@@ -723,7 +727,8 @@ mod closed_file_fixture {
 
     // Anchor-payment witness is deliberately NOT recovered from this frame.
     // Current closed-file fixture is expressly limited to no paid workshops
-    // and terrain paint/standard wildlife spawn receipts only.
+    // and terrain paint/standard wildlife spawn; the named Rain profile
+    // adds the exactly qualified default Rain Halo receipt.
     #[derive(Clone, Copy)]
     struct Expected {
         side: u16,
@@ -733,6 +738,7 @@ mod closed_file_fixture {
         generation: u32,
     }
 
+    // Used by tests and to verify a recovered frame byte-for-byte; no public writer.
     fn fixture_frame(local: &LocalSegment) -> Result<Vec<u8>, SegmentError> {
         local.ensure_live()?;
         if !local.anchor.paid.is_empty()
@@ -750,16 +756,11 @@ mod closed_file_fixture {
             .entries
             .iter()
             .any(|r| matches!(r.entry.command, Command::Spawn { .. }));
-        // ALS2 is explicitly test-only. The opt-in non-test preview
-        // still refuses this format and continues to accept ALS0/1 only.
-        #[cfg(test)]
         let rain = local.anchor.ruleset == Ruleset::V020
             && local
                 .entries
                 .iter()
-                .any(|r| LocalSegment::test_default_rain(r.entry.command));
-        #[cfg(not(test))]
-        let rain = false;
+                .any(|r| LocalSegment::is_default_rain(r.entry.command));
         let has_receipt_data = spawn || rain;
         let row_size = if has_receipt_data {
             ACTOR_ROW
@@ -795,10 +796,9 @@ mod closed_file_fixture {
                     Receipt::Terrain,
                 ) => (1, 0),
                 (Command::Spawn { .. }, Receipt::Spawn(id)) if id != 0 => (2, id),
-                #[cfg(test)]
                 (cmd, Receipt::Power(r))
                     if rain
-                        && LocalSegment::test_default_rain(cmd)
+                        && LocalSegment::is_default_rain(cmd)
                         && !r.blocked
                         && (1..=13).contains(&r.changed) =>
                 {
@@ -816,7 +816,16 @@ mod closed_file_fixture {
         Ok(f)
     }
 
+    #[cfg(test)]
     fn recover_frame(bytes: &[u8], expected: Expected) -> Result<LocalSegment, SegmentError> {
+        recover_frame_for_profile(bytes, expected, false)
+    }
+
+    fn recover_frame_for_profile(
+        bytes: &[u8],
+        expected: Expected,
+        allow_default_rain: bool,
+    ) -> Result<LocalSegment, SegmentError> {
         let bad = || SegmentError::Binding;
         if !(HEADER + CRC..=MAX_FILE).contains(&bytes.len()) {
             return Err(bad());
@@ -824,8 +833,7 @@ mod closed_file_fixture {
         let row_size = match &bytes[..4] {
             b"ALS0" => PAINT_ROW,
             b"ALS1" => ACTOR_ROW,
-            #[cfg(test)]
-            b"ALS2" if expected.ruleset == Ruleset::V020 => ACTOR_ROW,
+            b"ALS2" if allow_default_rain && expected.ruleset == Ruleset::V020 => ACTOR_ROW,
             _ => return Err(bad()),
         };
         let end = bytes.len() - CRC;
@@ -887,10 +895,10 @@ mod closed_file_fixture {
                     0,
                 ) => Receipt::Terrain,
                 (Command::Spawn { .. }, 2, id) if id != 0 => Receipt::Spawn(id),
-                #[cfg(test)]
                 (cmd, 3, id)
-                    if &bytes[..4] == b"ALS2"
-                        && LocalSegment::test_default_rain(cmd)
+                    if allow_default_rain
+                        && &bytes[..4] == b"ALS2"
+                        && LocalSegment::is_default_rain(cmd)
                         && (1..=13).contains(&id) =>
                 {
                     Receipt::Power(crate::powers::PowerReceipt {
@@ -950,8 +958,12 @@ mod closed_file_fixture {
         authenticate: impl FnOnce(DurableSlotDescriptor, &[u8]) -> bool,
     ) -> Result<DurableSlotPreview, DurablePreviewError> {
         use DurablePreviewError::*;
+        let allow_default_rain = match descriptor.profile {
+            PRIVATE_DURABLE_PROFILE => false,
+            PRIVATE_DURABLE_RAIN_PROFILE => true,
+            _ => return Err(Binding),
+        };
         if !(HEADER + CRC..=MAX_FILE).contains(&bytes.len())
-            || descriptor.profile != PRIVATE_DURABLE_PROFILE
             || descriptor.side != 128
             || descriptor.ruleset != Ruleset::V020
             || descriptor.slot[6] >> 4 != 4
@@ -972,7 +984,8 @@ mod closed_file_fixture {
             preset: descriptor.preset,
             generation: descriptor.generation,
         };
-        let recovered = recover_frame(bytes, expected).map_err(|_| Rejected)?;
+        let recovered =
+            recover_frame_for_profile(bytes, expected, allow_default_rain).map_err(|_| Rejected)?;
         let stats = recovered.stats();
         if (stats.anchor_tick, stats.tick, stats.rollovers)
             != (
@@ -1147,7 +1160,7 @@ mod closed_file_fixture {
 
     #[cfg(feature = "private-durable-preview")]
     #[test]
-    fn test_only_rain_halo_closed_suffix_auth_and_wet_ground_continuation() {
+    fn rain_profile_closed_suffix_auth_and_wet_ground_continuation() {
         use crate::{
             calamity_tape::CalamityTape,
             hud::{Action, Category, Hud},
@@ -1225,7 +1238,7 @@ mod closed_file_fixture {
         };
         let descriptor = DurableSlotDescriptor {
             slot: [0, 0, 0, 0, 0, 0, 0x40, 0, 0x80, 0, 0, 0, 0, 0, 0, 1],
-            profile: PRIVATE_DURABLE_PROFILE,
+            profile: PRIVATE_DURABLE_RAIN_PROFILE,
             seed: expected.seed,
             side: expected.side,
             preset: expected.preset,
@@ -1236,6 +1249,22 @@ mod closed_file_fixture {
         };
         let bytes = fixture_frame(&hot).unwrap();
         assert_eq!(&bytes[..4], b"ALS2");
+        let prior_profile = DurableSlotDescriptor {
+            profile: PRIVATE_DURABLE_PROFILE,
+            ..descriptor
+        };
+        assert_eq!(
+            preview_authenticated_durable_slot(prior_profile, &bytes, |d, b| {
+                d == prior_profile && b == bytes.as_slice()
+            }),
+            Err(DurablePreviewError::Rejected)
+        );
+        assert_eq!(
+            preview_authenticated_durable_slot(descriptor, &bytes, |d, b| {
+                d == prior_profile && b == bytes.as_slice()
+            }),
+            Err(DurablePreviewError::Unauthenticated)
+        );
         assert_eq!(
             preview_authenticated_durable_slot(descriptor, &bytes, |d, candidate| d == descriptor
                 && candidate == bytes.as_slice()),
@@ -1254,7 +1283,7 @@ mod closed_file_fixture {
             preview_authenticated_durable_slot(descriptor, &wrong_receipt, |_, _| true),
             Err(DurablePreviewError::Rejected)
         );
-        let mut cold = recover_frame(&bytes, expected).unwrap();
+        let mut cold = recover_frame_for_profile(&bytes, expected, true).unwrap();
         assert_eq!(cold.world().cell(x, 32), Some(wet));
         assert_eq!(cold.world().canonical_bytes().unwrap(), invariant);
         for _ in 0..3 {
@@ -1268,6 +1297,21 @@ mod closed_file_fixture {
         cold.rollover().unwrap();
         let anchor = fixture_frame(&cold).unwrap();
         assert_eq!(&anchor[..4], b"ALS0");
+        let rolled_descriptor = DurableSlotDescriptor {
+            generation: 1,
+            anchor_tick: 4,
+            terminal_tick: 4,
+            ..descriptor
+        };
+        assert_eq!(
+            preview_authenticated_durable_slot(rolled_descriptor, &anchor, |d, b| {
+                d == rolled_descriptor && b == anchor.as_slice()
+            }),
+            Ok(DurableSlotPreview {
+                descriptor: rolled_descriptor,
+                suffix_commands: 0
+            })
+        );
         let mut rolled = recover_frame(
             &anchor,
             Expected {

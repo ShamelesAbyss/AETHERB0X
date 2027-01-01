@@ -3043,5 +3043,5 @@ mod local_segment;
 #[cfg(feature = "private-durable-preview")]
 pub use local_segment::{
     preview_authenticated_durable_slot, DurablePreviewError, DurableSlotDescriptor,
-    DurableSlotPreview, PRIVATE_DURABLE_PROFILE,
+    DurableSlotPreview, PRIVATE_DURABLE_PROFILE, PRIVATE_DURABLE_RAIN_PROFILE,
 };
