@@ -17,6 +17,7 @@ use std::{
     fmt::Write as _,
     panic::{catch_unwind, AssertUnwindSafe},
     ptr, slice,
+    rc::{Rc, Weak},
     sync::{Mutex, atomic::{AtomicU64, Ordering}},
     thread::{self, ThreadId},
 };
@@ -213,10 +214,29 @@ impl InspectionSubject {
     }
 }
 
+// Atlas pixels are a pure function of the seed. A candidate can borrow the
+// same immutable art while the current owner is alive, even if validation
+// later vetoes installation. No world, Vulkan object or stale pixels are kept.
+fn board_atlas(seed: u64) -> Option<Rc<StudioAtlas>> {
+    thread_local! {
+        static LIVE: RefCell<Vec<(u64, Weak<StudioAtlas>)>> = const { RefCell::new(Vec::new()) };
+    }
+    LIVE.with(|entries| {
+        let mut entries = entries.borrow_mut();
+        entries.retain(|(_, atlas)| atlas.strong_count() != 0);
+        if let Some((_, atlas)) = entries.iter().find(|(key, _)| *key == seed) {
+            return atlas.upgrade();
+        }
+        let atlas = Rc::new(StudioAtlas::bake(seed).ok()?);
+        entries.push((seed, Rc::downgrade(&atlas)));
+        Some(atlas)
+    })
+}
+
 pub struct Host {
     owner: ThreadId,
     world: World,
-    atlas: StudioAtlas,
+    atlas: Rc<StudioAtlas>,
     ui: WorldUi,
     journal: Journal,
     camera: Option<Camera>,
@@ -300,7 +320,7 @@ pub extern "C" fn ab_android_create_sized(
                 _=>None,
             };
             let Some((journal,mut world))=candidate else {return ptr::null_mut();};
-            let Ok(atlas)=StudioAtlas::bake(world.seed()) else { return ptr::null_mut(); };
+            let Some(atlas)=board_atlas(world.seed()) else { return ptr::null_mut(); };
             let _=world.take_sound_events();
             let mut ui=WorldUi::compact();
             ui.set_paused(true);
@@ -317,7 +337,7 @@ pub extern "C" fn ab_android_create_sized(
             else { World::new_with_ruleset(seed, preset, side, ruleset) }) else {
             return ptr::null_mut();
         };
-        let Ok(atlas) = StudioAtlas::bake(seed) else {
+        let Some(atlas) = board_atlas(seed) else {
             return ptr::null_mut();
         };
         let Ok(mut journal) = (if peaceful { Journal::new_peaceful_frontier(seed,preset,side) }
@@ -368,7 +388,7 @@ pub unsafe extern "C" fn ab_android_reopen(data: *const u8, len: usize) -> *mut 
         let Ok((journal, world)) = Journal::reopen(bytes) else {
             return ptr::null_mut();
         };
-        let Ok(atlas) = StudioAtlas::bake(world.seed()) else {
+        let Some(atlas) = board_atlas(world.seed()) else {
             return ptr::null_mut();
         };
         Box::into_raw(Box::new(Host {
@@ -430,7 +450,7 @@ pub unsafe extern "C" fn ab_android_reopen_local(
         if world.is_frontier() != frontier || journal.encode() != journal_bytes {
             return ptr::null_mut();
         }
-        let Ok(atlas) = StudioAtlas::bake(world.seed()) else { return ptr::null_mut(); };
+        let Some(atlas) = board_atlas(world.seed()) else { return ptr::null_mut(); };
         Box::into_raw(Box::new(Host {
             owner: thread::current().id(), world, atlas, ui: WorldUi::compact(), journal,
             camera: None, following: None, inspected: None, selected_creature: None, auxiliary_watch: None, prepared_export: Vec::new(),

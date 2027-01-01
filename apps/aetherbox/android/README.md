@@ -52,17 +52,18 @@ Optional **10k Ecology Mode** starts a 96×96 world and requests at most 10,000
 agents in the tick-zero canonical journal. Admitted rows depend on habitat and
 the actual admitted count is shown. This mode is separate from the standard
 Bestiary and cannot also spawn standard Bestiary individuals.
-Creating a world starts a fresh unsaved session without writing or replacing any
-checkpoint. Save verifies bounded canonical ABJ1 bytes and performs a readback after
-AtomicFile commit. The first Save allocates a separate UUID slot; repeating a seed
-does not reuse an old world's file. Load shows the private Realm Shelf (up to 32 UUID
-slots plus the original legacy checkpoint), explicitly confirms switching, then
-replays into a fresh Rust candidate and prepares its atlas before swapping the live
-world. The selected checkpoint is the only one subsequent Saves can update. The
-original legacy file stays at its original path and is never selected by New.
-Malformed files and recovery sidecars are not automatically removed, adopted, or
-replaced. There are no automatic writes, reads that repair sidecars, destructive
-slot operations or automatic restore on process restart.
+Creating a world starts a fresh unsaved session. The first Save allocates a
+new UUID even when another world uses the same seed. Each manual Save stages
+the current ABJ in the private directory, syncs and checks the bytes, then
+publishes by atomic rename and verifies the result. A writer whose copy of
+the previous journal has gone stale cannot overwrite the newer version.
+
+Load shows up to 32 named slots and the original legacy checkpoint. After
+confirmation, the native owner prepares a separate candidate and uploads its
+atlas before replacing the live world. Subsequent saves update only the selected
+slot. The original legacy file stays at its original path. Reading the shelf
+leaves malformed files and recovery sidecars alone. Launch never selects a
+previous world automatically.
 
 The original vector launcher icon depicts a brass-framed teal world cube, with a
 monochrome themed variant on Android 13+. It uses no external art. Sound starts
@@ -200,15 +201,47 @@ Neither the cache nor its authentication key participates in SAF import or
 export. Missing, invalid, interrupted, or stale caches fall back to the
 original bounded ABJ replay. The journal action/tick ceiling is unchanged.
 
-The optional storage work uses a bounded background worker. The native
-owner prepares an isolated candidate from the verified cache or, on a
-miss, from the original journal without changing the current world.
-A pause, surface change or newer realm before the final acceptance ticket
-vetoes that candidate; asset upload and world handle replacement are
-serialized with the native owner. Paid workshop evidence is captured
-separately from the live world's own debit receipts rather than accepted
-from the staged checkpoint. This is not Android hardware timing or device
-keystore qualification.
+ABJ1 and ABJ2 retain their ABC1 frame and ACP1 payload. Frontier ABJF uses
+ABC2. Its HMAC covers the header (including slot, journal digest and lengths)
+and the SHA-256 digest of the complete AFP1 payload, up to 32 MiB. The game
+checks the embedded ABJF and payload before accepting a candidate. A rejected
+cache or unsupported state, such as an active boss encounter, uses replay.
+After successful replay the owner can replace the disposable cache if the
+live journal still matches the slot byte for byte. Imports always validate
+by replay and create a separate slot.
+
+Journal and cache writes run on a bounded storage worker separate from
+document providers. Native capture and restore run on the world owner while
+paused. A pause, surface change or newer realm before the final acceptance
+ticket vetoes the candidate.
+
+### Qualifying Frontier resume
+
+In the Android gameplay and upgrade workflow, manually select
+`checkpoint_journey` to run the independent checkpoint test. Default runs
+still exercise the upgrade. On a fresh API 35 x86_64 emulator the driver
+advances Watershed seed 9181 through eight single steps, saves, then performs
+three cold loads. The first must use the checkpoint. The second changes one
+byte of the private test tag and requires replay. The third must use the
+repaired checkpoint. The portable journal stays untouched. Compare the four
+screenshots and `checkpoint/checkpoint.json` for process IDs, journal digest,
+full census and restore paths. Timings begin at Load confirmation and include
+input and polling delay through status and Vulkan submission. They exclude
+process startup and physical display latency.
+
+For a native host comparison, set `AETHERBOX_FRONTIER_DEMO` to an existing
+portable Frontier journal. From the repository root run the following check.
+
+```sh
+cargo test --manifest-path apps/aetherbox/android/rust/Cargo.toml --release --locked --offline \
+  --lib frontier_checkpoint_abi::imported_frontier_checkpoint_benchmark -- --exact --ignored --nocapture
+```
+
+This measures replay, capture and two cached restores on the build host.
+`shared_atlas` reuses the active world's immutable art for the same seed.
+`cold_atlas` rebuilds it after every previous owner has closed. Both paths
+must match four further ticks of uninterrupted play. These measurements
+exclude Android storage, Keystore, JNI copies and rendering.
 
 ### World size
 New world offers Standard 64 × 64, Expanded 96 × 96, and Wide 128 × 128.
