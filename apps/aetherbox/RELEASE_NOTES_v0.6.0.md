@@ -32,6 +32,7 @@ Earlier journals keep their original rules. To use the demonstration worlds, ext
 - Living World saves reconstruct history from founding. One 10,802-tick save took about 5 minutes 41 seconds to 5 minutes 57 seconds to restore on an Android 15 emulator. Leave the app in the foreground while loading.
 - New journals allow up to 8,192 commands. Tick ceilings are 65,536 at side 64 or 96, 32,768 at 128 and 8,192 at 256. Importing a backup retains its elapsed history. Rolling checkpoints are planned.
 - The largest continuous map is 256 × 256. Dense settlements and large battles can slow time. Conflict is frequent under ordinary rules.
+- On a 1024 × 1000 emulator, the first layout could clip the outer toolbar buttons. Hold **World** for one second, then tap the map once to restore all six controls.
 - Upgrade and startup tests use temporary QA signatures on Android x86_64 with software Vulkan. The production APK targets ARM64. Physical Fold behavior, frame rates, heat and battery use remain unmeasured.
 
 [Complete source archive](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.6.0/AETHERB0X-v0.6.0-source.zip) · [Release manifest](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.6.0/release-manifest.json)

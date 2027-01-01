@@ -52,8 +52,11 @@ def github(path):
 def download(endpoint, target, meta):
     size = meta.get("size", meta.get("size_in_bytes"))
     check(type(size) is int and 0 < size <= 512 * MIB, "Unexpected asset size")
+    # Actions returns a download redirect and rejects the release asset media type.
+    # The redirected bytes must still match both the API size and its SHA-256.
+    mime = "application/json" if endpoint.startswith("actions/artifacts/") else "application/octet-stream"
     with target.open("xb") as out:
-        subprocess.run(["gh", "api", "-H", "Accept: application/octet-stream",
+        subprocess.run(["gh", "api", "-H", "Accept: " + mime,
                         "repos/" + REPO + "/" + endpoint], stdout=out, check=True)
     h = digest(target)
     check(target.stat().st_size == size and meta["digest"] == "sha256:" + h,

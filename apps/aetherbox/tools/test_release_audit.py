@@ -45,6 +45,25 @@ def guest(changed=False, baseline=audit.FIRST, wrong_code=False):
 
 
 class ReleaseAuditTest(unittest.TestCase):
+    def test_download_media_types_preserve_byte_verification(self):
+        import hashlib
+        import tempfile
+        data = b"synthetic artifact"
+        expected = hashlib.sha256(data).hexdigest()
+        def transfer(command, stdout, check):
+            self.assertTrue(check)
+            self.assertIn("Accept: " + mime, command)
+            stdout.write(data)
+        with tempfile.TemporaryDirectory() as folder, patch.object(audit.subprocess, "run", transfer):
+            for route, mime in [("actions/artifacts/19/zip", "application/json"),
+                                ("releases/assets/23", "application/octet-stream")]:
+                with self.subTest(route=route):
+                    target = Path(folder) / route.split("/")[0]
+                    meta = dict(size_in_bytes=len(data), digest="sha256:" + expected)
+                    self.assertEqual(audit.download(route, target, meta), expected)
+                    with self.assertRaises(ValueError):
+                        audit.download(route, target.with_suffix(".bad"), dict(meta, digest="sha256:" + PIN))
+
     def test_main_and_repo_scope(self):
         self.assertEqual(audit.check_context(ENV), REV)
         for key, bad in dict(GITHUB_REF="refs/tags/main", GITHUB_EVENT_NAME="pull_request",
