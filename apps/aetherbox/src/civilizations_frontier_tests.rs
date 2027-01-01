@@ -86,7 +86,12 @@ fn founding_halls_house_five_real_registered_people_and_replay_growth() {
 
 fn verify_beds(c: &Civilizations) {
     let mut occupied = BTreeMap::new();
+    let mut incoming = vec![[0u16; 3]; c.towns().len()];
     for w in c.workers() {
+        if let Some(task) = c.task(w.id).filter(|t| t.units > 0) {
+            assert_eq!(task.role, CivicRole::Deliver);
+            incoming[w.town as usize - 1][task.job as usize] += task.units;
+        }
         let home = c.address(w.id).unwrap();
         assert_eq!(home.town, w.town);
         *occupied.entry((w.town, home.ordinal)).or_insert(0u8) += 1;
@@ -108,6 +113,9 @@ fn verify_beds(c: &Civilizations) {
         }
     }
     assert!(occupied.is_empty());
+    for (d, loads) in c.frontier.as_ref().unwrap().districts.iter().zip(incoming) {
+        assert_eq!(loads, d.incoming);
+    }
 }
 
 fn valley(x: u16, y: u16) -> Option<EntropyCell> {
@@ -303,6 +311,31 @@ fn an_isolated_hall_without_food_really_loses_its_people() {
 }
 
 #[test]
+fn returning_workers_can_round_a_wall_or_wait_for_a_crossing() {
+    let mut c = Civilizations::new_with_frontier(17, 32, Ruleset::V020, true);
+    c.found(Culture::Dawnfolk, 16, 16, valley).unwrap();
+    let wall = |x, y| {
+        if x == 15 && (14..=18).contains(&y) {
+            None
+        } else {
+            valley(x, y)
+        }
+    };
+    let mut at = (14, 16);
+    let mut seen = BTreeSet::from([at]);
+    let goal = (16, 16);
+    for _ in 0..8 {
+        let next = move_to(32, c.towns[0], at, goal, &wall).unwrap();
+        assert_eq!(distance(next, at), 1);
+        assert!(seen.insert(next));
+        at = next;
+    }
+    assert_eq!(at, goal);
+    let blocked = |x, y| if x == 15 { None } else { valley(x, y) };
+    assert!(move_to(32, c.towns[0], (14, 16), goal, &blocked).is_none());
+}
+
+#[test]
 fn a_harvest_has_one_owner_until_physical_delivery_or_loss() {
     use std::cell::Cell;
     for death in [false, true] {
@@ -326,6 +359,7 @@ fn a_harvest_has_one_owner_until_physical_delivery_or_loss() {
             c.step_measured(tick, ground, |_| Default::default(), gather);
         }
         assert_eq!(stock.get(), 0);
+        assert_eq!(c.frontier.as_ref().unwrap().incoming(1, Job::Forage), 3);
         assert_eq!(c.towns[0].food, 18);
         let carrier = c.workers.iter().position(|w| c.is_hauling(w.id)).unwrap();
         let worker = c.workers[carrier];
@@ -365,6 +399,7 @@ fn a_harvest_has_one_owner_until_physical_delivery_or_loss() {
             assert!(c.is_hauling(worker.id));
         }
         c.step_measured(5, ground, |_| Default::default(), gather);
+        assert_eq!(c.frontier.as_ref().unwrap().incoming(1, Job::Forage), 0);
         assert!(!c.is_hauling(worker.id));
         assert_eq!(c.towns[0].food, if death { 18 } else { 21 });
         assert_eq!(
