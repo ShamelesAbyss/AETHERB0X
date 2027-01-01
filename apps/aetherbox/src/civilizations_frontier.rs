@@ -1,7 +1,205 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Placed settlements for opt-in frontier histories. One site per tile.
 use super::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[cfg(test)]
+#[path = "civilizations_frontier_tests.rs"]
+mod tests;
+
+pub(super) const PANTRY: u16 = 60_000;
+
+#[derive(Clone, Copy)]
+pub(super) struct Duty {
+    pub(super) job: Job,
+    pub(super) target: Tile,
+    pub(super) field: Option<usize>,
+}
+
+impl Duty {
+    fn at(job: Job, target: Tile) -> Self {
+        Self {
+            job,
+            target,
+            field: None,
+        }
+    }
+    pub(super) fn work(self, here: Tile) -> Job {
+        if self.target == here {
+            self.job
+        } else {
+            Job::Rest
+        }
+    }
+}
+
+/// Prefer a legal step directly towards the work, then a local detour.
+/// Revalidate on each move because an edited tile can cut the route.
+pub(super) fn move_to(
+    side: u16,
+    t: Town,
+    here: Tile,
+    goal: Tile,
+    terrain: &impl Fn(u16, u16) -> Option<EntropyCell>,
+) -> Option<Tile> {
+    if here == goal {
+        return None;
+    }
+    let pass = |q: Tile| terrain(q.0, q.1).is_some_and(|c| ground(&c, t.culture.traits()));
+    if let Some(q) = neighbors(here, side)
+        .filter(|&q| distance(q, goal) < distance(here, goal) && pass(q))
+        .min_by_key(|&(x, y)| (x.abs_diff(t.x) % 4 != 0 && y.abs_diff(t.y) % 4 != 0, x, y))
+    {
+        return Some(q);
+    }
+    let mut seen = BTreeSet::from([here]);
+    let mut queue = VecDeque::from([(here, here)]);
+    while let Some((point, first)) = queue.pop_front() {
+        for q in neighbors(point, side) {
+            if !seen.insert(q) || !pass(q) {
+                continue;
+            }
+            let step = if point == here { q } else { first };
+            if q == goal || distance(q, goal) < distance(here, goal) {
+                return Some(step);
+            }
+            if seen.len() < 96 {
+                queue.push_back((q, step));
+            }
+        }
+    }
+    None
+}
+
+impl Civilizations {
+    pub(super) fn plan_labor(
+        &self,
+        terrain: &impl Fn(u16, u16) -> Option<EntropyCell>,
+    ) -> Vec<Option<Duty>> {
+        let Some(f) = self.frontier.as_ref() else {
+            return Vec::new();
+        };
+        let mut available = vec![Vec::new(); self.towns.len()];
+        for (i, w) in self.workers.iter().enumerate() {
+            if w.hp > 0 && !self.worker_away(w.id) {
+                available[w.town as usize - 1].push(i);
+            }
+        }
+        let mut jobs = vec![None; self.workers.len()];
+        for (tidx, crews) in available.iter_mut().enumerate() {
+            if crews.is_empty() {
+                continue;
+            }
+            let t = self.towns[tidx];
+            let d = &f.districts[tidx];
+            let mut assign = |job: Duty| {
+                if let Some((at, _)) = crews.iter().enumerate().min_by_key(|(_, idx)| {
+                    let w = self.workers[**idx];
+                    (distance((w.x, w.y), job.target), w.id)
+                }) {
+                    jobs[crews.swap_remove(at)] = Some(job);
+                }
+            };
+            let famine = (t.food as usize) < 2 * d.population;
+            if !famine || d.population >= 3 {
+                if let Some(p) = d.project {
+                    let b = f.buildings[p];
+                    assign(Duty::at(Job::Rest, (b.x, b.y)));
+                }
+            }
+            for &field in &d.farms {
+                let b = f.fields[field];
+                if terrain(b.x, b.y)
+                    .is_some_and(|cell| ground(&cell, t.culture.traits()) && arable(&cell))
+                {
+                    assign(Duty {
+                        job: Job::Forage,
+                        target: (b.x, b.y),
+                        field: Some(field),
+                    });
+                }
+            }
+            if crews.is_empty() {
+                continue;
+            }
+            // Survey each district once. Every resource choice comes from
+            // an actual local tile and is paid through the world's harvest.
+            let mut crops = Vec::new();
+            let mut logs = Vec::new();
+            let mut rock = Vec::new();
+            let reach = 6u16.max(u16::from(t.radius) + 3);
+            let food_low = (t.food as usize) < d.population * 4 + 16;
+            let wood_low = t.wood < 64;
+            let stone_low = t.stone < 48;
+            if food_low || wood_low || stone_low {
+                for y in t.y.saturating_sub(reach)..=t.y.saturating_add(reach).min(self.side - 1) {
+                    for x in
+                        t.x.saturating_sub(reach)..=t.x.saturating_add(reach).min(self.side - 1)
+                    {
+                        let p = (x, y);
+                        if distance((t.x, t.y), p) > u32::from(reach) || f.claimed.contains(&p) {
+                            continue;
+                        }
+                        let Some(c) = terrain(x, y).filter(|c| ground(c, t.culture.traits()))
+                        else {
+                            continue;
+                        };
+                        if food_low && c.material.is_flammable() && c.vegetation_mu >= 5 {
+                            crops.push(p);
+                        }
+                        if wood_low
+                            && ((c.material == EntropyMaterial::Timber && c.fuel_mu >= 12)
+                                || (c.material == EntropyMaterial::Soil && c.vegetation_mu >= 18))
+                        {
+                            logs.push(p);
+                        }
+                        if stone_low
+                            && matches!(
+                                c.material,
+                                EntropyMaterial::Stone | EntropyMaterial::Rubble
+                            )
+                            && c.durability >= 20
+                        {
+                            rock.push(p);
+                        }
+                    }
+                }
+            }
+            let at_war = self.relations[tidx].contains(&Relation::War);
+            for (k, &idx) in crews.iter().enumerate() {
+                let w = self.workers[idx];
+                // Keep available defenders on the ordinary CORTEX patrol path.
+                if at_war && k % 4 == 0 {
+                    continue;
+                }
+                let material = if !crops.is_empty() && (famine || k % 4 == 0) {
+                    Some((Job::Forage, &crops))
+                } else if !logs.is_empty() && (rock.is_empty() || k % 2 == 1) {
+                    Some((Job::Fell, &logs))
+                } else if !rock.is_empty() {
+                    Some((Job::Quarry, &rock))
+                } else if !crops.is_empty() {
+                    Some((Job::Forage, &crops))
+                } else {
+                    None
+                };
+                if let Some((job, sites)) = material {
+                    // Partition work across a dozen local patches per worker.
+                    let offset = (w.id as usize * 17) % sites.len();
+                    let goal = (0..sites.len().min(12))
+                        .map(|n| sites[(offset + n) % sites.len()])
+                        .min_by_key(|&p| distance((w.x, w.y), p))
+                        .unwrap();
+                    jobs[idx] = Some(Duty::at(job, goal));
+                } else {
+                    let b = f.buildings[d.homes[w.id as usize % d.homes.len()]];
+                    jobs[idx] = Some(Duty::at(Job::Rest, (b.x, b.y)));
+                }
+            }
+        }
+        jobs
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CivicBuildingKind {
@@ -42,6 +240,16 @@ pub(super) struct Frontier {
     fields: Vec<CivicField>,
     lanes: Vec<CivicLane>,
     claimed: BTreeSet<Tile>,
+    districts: Vec<District>,
+    edges: BTreeMap<(Tile, Tile), usize>,
+}
+
+#[derive(Default)]
+struct District {
+    population: usize,
+    homes: Vec<usize>,
+    farms: Vec<usize>,
+    project: Option<usize>,
 }
 
 fn extend<T: Copy>(rows: &mut Vec<Vec<T>>, initial: T) {
@@ -70,21 +278,31 @@ impl Civilizations {
     }
 
     pub fn population(&self, town: u32) -> usize {
-        self.workers
-            .iter()
-            .filter(|w| w.town == town && w.hp != 0)
-            .count()
+        let Some(i) = self.index(town) else { return 0 };
+        self.frontier
+            .as_ref()
+            .map_or(self.towns[i].residents as usize, |f| {
+                f.districts[i].population
+            })
     }
 
     pub fn house_count(&self, town: u32) -> usize {
-        if self.is_frontier() {
-            self.buildings()
-                .iter()
-                .filter(|b| b.town == town && b.stage.is_none())
-                .count()
-        } else {
-            self.index(town).map_or(0, |i| self.towns[i].houses.into())
+        let Some(i) = self.index(town) else { return 0 };
+        self.frontier
+            .as_ref()
+            .map_or(self.towns[i].houses as usize, |f| {
+                f.districts[i].homes.len()
+            })
+    }
+
+    pub(super) fn change_population(&mut self, i: usize, add: bool) {
+        let old = self.population(self.towns[i].id);
+        let total = if add { old + 1 } else { old.saturating_sub(1) };
+        if let Some(f) = &mut self.frontier {
+            f.districts[i].population = total;
         }
+        // The byte fields remain a compatibility summary for old readers.
+        self.towns[i].residents = total.min(255) as u8;
     }
 
     pub(super) fn can_found_at(&self, tile: Tile) -> bool {
@@ -108,6 +326,11 @@ impl Civilizations {
         extend(&mut self.grievances, 0);
         extend(&mut self.dispute_causes, None);
         f.claimed.insert((t.x, t.y));
+        f.districts.push(District {
+            population: t.residents as usize,
+            homes: vec![f.buildings.len()],
+            ..District::default()
+        });
         f.buildings.push(CivicBuilding {
             town: t.id,
             x: t.x,
@@ -116,5 +339,273 @@ impl Civilizations {
             stage: None,
             ordinal: 0,
         });
+    }
+}
+
+fn ground(c: &EntropyCell, traits: Traits) -> bool {
+    safe(c, traits) && !c.is_pillar && c.ice_mu == 0
+}
+
+fn arable(c: &EntropyCell) -> bool {
+    c.material == EntropyMaterial::Soil && (c.soil_moisture_mu >= 12 || c.vegetation_mu >= 5)
+}
+
+fn neighbors((x, y): Tile, side: u16) -> impl Iterator<Item = Tile> {
+    [(1, 0), (0, 1), (-1, 0), (0, -1)]
+        .into_iter()
+        .filter_map(move |(dx, dy)| {
+            let p = (x.checked_add_signed(dx)?, y.checked_add_signed(dy)?);
+            (p.0 < side && p.1 < side).then_some(p)
+        })
+}
+
+impl Frontier {
+    /// Search only sites reachable on today's terrain. The town's two main
+    /// axes and every fourth row and column are reserved as access lanes.
+    fn lot(
+        &self,
+        t: Town,
+        side: u16,
+        field: bool,
+        terrain: &impl Fn(u16, u16) -> Option<EntropyCell>,
+    ) -> Option<Tile> {
+        let home = (t.x, t.y);
+        let mut seen = BTreeSet::from([home]);
+        let mut pending = VecDeque::from([home]);
+        while let Some(p) = pending.pop_front() {
+            for q in neighbors(p, side) {
+                if !seen.insert(q) {
+                    continue;
+                }
+                if distance(q, home) > u32::from(t.radius) + 3 {
+                    continue;
+                }
+                let Some(cell) = terrain(q.0, q.1).filter(|c| ground(c, t.culture.traits())) else {
+                    continue;
+                };
+                pending.push_back(q);
+                if self.claimed.contains(&q)
+                    || q.0.abs_diff(t.x) % 4 == 0
+                    || q.1.abs_diff(t.y) % 4 == 0
+                {
+                    continue;
+                }
+                if !field || arable(&cell) {
+                    return Some(q);
+                }
+            }
+        }
+        None
+    }
+
+    pub(super) fn walk(&mut self, town: u32, from: Tile, to: Tile) {
+        if distance(from, to) != 1 {
+            return;
+        }
+        let edge = (from.min(to), from.max(to));
+        let index = self.edges.entry(edge).or_insert_with(|| {
+            self.lanes.push(CivicLane {
+                town,
+                from: edge.0,
+                to: edge.1,
+                passes: 0,
+            });
+            self.lanes.len() - 1
+        });
+        let lane = &mut self.lanes[*index];
+        lane.passes = lane.passes.saturating_add(1);
+    }
+
+    pub(super) fn harvest_field(&mut self, i: usize, tick: u64, room: u16) -> u16 {
+        let field = &mut self.fields[i];
+        if field.growth < 100 {
+            field.growth += 20;
+            return 0;
+        }
+        if room < 6 {
+            return 0;
+        }
+        field.growth = 0;
+        field.last_harvest = tick;
+        6
+    }
+
+    pub(super) fn hash(&self, mut mix: impl FnMut(u64)) {
+        mix(0x46524f4e54494552);
+        for d in &self.districts {
+            mix(d.population as u64);
+            mix(d.homes.len() as u64);
+            mix(d.project.map_or(0, |p| 1 + p as u64));
+        }
+        mix(self.buildings.len() as u64);
+        for b in &self.buildings {
+            mix(b.town.into());
+            mix((u64::from(b.x) << 16) | u64::from(b.y));
+            mix(b.kind as u64);
+            mix(b.stage.map_or(0, |s| 1 + s as u64));
+            mix(b.ordinal.into());
+        }
+        mix(self.fields.len() as u64);
+        for f in &self.fields {
+            mix(f.town.into());
+            mix((u64::from(f.x) << 16) | u64::from(f.y));
+            mix(f.growth.into());
+            mix(f.last_harvest);
+        }
+        mix(self.lanes.len() as u64);
+        for l in &self.lanes {
+            mix(l.town.into());
+            mix((u64::from(l.from.0) << 48)
+                | (u64::from(l.from.1) << 32)
+                | (u64::from(l.to.0) << 16)
+                | u64::from(l.to.1));
+            mix(l.passes.into());
+        }
+    }
+}
+
+impl Civilizations {
+    /// A project owns a site only after the culture's physical materials have
+    /// been paid. A community lacking one material may spend twice as much of
+    /// the other on a timber frame or dry-stone walls.
+    pub(super) fn develop(
+        &mut self,
+        i: usize,
+        reserved: u8,
+        terrain: &impl Fn(u16, u16) -> Option<EntropyCell>,
+    ) {
+        let t = self.towns[i];
+        let f = self.frontier.as_mut().unwrap();
+        let n = f.districts[i].population;
+        let houses = f.districts[i].homes.len();
+        if f.districts[i].farms.len() * 6 < n && t.wood >= 2 {
+            if let Some((x, y)) = f.lot(t, self.side, true, terrain) {
+                self.towns[i].wood -= 2;
+                f.claimed.insert((x, y));
+                f.districts[i].farms.push(f.fields.len());
+                f.fields.push(CivicField {
+                    town: t.id,
+                    x,
+                    y,
+                    growth: 0,
+                    last_harvest: 0,
+                });
+            }
+        }
+        let (wood, stone) = t.culture.house_recipe_for(t.houses);
+        let stock = self.towns[i];
+        let price = [(wood, stone), (wood + 2 * stone, 0), (0, stone + 2 * wood)]
+            .into_iter()
+            .find(|&(w, s)| stock.wood >= w && stock.stone >= s);
+        if self.construction[i].is_none() && n + 1 >= houses * 4 {
+            if let Some((w, s)) = price {
+                if let Some((x, y)) = f.lot(t, self.side, false, terrain) {
+                    self.towns[i].wood -= w;
+                    self.towns[i].stone -= s;
+                    let site = ConstructionSite {
+                        target_houses: (houses + 1).min(255) as u8,
+                        progress: 0,
+                        required: ConstructionSite::REQUIRED_WORK,
+                        wood_paid: w,
+                        stone_paid: s,
+                    };
+                    self.construction[i] = Some(site);
+                    f.claimed.insert((x, y));
+                    f.districts[i].project = Some(f.buildings.len());
+                    f.buildings.push(CivicBuilding {
+                        town: t.id,
+                        x,
+                        y,
+                        kind: CivicBuildingKind::House,
+                        stage: Some(site.stage()),
+                        ordinal: houses as u32,
+                    });
+                    let leader = self.leader(t.id).map_or(0, |l| l.worker_id);
+                    self.record_decision(
+                        t.id,
+                        0,
+                        CivicDecisionKind::CommissionedBuild,
+                        leader,
+                        (houses + 1) as u32,
+                    );
+                }
+            }
+        }
+        // Each occupied building supports four real agents. A newborn starts
+        // in the newest inhabited block, not stacked on the old town center.
+        if n + usize::from(reserved) >= houses * 4 || usize::from(self.towns[i].food) < 2 * n + 8 {
+            return;
+        }
+        let f = self.frontier.as_ref().unwrap();
+        let b = f.buildings[f.districts[i].homes[n / 4]];
+        if !terrain(b.x, b.y).is_some_and(|cell| ground(&cell, t.culture.traits())) {
+            return;
+        }
+        if let Some(id) = self.add_worker(t.id, t.culture, (b.x, b.y)) {
+            self.towns[i].food -= 8;
+            self.change_population(i, true);
+            if let Some(mut book) = self.households.take() {
+                book.welcome(self, id, t.id, self.tick);
+                self.households = Some(book);
+            }
+            self.remember(t.id, 0, EventKind::Birth, id);
+        }
+    }
+
+    pub(super) fn construct_districts(
+        &mut self,
+        terrain: &impl Fn(u16, u16) -> Option<EntropyCell>,
+    ) {
+        for i in 0..self.towns.len() {
+            let Some(mut site) = self.construction[i] else {
+                continue;
+            };
+            let f = self.frontier.as_ref().unwrap();
+            let Some(index) = f.districts[i].project else {
+                continue;
+            };
+            let b = f.buildings[index];
+            let t = self.towns[i];
+            if !terrain(b.x, b.y).is_some_and(|cell| ground(&cell, t.culture.traits())) {
+                continue;
+            }
+            let Some(builder) = self
+                .workers
+                .iter()
+                .find(|w| {
+                    w.town == t.id
+                        && w.hp > 0
+                        && w.x == b.x
+                        && w.y == b.y
+                        && !self.worker_away(w.id)
+                })
+                .map(|w| w.id)
+            else {
+                continue;
+            };
+            let f = self.frontier.as_mut().unwrap();
+            site.progress += 1;
+            if site.progress < site.required {
+                self.construction[i] = Some(site);
+                f.buildings[index].stage = Some(site.stage());
+                continue;
+            }
+            self.construction[i] = None;
+            f.districts[i].project = None;
+            f.districts[i].homes.push(index);
+            f.buildings[index].stage = None;
+            let count = f.districts[i].homes.len();
+            self.towns[i].houses = count.min(255) as u8;
+            let extent = distance((b.x, b.y), (t.x, t.y)).min(255) as u8;
+            self.towns[i].radius = t.radius.max(extent);
+            self.remember(t.id, 0, EventKind::House, count as u32);
+            self.record_decision(
+                t.id,
+                0,
+                CivicDecisionKind::CompletedHouse,
+                builder,
+                count as u32,
+            );
+        }
     }
 }
