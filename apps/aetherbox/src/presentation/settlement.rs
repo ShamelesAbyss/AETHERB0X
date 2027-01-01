@@ -284,6 +284,7 @@ pub(super) fn townscape(
 pub(crate) struct Streets {
     pub plots: Vec<eidolith::lumen_aion::LumenQuadInstance>,
     pub surface_phase: f32,
+    pub landscape_seed: u64,
     pub ground: BTreeMap<Tile, (F, f32, Option<Culture>)>,
     pub roofs: BTreeSet<Tile>,
     pub architecture: BTreeMap<u64, architecture::Detail>,
@@ -329,7 +330,7 @@ impl Streets {
     }
 
     pub(crate) fn project_at(state: &World, camera: Camera, pane: [u16; 2], progress: f32) -> Self {
-        let mut streets = Self::default();
+        let mut streets = Self { landscape_seed: state.seed(), ..Self::default() };
         let window = Window::new(camera, pane);
         let civ = state.civilizations();
         battle::marshal(state, window, progress, &mut streets.gear);

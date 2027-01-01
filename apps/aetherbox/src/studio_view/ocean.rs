@@ -77,14 +77,14 @@ pub(super) fn water_light(c: EntropyCell) -> [f32; 4] {
     let d = c.water_mu.min(4200) as f32;
     let (mut r, g, b) = if d < 120. {
         let t = d / 120.;
-        (0.97 - 0.60 * t, 0.99 - 0.25 * t, 0.98 - 0.10 * t)
+        (0.97 - 0.59 * t, 0.99 - 0.255 * t, 0.98 - 0.107 * t)
     } else {
         let shelf = 1. / (1. + (d - 120.) * 0.0042);
         let sea = 1. / (1. + (d - 120.) * 0.001);
         (
             0.16 + 0.75 * shelf,
-            0.045 + 0.91 * sea,
-            0.20 + 0.74 * sea.sqrt(),
+            0.08 + 0.88 * sea,
+            0.13 + 0.79 * sea.sqrt(),
         )
     };
     // Suspended particles reflect warmer light, distinct from a settled bank.

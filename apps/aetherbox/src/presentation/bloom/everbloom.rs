@@ -220,7 +220,7 @@ mod tests {
         let make = |w| Garden::new(w, &atlas, camera, [960; 2], 0., 0).unwrap();
         let g = make(&world);
         let c = world.cell(15, 23).unwrap();
-        let base = countryside::detail([15, 23], c, g.pitch, 45000, 0.).unwrap();
+        let base = countryside::detail(0, [15, 23], c, g.pitch, 45000, 0.).unwrap();
         let mut tree = base;
         assert!(make(&normal).blossom(0, [15, 23], c, &mut tree).is_none());
         for unsuitable in [
@@ -272,7 +272,7 @@ mod tests {
             let g = Garden::new(&w, &atlas, camera, [960; 2], 0., 0).unwrap();
             let mut crowns = [[15, 23], [18, 25]].map(|tile| {
                 let c = w.cell(tile[0], tile[1]).unwrap();
-                let mut tree = countryside::detail(tile, c, g.pitch, 45000, 0.).unwrap();
+                let mut tree = countryside::detail(0, tile, c, g.pitch, 45000, 0.).unwrap();
                 let crown = g.blossom(0, tile, c, &mut tree).unwrap();
                 assert_eq!(tree.frame == F::Cherry, age != Age::Amberwane);
                 crown

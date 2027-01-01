@@ -29,10 +29,10 @@ pub(crate) fn light(
             0.5 + 0.26 * (0.17 * x + 0.21 * line).sin() + 0.24 * (0.39 * line - 0.11 * x).cos();
         let gain = match k {
             F::Meadow => [1.03 + 0.31 * warm, 1.13 + 0.09 * warm, 1.12 - 0.32 * warm],
-            F::Woodland => [1.13 + 0.45 * warm, 1.18 + 0.15 * warm, 1.17 - 0.32 * warm],
-            F::DeepWater => [0.54 + 0.14 * warm, 1.06 + 0.1 * warm, 1.27],
-            F::Shallows => [0.75, 1.12, 1.15],
-            F::Sand => [1.16, 1.10, 1.05],
+            F::Woodland => [1.03 + 0.32 * warm, 1.13 + 0.12 * warm, 1.12 - 0.23 * warm],
+            F::DeepWater => [0.92 + 0.06 * warm, 1.01 + 0.05 * warm, 0.99],
+            F::Shallows => [0.93, 1.05, 1.02],
+            F::Sand => [1.11, 1.08, 1.04],
             _ => [1.; 3],
         };
         for i in 0..3 {
@@ -42,7 +42,89 @@ pub(crate) fn light(
     }
 }
 
+/// A bounded sample of the whole viewport. The north half of a lush world
+/// must not exhaust the tree budget before its southern mountains are seen.
+/// Ranking is independent of camera origin, animation phase and frame rate.
+#[derive(Default)]
+pub(crate) struct Landmarks(Vec<(u32, [u16; 2], StudioOverlay)>);
+
+impl Landmarks {
+    pub(crate) const LIMIT: usize = 520;
+
+    fn prune(&mut self) {
+        if self.0.len() > Self::LIMIT {
+            self.0
+                .select_nth_unstable_by_key(Self::LIMIT, |&(rank, tile, _)| (rank, tile));
+            self.0.truncate(Self::LIMIT);
+        }
+    }
+
+    pub(crate) fn offer(&mut self, tile: [u16; 2], art: StudioOverlay) {
+        let [x, y] = tile;
+        // Water already has waves and highlights on its underlying surface.
+        // Preserve taller landmarks before spending spare slots on ripples.
+        let rank = hash(x ^ 0xc39b, y ^ 0x75d4)
+            >> match art.frame {
+                F::Ripple | F::SunStar => 0,
+                F::DuneGrass | F::Scree => 1,
+                _ => 3,
+            };
+        self.0.push((rank, tile, art));
+        if self.0.len() == 2 * Self::LIMIT {
+            self.prune();
+        }
+    }
+
+    pub(crate) fn finish(mut self) -> impl Iterator<Item = ([u16; 2], StudioOverlay)> {
+        self.prune();
+        self.0.sort_unstable_by_key(|&(_, [x, y], _)| (y, x));
+        self.0.into_iter().map(|(_, tile, o)| (tile, o))
+    }
+}
+
+#[cfg(test)]
+mod coverage {
+    use super::*;
+    #[test]
+    fn dense_relief_reaches_every_quadrant_in_depth_order() {
+        let cloud = |reverse: bool| {
+            let mut set = Landmarks::default();
+            for n in 0..64 * 64 {
+                let i = if reverse { 4095 - n } else { n };
+                let tile = [i % 64, i / 64];
+                let [x, y] = tile;
+                set.offer(
+                    tile,
+                    StudioOverlay {
+                        frame: if y < 32 { F::Crown } else { F::Summit },
+                        motion: None,
+                        moving: false,
+                        phase: 0,
+                        feet: [f32::from(x) + 0.5, f32::from(y) + 0.5],
+                        size_tiles: 1.,
+                        facing_left: false,
+                        tint: [1.; 4],
+                        stable_id: u64::from(i),
+                    },
+                );
+                assert!(set.0.len() < Landmarks::LIMIT * 2);
+            }
+            set.finish().map(|([x, y], _)| (y, x)).collect::<Vec<_>>()
+        };
+        let visible = cloud(false);
+        assert_eq!(visible.len(), Landmarks::LIMIT);
+        assert_eq!(visible, cloud(true));
+        assert!(visible.windows(2).all(|p| p[0] < p[1]));
+        let mut quadrants = [0; 4];
+        for (y, x) in visible {
+            quadrants[usize::from(y / 32 * 2 + x / 32)] += 1;
+        }
+        assert!(quadrants.into_iter().all(|count| count > 80));
+    }
+}
+
 pub(crate) fn detail(
+    seed: u64,
     [x, y]: [u16; 2],
     c: EntropyCell,
     pitch: f32,
@@ -52,7 +134,10 @@ pub(crate) fn detail(
     if c.burning || pitch < 4.5 {
         return None;
     }
-    let h = hash(x, y);
+    // Cell choice depends on live terrain and the world, independent of
+    // the device's cached atlas seed.
+    let key = (seed as u32) ^ ((seed >> 32) as u32).rotate_left(11);
+    let h = hash(x ^ key as u16, y ^ (key >> 16) as u16);
     let odds = h >> 16;
     let scatter = ((h >> 5) & 31) as f32 / 31.;
     let mut tint = [1.; 4];
@@ -99,14 +184,16 @@ pub(crate) fn detail(
             let icy = c.ice_mu > 0 || c.temp_d10 < 0;
             let prominence = ((c.elevation_cm - 170) as f32 / 520.).min(1.);
             (
-                if icy {
+                if icy && h % 5 != 1 {
                     F::Glacier
+                } else if icy {
+                    F::Summit
                 } else if h % 3 == 0 {
                     F::Crag
                 } else {
                     F::Summit
                 },
-                1.78 + 1.04 * scatter + 1.3 * prominence,
+                1.43 + 1.2 * scatter + 1.2 * prominence,
             )
         }
         F::Stone if odds < 6400 => (F::Scree, 0.81 + 0.63 * scatter),
@@ -140,7 +227,7 @@ pub(crate) fn detail(
             f32::from(y) + 0.57 + ((h >> 10) & 15) as f32 * 0.026,
         ],
         size_tiles: size,
-        facing_left: frame == F::Crag && h & 1 == 1,
+        facing_left: false,
         tint,
         stable_id: (8u64 << 60) | (u64::from(y) << 16) | u64::from(x),
     })

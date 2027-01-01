@@ -169,7 +169,6 @@ impl Pen {
                 }
             }
             F::Tuft => self.wings(),
-            F::Bloom => self.clusters(),
             _ => {
                 let (stem, high) = (0xae7a40, 0xffdc83);
                 for x in [5i32, 9, 12, 15, 18, 22, 25] {
@@ -200,7 +199,7 @@ pub(crate) fn paint_seeded(k: F, seed: u64) -> ImageRgba {
     } else if (F::Lane1 as usize..=F::Lane15 as usize).contains(&i) {
         p.lane(i - F::Lane1 as usize + 1);
     } else if (F::Bank1 as usize..=F::Bank15 as usize).contains(&i) {
-        p.bank((i - F::Bank1 as usize + 1) as u32);
+        p.bank((i - F::Bank1 as usize + 1) as u32, salt);
     } else if (F::Barley20 as usize..=F::Pea100 as usize).contains(&i) {
         use crate::civilizations::CivicCrop::*;
         let at = i - F::Barley20 as usize;
@@ -212,7 +211,8 @@ pub(crate) fn paint_seeded(k: F, seed: u64) -> ImageRgba {
             F::TownDormers | F::GroveDormers => p.dormers(k),
             F::Cindercoil => p.dragon(),
             F::Flintskitter => p.skitter(),
-            F::FoamCorner => p.bank(0),
+            F::FoamCorner => p.bank(0, salt),
+            F::Bloom => p.clusters(salt),
             F::CurrentEast | F::CurrentSouth | F::SwellA | F::SwellB => p.swell(k),
             F::Summit | F::Glacier | F::Scree | F::Crag => p.mountain(k, salt),
             F::DuneGrass => p.grasses(salt),

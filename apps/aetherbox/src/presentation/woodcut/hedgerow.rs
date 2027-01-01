@@ -4,7 +4,8 @@
 use super::{Pen, CREAM, HONEY, INK, LIGHT};
 
 impl Pen {
-    pub(super) fn clusters(&mut self) {
+    pub(super) fn clusters(&mut self, seed: u32) {
+        let bud = |x: i32| ((seed.rotate_left(x as u32) >> 28) % 3) as i32 - 1;
         for (x, y) in [(0, 0), (16, 0), (0, 16), (16, 16)] {
             self.oval(x + 8, y + 12, 6, 1, 0x174434);
             for i in [3, 7, 10, 12] {
@@ -15,9 +16,12 @@ impl Pen {
         }
         // Ragged pink poppies with separate back petals and pollen.
         for (x, y) in [(4, 6), (9, 4), (12, 8), (6, 9)] {
+            let y = y + bud(x);
             self.line(x, y + 1, x - 1, 12, 0x21613d);
-            self.oval(x, y, 2, 2, 0x832351);
-            self.rect(x - 1, y - 2, x + 1, y + 1, 0xf64664);
+            self.oval(x, y, 2, 2, 0x6d2947);
+            self.rect(x - 1, y - 2, x + 1, y + 1, 0xd94758);
+            self.dot(x, y - 2, 0x983843);
+            self.dot(x + 1, y + 1, 0xf97867);
             self.line(x - 2, y - 1, x - 1, y - 2, 0xffb584);
             self.dot(x + 2, y - 1, 0xff9675);
             self.dot(x, y, 0x572841);
@@ -25,6 +29,7 @@ impl Pen {
         }
         // Staggered bells, climbing opposite sides of three stems.
         for (x, y) in [(20, 5), (24, 2), (28, 4)] {
+            let y = (y + bud(x)).max(2);
             self.line(x, 12, x, y, 0x20543b);
             for i in 0..4 {
                 let s = if i % 2 == 0 { -1 } else { 1 };
@@ -35,13 +40,14 @@ impl Pen {
                     h - 1,
                     x + s,
                     h,
-                    [0xffdcff, 0xe89dfb, 0xba75ef, 0x9094ff][i as usize],
+                    [0xf5cfed, 0xdf9fdd, 0xb078ce, 0x8b86d9][i as usize],
                 );
                 self.dot(x + s, h - 1, 0xe5bdfc);
             }
         }
         // Sun-eyed marguerites.
         for (x, y) in [(4, 22), (8, 20), (12, 23), (7, 25)] {
+            let y = y + bud(x + 16);
             self.line(x, 28, x, y, 0x285830);
             self.oval(x, y + 1, 2, 1, 0xb26725);
             let c = if x % 3 == 1 { 0xffc334 } else { LIGHT };
