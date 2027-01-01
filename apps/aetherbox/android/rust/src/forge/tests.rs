@@ -296,3 +296,21 @@ fn survey_forged_harbors() {
         );
     }
 }
+
+#[test]
+fn old_signal_rules_cannot_resume_through_a_disposable_cache() {
+    let (w, j) = prepare(HIGH, 0x270a, 64).unwrap();
+    let bytes = j.encode();
+    let mut payload = capture_local_payload(&w, &j).unwrap();
+    let at = 8 + bytes.len();
+    assert_eq!(&payload[at..at + 4], b"WFG2");
+    payload[at..at + 4].copy_from_slice(b"WFG1");
+    // Simulate a previous writer with a valid frame checksum. Its optional
+    // fast path must decline. A private anchor does not carry this stamp.
+    let len = payload.len() - 4;
+    let crc = eidolith::nexus::crc32_ieee(&payload[..len]);
+    payload[len..].copy_from_slice(&crc.to_le_bytes());
+    assert!(reopen_local_payload(&bytes, &payload, |_, _| true).is_err());
+    let (_, replay) = Journal::reopen(&bytes).unwrap();
+    assert!(replay.canonical_bytes().unwrap() == w.canonical_bytes().unwrap());
+}

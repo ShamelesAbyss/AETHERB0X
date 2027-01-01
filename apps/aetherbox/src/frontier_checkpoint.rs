@@ -46,7 +46,9 @@ fn disposable_revision(binding: &[u8]) -> Option<&'static [u8; 4]> {
     // pre-release preview can be replayed even after its terrain changes.
     // Private AFB1 histories remain authoritative, with no invalidation.
     if binding.starts_with(b"ABJF") && matches!(binding.get(14), Some(7..=13)) {
-        return Some(b"WFG1");
+        // WFG2 adds staffed harbor signals. A WFG1 cache must replay its
+        // portable commands before these councils can take another turn.
+        return Some(b"WFG2");
     }
     // Bit 5 is the Dominion flag in lineage::frontier_flags, in both modes.
     (binding.starts_with(b"ABJF") && binding.get(15).is_some_and(|flags| flags & 0x20 != 0))
