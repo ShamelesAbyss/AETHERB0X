@@ -22,12 +22,15 @@ ENV = dict(GITHUB_SHA=REV, GITHUB_REPOSITORY=audit.REPO, GITHUB_REF="refs/heads/
            RELEASE_ID="8", CHECKSUMS_SHA256=PIN)
 
 
-def guest(changed=False, baseline=audit.FIRST, wrong_code=False):
+def guest(changed=False, baseline=audit.FIRST, wrong_code=False, rise=False, defect=None):
+    previous, code = (7, 8) if rise else (5, 6)
+    if rise:
+        baseline = audit.RISE
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
         z.writestr("source.txt", f"{REV} tree\n{baseline} prior\n")
-        z.writestr("result.txt", "AETHERB0X_EMULATOR_PASS api=35 abi=x86_64 upgrade=5-6 journey=portrait reopen=unfolded\n")
-        z.writestr("installed.txt", "versionCode=60 minSdk=26\n" if wrong_code else "versionCode=6 minSdk=26\n")
+        z.writestr("result.txt", f"AETHERB0X_EMULATOR_PASS api=35 abi=x86_64 upgrade={previous}-{code} journey=portrait reopen=unfolded\n")
+        z.writestr("installed.txt", "versionCode=60 minSdk=26\n" if wrong_code else f"versionCode={code} minSdk=26\n")
         z.writestr("video.json", json.dumps({"streams": [{"codec_name": "h264", "duration": "45.12"}]}))
         z.writestr("journey.mp4", "test-only placeholder")
         for shot in ("upgrade/upgrade-restored", "journey/favorite-reopened", "unfolded/wide-following"):
@@ -36,12 +39,31 @@ def guest(changed=False, baseline=audit.FIRST, wrong_code=False):
             folder = "upgrade" if phase == "baseline" else phase
             key = "legacy" if folder == "upgrade" else "watershed"
             h = "c" * 64 if phase == "unfolded" and changed else PIN
-            z.writestr(f"{folder}/{phase}.txt",
+            extra = ""
+            if rise and folder == "upgrade":
+                z.writestr(f"upgrade/{phase}-frontier.png", "test-only placeholder")
+                digest = "d" * 64
+                census = ("tick=8 people=20 homes=4 sites=0 towns=4 realms=4 food=75 fields=3 "
+                          "roads=2 caravans=0 ships=0 wars=0 births=0 losses=0 contacts=2 "
+                          "trades=0 declarations=0 armies=0 orders=0 returns=0")
+                if defect == "missing":
+                    census = census.split(" returns=")[0]
+                if defect == "reused":
+                    digest = PIN
+                if phase == "upgrade":
+                    if defect == "bytes":
+                        digest = "e" * 64
+                    if defect == "census":
+                        census = census.replace("food=75", "food=74")
+                extra = (f"INSTRUMENTATION_RESULT: frontier={digest}\n"
+                         "INSTRUMENTATION_RESULT: frontier_tick=8\n"
+                         f"INSTRUMENTATION_RESULT: frontier_census={census}\n")
+            z.writestr(f"{folder}/{phase}.txt", extra +
                        f"INSTRUMENTATION_RESULT: result=OMNI_PASS {phase}\n"
                        f"INSTRUMENTATION_RESULT: {key}={h}\n"
                        "INSTRUMENTATION_RESULT: saved_tick=12\nINSTRUMENTATION_CODE: -1\n")
     with zipfile.ZipFile(buf) as z:
-        return audit.check_guest(z, REV, audit.FIRST, 5, 6)
+        return audit.check_guest(z, REV, audit.RISE if rise else audit.FIRST, previous, code)
 
 
 class ReleaseAuditTest(unittest.TestCase):
@@ -102,6 +124,15 @@ class ReleaseAuditTest(unittest.TestCase):
         for kwargs in [dict(changed=True), dict(baseline="c" * 40), dict(wrong_code=True)]:
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 guest(**kwargs)
+
+    def test_rise_upgrade_preserves_independent_frontier_save_and_census(self):
+        proof = guest(rise=True)
+        self.assertEqual(proof["frontierTick"], 8)
+        self.assertEqual(proof["frontierSha256"], "d" * 64)
+        self.assertIn("towns=4", proof["frontierCensus"])
+        for defect in ("bytes", "census", "missing", "reused"):
+            with self.subTest(defect=defect), self.assertRaises(ValueError):
+                guest(rise=True, defect=defect)
 
     def test_android_identity(self):
         info = (f"package: name='{audit.PACKAGE}' versionCode='6' versionName='0.5.0'\n"

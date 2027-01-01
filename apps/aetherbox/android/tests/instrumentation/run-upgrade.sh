@@ -19,3 +19,14 @@ before="$(sed -n 's/^INSTRUMENTATION_RESULT: legacy=//p' "$out/baseline.txt")"
 after="$(sed -n 's/^INSTRUMENTATION_RESULT: legacy=//p' "$out/upgrade.txt")"
 [[ "$before" =~ ^[0-9a-f]{64}$ && "$before" == "$after" ]]
 echo "Original Three Hearths save preserved across upgrade: $before"
+for field in frontier frontier_tick frontier_census; do
+  before="$(sed -n "s/^INSTRUMENTATION_RESULT: $field=//p" "$out/baseline.txt")"
+  after="$(sed -n "s/^INSTRUMENTATION_RESULT: $field=//p" "$out/upgrade.txt")"
+  [[ -n "$before" && "$before" == "$after" ]]
+  case "$field" in
+    frontier) [[ "$before" =~ ^[0-9a-f]{64}$ ]] ;;
+    frontier_tick) [[ "$before" == 8 ]] ;;
+    frontier_census) [[ "$before" == "tick=8 people="* ]] ;;
+  esac
+  echo "Original Watershed 584 $field preserved across upgrade: $before"
+done

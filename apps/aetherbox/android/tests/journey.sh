@@ -91,7 +91,7 @@ if [[ "${AETHERBOX_CHECKPOINT_JOURNEY:-0}" == 1 ]]; then
 fi
 timeout 360s bash "$instr/run-upgrade.sh" "$tests" "$out/upgrade" | tee "$out/upgrade.log"
 device shell dumpsys package "$package" >"$out/installed.txt"
-grep -Eq 'versionCode=7([[:space:]]|$)' "$out/installed.txt"
+grep -Eq 'versionCode=8([[:space:]]|$)' "$out/installed.txt"
 
 # One uncut guest recording across live inputs. Do not replace failed video
 # with a slideshow of the independently collected screenshots.
@@ -131,7 +131,8 @@ stream, = json.loads((out / "video.json").read_text())["streams"]
 if stream.get("codec_name") != "h264" or float(stream.get("duration", 0)) < 25:
     raise SystemExit("Missing or truncated guest video")
 required = {
-    "upgrade": {"baseline-saved", "upgrade-restored", "upgrade-towns"},
+    "upgrade": {"baseline-saved", "upgrade-restored", "upgrade-towns",
+                "baseline-frontier", "upgrade-frontier"},
     "journey": {"preview", "valley", "close", "pan", "raised", "annals", "journey-playing",
                 "following", "observe", "observe-live", "saved", "favorite-reopened", "towns", "people", "family",
                 "town-history", "life-story", "family-trail", "family-loom"},
@@ -154,5 +155,5 @@ for phase, expected in required.items():
         raise SystemExit(f"{phase} capture never changed")
     print(f"{phase} verified {len(frames)} guest screenshots")
 PY
-echo "AETHERB0X_EMULATOR_PASS api=35 abi=x86_64 upgrade=6-7 journey=portrait reopen=unfolded" |
+echo "AETHERB0X_EMULATOR_PASS api=35 abi=x86_64 upgrade=7-8 journey=portrait reopen=unfolded" |
   tee "$out/result.txt"
