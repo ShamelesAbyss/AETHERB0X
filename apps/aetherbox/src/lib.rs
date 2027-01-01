@@ -2312,7 +2312,11 @@ impl World {
             }
             Tool::Lava => {
                 c.lava_mu = c.lava_mu.saturating_add(480).min(32_000);
-                c.temp_d10 = c.temp_d10.max(11_000);
+                // A cast can land on the last tick of a private tail. The
+                // next anchor must be valid before the surface can cool.
+                // Keep the original heat on every historical recipe.
+                let heat = if self.preset.is_forged() { 8_000 } else { 11_000 };
+                c.temp_d10 = c.temp_d10.max(heat);
             }
             Tool::Bloom | Tool::Blight => {
                 if c.material.is_flammable() && c.water_mu == 0 && c.lava_mu == 0 {
