@@ -46,6 +46,21 @@ every LOD and a cold resume. There were 5,300 moves and 39 recorded deaths;
 9,961 remained alive with exact replay parity. This is host simulation evidence,
 not a sustained phone FPS, thermal, or larger selectable realm claim.
 
+### Measured host stress, not a device-performance claim
+
+The stress_world_aegis example uses seed 4507, one actual 128×128 V020
+world with 10,000 admitted actors, and 120 measured world advances. One
+unoptimized host run measured tick p50/p95 of 18.0/35.8 ms and CPU-only
+frame-construction p50/p95 of 16.1/22.1 ms. Cold restore matched the next
+48 ticks exactly. LOD changes in this test are explicit journal commands.
+
+The same example applied a synthetic memory-pressure input to the real
+Balanced AEGIS governor on a separate pair of identical worlds. The normal
+packet emitted all five shadow rows of an actual journaled rain front; the
+pressured packet emitted none, and authoritative bytes stayed equal.
+[Full measured output](docs/host-aegis-stress-measurement.txt). No GPU submit,
+window-system present, panel timing, mobile thermal result or FPS is implied.
+
 ## Repeat the checks
 
 See [the native host guide](native/README.md) and [Android host guide](android/README.md)

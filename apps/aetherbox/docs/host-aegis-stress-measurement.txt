@@ -1,0 +1,16 @@
+seed=4507 side=128 initially_alive=10000 ruleset=V020 manual_lod_region=[5,4] region_initial_live=184 ticks_per_lod=24 camera_pane=[640, 520] host_cpu_only=true release_compiler=false
+manual_lod=Detail Journal::advance: n=24 p50_us=17457 p95_us=23823 p99_us=27128 max_us=27128
+manual_lod=Detail probes=6336 advances=4583 moves=1173 deaths=17
+manual_lod=Local Journal::advance: n=24 p50_us=18355 p95_us=39547 p99_us=51631 max_us=51631
+manual_lod=Local probes=11520 advances=3948 moves=1006 deaths=11
+manual_lod=Broad Journal::advance: n=24 p50_us=17488 p95_us=27005 p99_us=29708 max_us=29708
+manual_lod=Broad probes=4612 advances=4608 moves=1121 deaths=1
+manual_lod=Dormant Journal::advance: n=24 p50_us=19554 p95_us=34390 p99_us=42059 max_us=42059
+manual_lod=Dormant probes=4614 advances=4608 moves=1143 deaths=1
+manual_lod=Detail Journal::advance: n=24 p50_us=17409 p95_us=44755 p99_us=49444 max_us=49444
+manual_lod=Detail probes=11520 advances=3371 moves=857 deaths=9
+all Journal::advance phases: n=120 p50_us=17981 p95_us=35841 p99_us=49444 max_us=51631
+WorldUi::frame_budgeted CPU preparation: n=20 p50_us=16109 p95_us=22142 p99_us=45653 max_us=45653
+moves=5300 deaths=39 alive=9961 peak_advanced_per_tick=192/192 peak_probes_per_tick=480/576 peak_cpu_quads=3886/16384 abj8_reopen_us=1587073 cold_next_ticks=48 identity_and_authority_exact=true
+AEGIS app presentation probe: profile=Balanced synthetic_memory_permille=[0,990] pressures=[0,5] reason=EmergencyHostClamp cpu_quads=[3895,3885] profile_frame_budget_us=10999 assumed_refresh_hz=60 journal_rain_front_id=1 shadow_rows=[5,0] canonical_unchanged=true
+Population LOD is journal/manual; AEGIS affects presentation only. No GPU submit, WSI present, panel timing, or FPS measured.
