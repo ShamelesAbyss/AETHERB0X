@@ -86,7 +86,7 @@ device shell wm density | tr -d '\r' | grep -Fx 'Physical density: 320'
 sleep 12
 timeout 360s bash "$instr/run-upgrade.sh" "$tests" "$out/upgrade" | tee "$out/upgrade.log"
 device shell dumpsys package "$package" >"$out/installed.txt"
-grep -Eq 'versionCode=6([[:space:]]|$)' "$out/installed.txt"
+grep -Eq 'versionCode=7([[:space:]]|$)' "$out/installed.txt"
 
 # One uncut guest recording across live inputs. Do not replace failed video
 # with a slideshow of the independently collected screenshots.
