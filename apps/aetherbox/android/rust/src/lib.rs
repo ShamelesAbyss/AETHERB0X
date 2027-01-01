@@ -27,6 +27,7 @@ mod forge;
 mod everbloom;
 mod field_notes;
 mod tracks;
+mod shipping;
 mod roaming;
 mod chart;
 mod corruption;
@@ -992,6 +993,9 @@ fn inspection_subject(world:&World, anchor_x:u16, anchor_y:u16, watched:Option<I
         tracks::describe(world,creature,&mut out);
     }
     let owned = civ.owner_at(x, y);
+    if world.is_frontier() {
+        shipping::describe(world, (x, y), owned, worker.map(|w| w.id), &mut out);
+    }
     // Inspect the founding tile separately from the surrounding territory.
     // A nearby town may now claim the land where a different hall stood.
     if let Some(site) = civ.towns().iter().find(|t| (t.x, t.y) == (x, y)) {
