@@ -46,6 +46,7 @@ final class DominionView extends View {
     private final Visit visit;
     private final float d;
     private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG),tiles=new Paint();
+    private final boolean politicalFilter=tiles.isFilterBitmap();
     private final RectF world=new RectF(),scratch=new RectF(),dock=new RectF();
     private final Path shield=new Path();
     private final HashMap<Integer,Path> lines=new HashMap<>();
@@ -321,6 +322,8 @@ final class DominionView extends View {
         if(surfaceLayer()){
             if(terrain==null)return;
             world.set(sx(0),sy(0),sx(terrain.side),sy(terrain.side));
+            // Sparse deposits and isolated biomes should end at tile boundaries.
+            tiles.setFilterBitmap(politicalFilter&&mode==BIOMES&&focus<0&&!has(CONTRAST));
             tiles.setAlpha(has(CONTRAST)?255:surfaceOpacity*255/100);
             c.drawBitmap(fill,null,world,tiles);
             if(mode==MIRE&&(has(CONTRAST)||surfaceOpacity>0))drawMire(c);
@@ -332,6 +335,7 @@ final class DominionView extends View {
         if(fades<=0||map.cities.isEmpty())return;
         world.set(sx(0),sy(0),sx(map.side),sy(map.side));
         c.save();c.clipRect(world);
+        tiles.setFilterBitmap(politicalFilter);
         tiles.setAlpha((int)(opacity*2.55f*fades));
         c.drawBitmap(fill,null,world,tiles);
         c.save();c.translate(world.left,world.top);c.scale(pitch,dy*getHeight());
