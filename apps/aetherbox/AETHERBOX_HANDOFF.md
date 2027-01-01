@@ -608,3 +608,17 @@ ticks versus 4,096 on 128×128.
 cargo test --manifest-path apps/aetherbox/Cargo.toml --locked --offline \
   --test wide_v020_replay_cap -- --ignored --nocapture
 ```
+
+### Mixed-depth shore break (post-v0.2.0)
+
+At close zoom, a dry bank with adjacent shallow and deeper water now shares
+the traveling breaker across that depth boundary. Ice, lava or a missing
+dry contact still breaks the join. This is presentation: it does not move
+water or use a velocity measurement.
+
+Six wave tests cover geometry, frozen gaps, fractional camera pan, and
+quad limits. Offscreen LUMEN software Vulkan rendered a real Ring seed 1
+coast with a 100-to-140 water-depth transition. The before/after showed
+changed pixels with 140 identical ground quads, and the new frames
+continued to move at different display phases with unchanged canonical
+world bytes. No Android panel or device measurement was involved.

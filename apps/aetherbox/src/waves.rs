@@ -112,11 +112,7 @@ pub fn append_waves(
                 };
                 if clear(n) && n.water_mu < WET_CONTACT {
                     let genuine_bank = n.water_mu == 0 && n.material.is_solid();
-                    if shore.is_none()
-                        || (c.water_mu < SHALLOW_MAX_MU
-                            && genuine_bank
-                            && shore.is_some_and(|(_, dry)| !dry))
-                    {
+                    if shore.is_none() || (genuine_bank && shore.is_some_and(|(_, dry)| !dry)) {
                         shore = Some((face, genuine_bank));
                     }
                 }
@@ -136,14 +132,10 @@ pub fn append_waves(
             let pulse = (std::f32::consts::PI * cycle).sin().max(0.0);
             let tile = [origin[0] + x as f32 * pitch, origin[1] + y as f32 * pitch];
             if let Some((face, genuine_bank)) = shore {
-                if genuine_bank
-                    && c.water_mu < SHALLOW_MAX_MU
-                    && pitch >= SHALLOW_ARC_PITCH
-                    && limit - out.len() >= 3
-                {
-                    // At close zoom the same marked face on adjacent shallow
-                    // cells can share a crest seam. The fallback stays the
-                    // old independent taper at isolated pools and corners.
+                if genuine_bank && pitch >= SHALLOW_ARC_PITCH && limit - out.len() >= 3 {
+                    // A shallow breaker can reach the neighboring deeper
+                    // pocket without cracking at the tile or depth boundary.
+                    // Both sides agree on the selected dry face and rule.
                     let horizontal = matches!(face, Face::North | Face::South);
                     let (tx, ty) = if horizontal { (1, 0) } else { (0, 1) };
                     let matched = [-1, 1].map(|offset| {
@@ -151,16 +143,15 @@ pub fn append_waves(
                             return false;
                         }
                         let (nx, ny) = (x + offset * tx, y + offset * ty);
-                        at(nx, ny).is_some_and(|c| liquid(c) && c.water_mu < SHALLOW_MAX_MU)
-                            && CARDINALS.iter().find_map(|&(side, dx, dy)| {
-                                at(nx + dx, ny + dy)
-                                    .filter(|&bank| {
-                                        clear(bank)
-                                            && bank.water_mu == 0
-                                            && bank.material.is_solid()
-                                    })
-                                    .map(|_| side)
-                            }) == Some(face)
+                        at(nx, ny).is_some_and(|n| {
+                            liquid(n) && c.water_mu.min(n.water_mu) < SHALLOW_MAX_MU
+                        }) && CARDINALS.iter().find_map(|&(side, dx, dy)| {
+                            at(nx + dx, ny + dy)
+                                .filter(|&bank| {
+                                    clear(bank) && bank.water_mu == 0 && bank.material.is_solid()
+                                })
+                                .map(|_| side)
+                        }) == Some(face)
                     });
                     if matched.into_iter().any(|m| m) {
                         let normal = if horizontal { y } else { x };
@@ -177,10 +168,12 @@ pub fn append_waves(
                             origin[1] + (y + 1) as f32 * pitch,
                         ];
                         stitched_crest(out, pane, [tile, far], face, matched, tangent, phase);
-                    } else {
-                        shallow_arc(out, pane, tile, pitch, face, c.water_mu, cycle, key);
+                        continue;
                     }
-                    continue;
+                    if c.water_mu < SHALLOW_MAX_MU {
+                        shallow_arc(out, pane, tile, pitch, face, c.water_mu, cycle, key);
+                        continue;
+                    }
                 }
                 // The contact strip stays wholly inside the sampled liquid.
                 let thin = (0.054 + 0.035 * deep).max(0.75 / pitch);
@@ -552,6 +545,54 @@ mod tests {
             .iter()
             .chain(&gap)
             .all(|q| q.flags == 0 && q.y0 >= north && q.y1 <= north + pitch));
+    }
+
+    #[test]
+    fn mixed_depth_breaker_shares_exact_edge_but_never_crosses_a_frozen_pocket() {
+        use eidolith::entropy::EntropyMaterial;
+        let mut cam = Camera::fit(32, PANE);
+        cam.zoom_at(32, PANE, [249.7, 201.3], 1.13);
+        cam.pan(32, PANE, [11.73, -13.41]);
+        let origin = cam.origin(PANE);
+        let pitch = cam.pitch();
+        let seam = origin[0] + 16.0 * pitch;
+        let north = origin[1] + 12.0 * pitch;
+        let render = |phase, freeze| {
+            collect(cam, phase, |x, y| {
+                let depth = match (x, y) {
+                    (15, 12) => 82,
+                    (16, 12) => 760,
+                    _ => 0,
+                };
+                Some(EntropyCell {
+                    material: EntropyMaterial::Sand,
+                    water_mu: depth,
+                    ice_mu: u32::from(freeze && x == 16 && y == 12),
+                    ..EntropyCell::default()
+                })
+            })
+        };
+        let shared = |quads: &[LumenQuadInstance]| {
+            let left = quads.iter().find(|q| q.x1 == seam)?;
+            let right = quads.iter().find(|q| q.x0 == seam)?;
+            (left.y0 == right.y0 && left.y1 == right.y1 && left.ta == right.ta).then_some(*left)
+        };
+        let live = render(0.4, false);
+        let moved = render(0.8, false);
+        assert_eq!(live.len(), 6);
+        assert_eq!(moved.len(), 6);
+        let a = shared(&live).expect("shallow/deep join");
+        let b = shared(&moved).expect("moving shallow/deep join");
+        assert_ne!(a.y0, b.y0);
+        assert!(live.iter().chain(&moved).all(|q| q.flags == 0
+            && q.y0 >= north
+            && q.y1 <= north + pitch
+            && q.x0 >= seam - pitch
+            && q.x1 <= seam + pitch));
+        let iced = render(0.4, true);
+        assert_eq!(iced.len(), 3);
+        assert!(iced.iter().all(|q| q.x1 <= seam));
+        assert!(shared(&iced).is_none());
     }
 
     #[test]
