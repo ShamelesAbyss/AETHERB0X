@@ -20,6 +20,13 @@ FIRST = "cefec50717fcb167025de9c95b9efec8e8c12a44"
 RISE = "2c354cc86b1c4199a9fa33df327e1789129d5b76"
 PANDAEMONIUM = "862c8f57848772b2709945793cc519f623bc3754"
 DOMINION = "759e3a023deab0ccf7d36a97e05ba4529e799cc1"
+WORLDFORGE = "d85ca04a971dee259cc695bbef791437de6541e5"
+# Shattered Seas 9182, 64x64, independent founders, eight steps. Verified on
+# the released Worldforge host as well as on the candidate with a cold reopen.
+ATLAS_SAVE = "241795e86b944778ee0c326950fbb1ef1c60cc773c48d6f90983cf3bdb016116"
+ATLAS_CENSUS = ("tick=8 people=21 homes=4 sites=0 towns=4 realms=4 food=113 fields=4 "
+                "roads=17 caravans=0 ships=0 wars=0 births=0 losses=0 contacts=1 "
+                "trades=0 declarations=0 armies=0 orders=0 returns=0")
 FIRST_APK = "49b588ede19dec449563c889ddf6889f8ca9152ab1f8b549700d40b1a14af96a"
 APP = Path(__file__).resolve().parents[1]
 SHA = r"[a-f0-9]{40}"
@@ -124,7 +131,7 @@ def check_guest(z, revision, previous, old_code, code):
         check(z.getinfo(shot + ".png").file_size > 0, "Missing Android screenshot")
 
     def receipt(phase, key):
-        folder = "upgrade" if phase == "baseline" else phase
+        folder = "upgrade" if phase in ("dominion", "baseline") else phase
         lines = read(f"{folder}/{phase}.txt").splitlines()
         prefix = "INSTRUMENTATION_RESULT: "
         check(prefix + "result=OMNI_PASS " + phase in lines and "INSTRUMENTATION_CODE: -1" in lines,
@@ -140,6 +147,12 @@ def check_guest(z, revision, previous, old_code, code):
             check(re.fullmatch(r"0|[1-9][0-9]{0,19}", seed) and int(seed) < 2**64,
                   "Malformed unsigned atlas seed")
             return strict(field(key), HASH), int(strict(field("saved_tick"), ID)), seed
+        if key == "atlas_save":
+            check(field("atlas_seed") == "9182" and field("atlas_tick") == "8",
+                  "Incorrect Worldforge upgrade fixture")
+            check((field(key), field("atlas_census")) == (ATLAS_SAVE, ATLAS_CENSUS),
+                  "Worldforge upgrade journal or census diverged from the released host")
+            return field(key)
         if key == "frontier":
             census = field("frontier_census")
             fields = ("tick people homes sites towns realms food fields roads caravans ships wars "
@@ -157,15 +170,15 @@ def check_guest(z, revision, previous, old_code, code):
     check(old == receipt("upgrade", "legacy") and new == receipt("unfolded", "watershed"),
           "Journal or tick changed after replacement or wide reopen")
     result = {"legacyTick": old[1], "watershedTick": new[1]}
-    if code == 10:
+    if code in (10, 11):
         portrait = receipt("journey", "worldforge")
         wide = receipt("unfolded", "worldforge")
         check(portrait[:2] == wide[:2] == new and new[0] != old[0],
               "Reused fixture or incorrect Worldforge reopen")
         check(portrait[2] != wide[2], "Repeated fixed atlas opening")
         result.update(worldforgeTick=new[1], worldforgeSha256=new[0])
-    if code in (8, 9, 10):
-        expected = {8: (RISE, 7), 9: (PANDAEMONIUM, 8), 10: (DOMINION, 9)}[code]
+    if code in (8, 9, 10, 11):
+        expected = {8: (RISE, 7), 9: (PANDAEMONIUM, 8), 10: (DOMINION, 9), 11: (WORLDFORGE, 10)}[code]
         check((previous, old_code) == expected, "Wrong production baseline for the Frontier upgrade")
         for phase in ("baseline", "upgrade"):
             check(z.getinfo(f"upgrade/{phase}-frontier.png").file_size > 0, "Missing Frontier screenshot")
@@ -173,6 +186,19 @@ def check_guest(z, revision, previous, old_code, code):
         check(original == receipt("upgrade", "frontier") and original[0] not in (old[0], new[0]),
               "Frontier journal or census changed, or fixture reused")
         result.update(frontierTick=8, frontierSha256=original[0], frontierCensus=original[1])
+        if code == 11:
+            # The legacy picker was retired in Worldforge. Require witnesses
+            # from the original writer, then both in-place upgrades.
+            check(len(source) >= 3 and source[2].split()[:1] == [DOMINION],
+                  "The historical writer must be the published Dominion source")
+            check(receipt("dominion", "legacy") == old and receipt("dominion", "frontier") == original,
+                  "Dominion saves changed on the first upgrade")
+            for phase in ("baseline", "upgrade"):
+                check(z.getinfo(f"upgrade/{phase}-atlas.png").file_size > 0, "Missing atlas save screenshot")
+                check(receipt(phase, "atlas_save") not in (old[0], original[0], new[0]),
+                      "A different world was substituted for the Worldforge save")
+            result.update(atlasSeed=9182, atlasTick=8, atlasSha256=ATLAS_SAVE, atlasCensus=ATLAS_CENSUS,
+                          historicalWriter=DOMINION)
     return result
 
 
