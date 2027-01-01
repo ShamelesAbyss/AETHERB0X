@@ -2,19 +2,20 @@
 
 A standalone, original god-sandbox prototype on EIDOLITH v0.8.0 ETHELIA. This checkout adds only the opt-in app. No existing engine workspaces, native targets, save codecs or release tags are changed.
 
-## Android v0.2.0: Living Kingdoms
+## Android v0.2.1: World Creation Fix
 
 The next signed ARM64 build requires Android 8.0 (API 26) or newer and
 Vulkan. It uses the same package as v0.1.0; Preview 1 remains separate.
 
-Try **World → New world or starter scenario → Starter worlds → Three Hearths**
+Try **World → Starter worlds → Three Hearths**
 for the new civilization and god-power rules. Start paused, fit the whole
 map from **World**, then pinch in to inspect a settlement. Existing v0.1.0
 worlds keep their legacy rules. **World** also offers portable world backup
 export and import into a separate slot. Import never opens or replaces the
 current world.
 
-See [the release notes](RELEASE_NOTES_v0.2.0.md) for changes and limits.
+See [the v0.2.1 fix notes](RELEASE_NOTES_v0.2.1.md) and
+[the Living Kingdoms notes](RELEASE_NOTES_v0.2.0.md) for changes and limits.
 Full six-milestone parity, long-running 256×256 worlds, and physical foldable
 performance remain unqualified.
 

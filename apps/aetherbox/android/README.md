@@ -223,3 +223,12 @@ then writes a separate Realm Shelf entry. Use **Load saved world** to open
 that copy. The current world and existing slots are not overwritten. Larger
 or older worlds may take longer to validate; private checkpoint data is not
 accepted, and the existing replay limits still apply.
+
+### World creation bridge regression
+
+Run `python3 apps/aetherbox/android/tests/test_jni_new_world.py` from the
+repository root with a C++17 compiler. This compiles the production JNI
+new-world entry with owner/renderer doubles. It checks that flagged regular
+worlds and Three Hearths reach the Rust owner unchanged, and refuses invalid
+requests and failed atlas uploads without replacing the active world. Rust
+host tests exercise actual creation; this check is not an Android device run.
