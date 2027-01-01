@@ -116,7 +116,109 @@ public final class DurableCheckpointPairProbe {
         catch(IOException expected) {}
     }
     interface Throwing { void run() throws IOException; }
+    static final String NATIVE_TEST =
+            "journal::local_segment::closed_file_fixture::native_als_checkpoint_witness";
+    static boolean nativeReopen(Path binary, Path scratch, long generation, byte[] body) throws IOException {
+        if ((generation != 0 && generation != 1) || body.length <= 0 || body.length > MAX)
+            return false;
+        Path in=Files.createTempFile(scratch,".native-",".in");
+        Path out=null;
+        Process child=null;
+        try {
+            out=Files.createTempFile(scratch,".native-",".out");
+            Files.write(in,body,StandardOpenOption.TRUNCATE_EXISTING);
+            ProcessBuilder pb=new ProcessBuilder(binary.toString(),"--exact",NATIVE_TEST,"--ignored","--nocapture");
+            pb.environment().remove("AETHER_M6_WITNESS_EXPORT");
+            pb.environment().put("AETHER_M6_NATIVE_WITNESS",Long.toString(generation));
+            pb.redirectInput(in.toFile()).redirectOutput(out.toFile())
+                    .redirectError(ProcessBuilder.Redirect.DISCARD);
+            child=pb.start();
+            if(!child.waitFor(30,java.util.concurrent.TimeUnit.SECONDS) || child.exitValue()!=0)
+                return false;
+            if(Files.size(out)>8192)return false;
+            String marker="AETHER_M6_NATIVE_ACCEPTED_"+generation;
+            return Files.readString(out).lines().anyMatch(marker::equals);
+        } catch(InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
+        } finally {
+            if(child!=null&&child.isAlive())child.destroyForcibly();
+            Files.deleteIfExists(in);
+            if(out!=null)Files.deleteIfExists(out);
+        }
+    }
+
+    // Existing ALS CRC is incidental framing, not authenticity. Mutating it
+    // here lets native reject bad command evidence behind a valid JVM MAC.
+    static void fixNativeCrc(byte[] bytes) {
+        java.util.zip.CRC32 crc=new java.util.zip.CRC32();
+        crc.update(bytes,0,bytes.length-4);
+        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(bytes.length-4,(int)crc.getValue());
+    }
+    static byte[] nativeInput(Path path) throws IOException {
+        try(InputStream in=Files.newInputStream(path,LinkOption.NOFOLLOW_LINKS)) {
+            byte[] data=in.readNBytes(MAX+1);
+            if(data.length<48 || data.length>MAX)throw new IOException("native fixture bounds");
+            return data;
+        }
+    }
+    static void nativePair(Path binaryArg, Path exported) throws Exception {
+        Path binary=binaryArg.toRealPath();
+        if(!Files.isRegularFile(binary)||!Files.isExecutable(binary))throw new IOException("test binary unavailable");
+        byte[] zero=nativeInput(exported.resolve("generation0.als"));
+        byte[] one=nativeInput(exported.resolve("generation1.als"));
+        Path dir=Files.createTempDirectory("aether-m6-native-test-");
+        try {
+            byte[] realm=new byte[32], profile=new byte[32];
+            realm[0]=7; profile[0]=2;
+            // Ephemeral test-run key never leaves this JVM or enters the fixture.
+            KeyGenerator generator=KeyGenerator.getInstance("HmacSHA256");
+            generator.init(256);
+            SecretKey ephemeral=generator.generateKey();
+            Pair p=new Pair(dir,new Binding(UUID.randomUUID(),realm,profile),ephemeral,
+                    (gen,body)->nativeReopen(binary,dir,gen,body));
+
+            byte[] badActor=zero.clone();
+            ByteBuffer als=ByteBuffer.wrap(badActor).order(ByteOrder.LITTLE_ENDIAN);
+            int actorIdAt=43+als.getInt(35)+32+1; // first fixed ALS1 row is actual Spawn receipt
+            if(actorIdAt<43 || actorIdAt+8L>badActor.length-4
+                    || badActor[3]!='1' || badActor[actorIdAt-1]!=2)
+                throw new IOException("native Spawn receipt absent");
+            als.putLong(actorIdAt,Math.addExact(als.getLong(actorIdAt),1));
+            fixNativeCrc(badActor);
+            expectFailure(()->p.publish(0,badActor,NONE));
+            demand(p.newest().isEmpty());
+            p.publish(0,zero,NONE);
+            p.publish(1,one,NONE);
+            demand(Arrays.equals(p.newest().orElseThrow().bytes(),one));
+
+            byte[] wrongPreset=one.clone();
+            wrongPreset[14]=1; // Archipelago disagrees with the trusted native BoxWorld descriptor
+            fixNativeCrc(wrongPreset);
+            byte[] header=p.header(1,wrongPreset.length);
+            try(OutputStream out=Files.newOutputStream(p.slot(1),StandardOpenOption.TRUNCATE_EXISTING)) {
+                out.write(header); out.write(wrongPreset); out.write(p.tag(header,wrongPreset));
+            }
+            demand(p.verify(1).isEmpty()); // valid HMAC, native witness refuses
+            demand(Arrays.equals(p.newest().orElseThrow().bytes(),zero));
+
+            p.publish(1,one,NONE);
+            Files.write(p.slot(1),new byte[]{1,2,3},StandardOpenOption.TRUNCATE_EXISTING);
+            demand(Arrays.equals(p.newest().orElseThrow().bytes(),zero));
+            System.out.println("PASS native 4099/4102 witness; exact A/B publish, authentic native refusal, and torn-newest fallback");
+        } finally {
+            try(var list=Files.list(dir)) { for(Path p:list.toList())Files.delete(p); }
+            Files.delete(dir);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        if(args.length==3 && args[0].equals("--native")){
+            nativePair(Path.of(args[1]),Path.of(args[2]));
+            return;
+        }
+        if(args.length!=0)throw new IllegalArgumentException("usage: [--native RUST_LIB_TEST FIXTURE_DIRECTORY]");
         Path dir=Files.createTempDirectory("aether-m6-test-");
         try {
             byte[] realm=new byte[32], profile=new byte[32];

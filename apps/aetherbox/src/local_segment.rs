@@ -708,6 +708,42 @@ mod closed_file_fixture {
     }
 
     #[test]
+    #[ignore = "test-only child stdin verifier for the JVM A/B pair probe"]
+    fn native_als_checkpoint_witness() {
+        let generation = match std::env::var("AETHER_M6_NATIVE_WITNESS").as_deref() {
+            Ok("0") => 0,
+            Ok("1") => 1,
+            _ => panic!("native witness requires an independently staged generation"),
+        };
+        let expected = Expected {
+            side: 128,
+            ruleset: Ruleset::V020,
+            seed: 4507,
+            preset: Preset::BoxWorld,
+            generation,
+        };
+        let mut bytes = Vec::new();
+        std::io::stdin()
+            .lock()
+            .take(MAX_FILE as u64 + 1)
+            .read_to_end(&mut bytes)
+            .unwrap();
+        let owner = recover_frame(&bytes, expected).expect("native bounded ALS reopen refused");
+        assert_eq!(
+            owner.stats().tick,
+            if generation == 0 { 4099 } else { 4102 }
+        );
+        assert_eq!(
+            owner.world().cell(127, 127).unwrap().material,
+            EntropyMaterial::Stone
+        );
+        assert_eq!(fixture_frame(&owner).unwrap(), bytes);
+        // Java also requires the successful exit; a stale binary/filter
+        // running zero tests can never issue this exact acceptance marker.
+        println!("\nAETHER_M6_NATIVE_ACCEPTED_{generation}");
+    }
+
+    #[test]
     #[ignore = "long native qualification: real 128 square world to 4096 plus two disk generations"]
     fn modern_128_rolls_a_closed_anchor_past_4096_without_extending_portable_abj() {
         use crate::{bestiary::Kind, calamity_tape::CalamityTape, journal::Journal};
@@ -817,6 +853,14 @@ mod closed_file_fixture {
             rolling.world().canonical_bytes().unwrap()
         );
         let g1 = fixture_frame(&cold).unwrap();
+        if let Some(dir) = std::env::var_os("AETHER_M6_WITNESS_EXPORT") {
+            let dir = Path::new(&dir);
+            assert!(dir.is_dir());
+            // Optional test artifacts are only written in a caller-owned
+            // scratch directory; create_new never overwrites any file.
+            closed_file(&dir.join("generation0.als"), &g0);
+            closed_file(&dir.join("generation1.als"), &g1);
+        }
         closed_file(&one, &g1);
         let checkpoint1 = cold.world().canonical_bytes().unwrap();
         let gen1 = Expected {
