@@ -253,3 +253,94 @@ fn record(frontier: bool) -> std::io::Result<()> {
     }
     record.flush()
 }
+
+/// Exercise a real growing world, without adding any residents for the test.
+/// The HUD must remain present and identical across all camera scales on one
+/// orientation, even where the renderer has to thin out incidental scenery.
+#[test]
+#[ignore = "long Android-host street density and HUD budget measurement"]
+fn frontier_stress() {
+    let p = ab_android_create_sized(9181, 0x709, false, 64);
+    assert!(!p.is_null());
+    struct Owner(*mut Host);
+    impl Drop for Owner {
+        fn drop(&mut self) {
+            // SAFETY: this test owns the live handle and never moves it to another thread.
+            unsafe { ab_android_destroy(self.0) }
+        }
+    }
+    let _owner = Owner(p);
+    // SAFETY: exclusive access on the creating thread, with no overlapping ABI calls.
+    let host = unsafe { &mut *p };
+    let world = &mut host.world;
+    let ui = &mut host.ui;
+    let atlas = &host.atlas;
+    let mut most = 0;
+    let mut peak = 0;
+    let mut min_hud = MAX_QUADS;
+    for tick in 0..=1300 {
+        if tick != 0 {
+            host.journal.advance(world).unwrap();
+        }
+        if tick % 64 != 0 && tick != 1300 {
+            continue;
+        }
+        most = most.max(
+            world
+                .civilizations()
+                .workers()
+                .iter()
+                .filter(|w| w.hp > 0)
+                .count(),
+        );
+        if most < 1500 && !matches!(tick, 0 | 256 | 512 | 768 | 1024 | 1300) {
+            continue;
+        }
+        let before = world.canonical_bytes().unwrap();
+        println!("{}", census::summary(world));
+        for pane in [[864, 1728], [1728, 864]] {
+            let mut tail = None;
+            for span in [64., 26., 9., 4.] {
+                let mut camera = Camera::explore(64, pane);
+                camera.focus(64, pane, [31, 31], Some(span));
+                ui.observe(true);
+                let at = Instant::now();
+                let world_only = ui.frame_at_progress(world, atlas, camera, pane, 1.);
+                let elapsed = at.elapsed();
+                ui.observe(false);
+                let full = ui.frame_at_progress(world, atlas, camera, pane, 1.);
+                assert!(
+                    full.starts_with(&world_only),
+                    "lost world packets at {tick}"
+                );
+                assert!(world_only.len() <= MAX_QUADS - 2000 && full.len() < MAX_QUADS);
+                let hud = &full[world_only.len()..];
+                assert!(!hud.is_empty(), "missing compact HUD");
+                assert_eq!(
+                    tail.get_or_insert_with(|| hud.to_vec()).as_slice(),
+                    hud,
+                    "HUD changed with zoom"
+                );
+                assert!(full.iter().all(|q| q.x0 >= 0.
+                    && q.y0 >= 0.
+                    && q.x0 < q.x1
+                    && q.y0 < q.y1
+                    && q.x1 <= f32::from(pane[0])
+                    && q.y1 <= f32::from(pane[1])));
+                peak = peak.max(full.len());
+                min_hud = min_hud.min(hud.len());
+                println!(
+                    "pane={pane:?} span={span} world={} hud={} host_packet_elapsed={elapsed:?}",
+                    world_only.len(),
+                    hud.len()
+                );
+            }
+        }
+        assert_eq!(before, world.canonical_bytes().unwrap());
+        if most >= 1500 {
+            break;
+        }
+    }
+    println!("peak_live={most} peak_total_packets={peak} min_hud_packets={min_hud}");
+    assert!(most >= 1000, "insufficient residents for the density probe");
+}
