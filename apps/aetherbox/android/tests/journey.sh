@@ -75,21 +75,19 @@ finish() {
 trap finish EXIT
 adb -s "$serial" logcat -v threadtime -s EIDOLITH-LUMEN:I AndroidRuntime:E Vulkan:E libc:F ActivityManager:W >"$out/guest.log" &
 log_job=$!
-# Settle System UI before the first resize and keep touch hit targets
-# stable while dialogs open. These settings only affect the named AVD.
+# Start in portrait at boot. Resizing a busy launcher twice during first
+# boot caused persistent Quickstep ANRs on some two-core runners.
 for scale in animator_duration_scale transition_animation_scale window_animation_scale; do
   device shell settings put global "$scale" 0
 done
 device shell settings put secure immersive_mode_confirmations confirmed
 device shell wm dismiss-keyguard
-sleep 10
-device shell wm size 864x1728
-device shell wm density 320
-# Give the stock launcher time to finish relayout before the first launch.
+device shell wm size | tr -d '\r' | grep -Fx 'Physical size: 864x1728'
+device shell wm density | tr -d '\r' | grep -Fx 'Physical density: 320'
 sleep 12
 timeout 360s bash "$instr/run-upgrade.sh" "$tests" "$out/upgrade" | tee "$out/upgrade.log"
 device shell dumpsys package "$package" >"$out/installed.txt"
-grep -Eq 'versionCode=5([[:space:]]|$)' "$out/installed.txt"
+grep -Eq 'versionCode=6([[:space:]]|$)' "$out/installed.txt"
 
 # One uncut guest recording across live inputs. Do not replace failed video
 # with a slideshow of the independently collected screenshots.
@@ -131,7 +129,8 @@ if stream.get("codec_name") != "h264" or float(stream.get("duration", 0)) < 25:
 required = {
     "upgrade": {"baseline-saved", "upgrade-restored", "upgrade-towns"},
     "journey": {"preview", "valley", "close", "pan", "raised", "annals", "journey-playing",
-                "following", "observe", "saved", "favorite-reopened", "towns", "people", "family"},
+                "following", "observe", "saved", "favorite-reopened", "towns", "people", "family",
+                "town-history", "life-story", "family-trail", "family-loom"},
     "unfolded": {"wide-reopened", "wide-following", "wide-annals"},
 }
 for phase, expected in required.items():
@@ -151,5 +150,5 @@ for phase, expected in required.items():
         raise SystemExit(f"{phase} capture never changed")
     print(f"{phase} verified {len(frames)} guest screenshots")
 PY
-echo "AETHERB0X_EMULATOR_PASS api=35 abi=x86_64 upgrade=4-5 journey=portrait reopen=unfolded" |
+echo "AETHERB0X_EMULATOR_PASS api=35 abi=x86_64 upgrade=5-6 journey=portrait reopen=unfolded" |
   tee "$out/result.txt"
