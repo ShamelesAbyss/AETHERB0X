@@ -15,7 +15,7 @@ public final class FirstLightHintTest {
             assert FirstLightHint.statusLine(original).equals(original);
         }
         String welcome = FirstLightHint.WELCOME;
-        assert welcome.contains("Press Play");
+        assert welcome.contains("Press Play") && !welcome.contains("First Light");
         assert FirstLightHint.afterPlayback(welcome, false).equals(welcome);
         String started = FirstLightHint.afterPlayback(welcome, true);
         assert started.contains("Find & follow") && !started.contains("Press Play");
@@ -34,6 +34,6 @@ public final class FirstLightHintTest {
             assert FirstLightHint.afterPlayback(note, true).equals(note);
             assert FirstLightHint.afterPlayback(note, false).equals(note);
         }
-        System.out.println("First Light welcome, Play, Pause, resume and other notices passed.");
+        System.out.println("Worldforge welcome, Play, Pause, resume and other notices passed.");
     }
 }

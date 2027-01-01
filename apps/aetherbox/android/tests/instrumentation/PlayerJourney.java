@@ -34,6 +34,8 @@ import java.util.zip.CRC32;
  */
 public final class PlayerJourney extends Instrumentation {
     private static final String APP = "com.shamelessabyss.aetherbox";
+    private static final String FORGE_TEXT="13762283057876645407";
+    private static final long FORGE_SEED=Long.parseUnsignedLong(FORGE_TEXT);
     private String phase, stage, fixture;
     private UiAutomation ui;
     private final Bundle results = new Bundle();
@@ -65,7 +67,7 @@ public final class PlayerJourney extends Instrumentation {
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             Activity screen = startActivitySync(intent);
             check(screen != null, "No activity");
-            ready();
+            if(prior)ready();else atlasReady();
             switch (phase) {
                 case "baseline": baseline(); break;
                 case "upgrade": upgrade(); break;
@@ -345,13 +347,24 @@ public final class PlayerJourney extends Instrumentation {
         }while(now()<deadline);
         throw new AssertionError("Unstable "+label+" in "+context);
     }
-    private void load(String name) {
-        press("World");press("Load saved world");click(node("+"+name));
-        expect("Load this checkpoint?");
-        // Android can expose a dialog through accessibility before the
-        // window finishes laying out. Never tap a stale positive-button
-        // rectangle. Confirm the active window and hit target twice.
-        AccessibilityNodeInfo confirm=settledTarget("+Load this checkpoint?","=Load",true);
+    private void load(String seed) {
+        boolean cold=scan(ui.getRootInActiveWindow(),"=Worldforge atlas")!=null;
+        if(cold)press("My Worlds");
+        else {press("World");press("Load saved world");}
+        String match="+Seed "+seed;
+        // Tap the card carrying the exact seed. Multiple Load buttons can
+        // coexist on the visual shelf, including two other upgrade fixtures.
+        AccessibilityNodeInfo card=settledTarget("=My Worlds",match,false);
+        check(s(card.getText()).contains("Seed "+seed),"Wrong saved world");
+        if("journey".equals(phase))shot("atlas-shelf");
+        AccessibilityNodeInfo confirm=card;
+        if(!cold){
+            click(card);
+            confirm=settledTarget("+Load this checkpoint?","=Load",true);
+        }
+        reopen(confirm);
+    }
+    private void reopen(AccessibilityNodeInfo confirm) {
         // Measured up to the first observed status, including input and poll
         // latency. This is an upper bound, not native decode or render time.
         long started=now();
@@ -377,10 +390,8 @@ public final class PlayerJourney extends Instrumentation {
             ByteBuffer b=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
             if(b.getLong(4)!=seed)continue;
             check(found==null,"Ambiguous test slot");
-            boolean frontier=seed==9181 || seed==584;
-            // 584 is created on the previous APK and must retain its old law.
-            // Both fresh 9181 paths (launch and Create) require Independent.
-            int rules=seed==9181?0xa1:seed==584?0x81:1;
+            boolean frontier=seed==FORGE_SEED || seed==9181 || seed==584;
+            int rules=seed==FORGE_SEED?0xa1:seed==9181?0xe1:seed==584?0x81:1;
             check(b.getInt(0)==(frontier?0x464a4241:0x384a4241)
                     &&(bytes[15]&255)==rules,"Wrong rules for seed "+seed+": "+(bytes[15]&255));
             check(b.getShort(12)==64,"Unexpected world side");
@@ -389,13 +400,14 @@ public final class PlayerJourney extends Instrumentation {
             CRC32 crc=new CRC32();crc.update(bytes,0,bytes.length-4);
             check(b.getInt(bytes.length-4)==(int)crc.getValue(),"Save CRC mismatch");
             long tick=b.getLong(16);
-            check(tick>(seed==7433?8:0),"Simulation never advanced");
+            if(seed==9181)check(tick==0 && bytes[14]==6,"Expected a peaceful Watershed opening");
+            else check(tick>(seed==7433?8:0),"Simulation never advanced");
             results.putLong(seed==584?"frontier_tick":"saved_tick",tick);
             if(seed==584) {
                 check(bytes[14]==6 && tick==8,"Expected the original Watershed 584 at tick eight");
             }
-            if(seed==9181) {
-                check(bytes[14]==6,"Expected Watershed");
+            if(seed==FORGE_SEED) {
+                check(bytes[14]==7,"Expected Shattered Seas");
                 if(phase.startsWith("checkpoint-")){
                     check(tick==8,"Expected exactly eight ordinary steps");
                 }else{
@@ -467,12 +479,13 @@ public final class PlayerJourney extends Instrumentation {
             check(fixture.isEmpty(),"Expected a fresh run");
             File[] files=new File(getTargetContext().getFilesDir(),"aetherbox-realms").listFiles();
             check(files==null||files.length==0,"Fresh shelf required");
+            createTestChart(false);
             for(int i=0;i<8;i++){
                 press("Menu");press("Step one tick");
             }
             save();
         }
-        byte[] journal=saveBytes(9181);
+        byte[] journal=saveBytes(FORGE_SEED);
         File cache=checkpointFile(journal);
         if(!first){
             byte[] damaged=null;
@@ -490,7 +503,7 @@ public final class PlayerJourney extends Instrumentation {
                 }
                 damaged=checkpointTag(cache);
             }
-            load("Watershed · 9181");
+            load(FORGE_TEXT);
             String path=results.getString("restore_path");
             check((fallback?"replay":"checkpoint").equals(path),"Unexpected restore path "+path);
             if(fallback){
@@ -501,7 +514,7 @@ public final class PlayerJourney extends Instrumentation {
                 checkpointFile(journal);
             }
         }
-        check(Arrays.equals(journal,saveBytes(9181)),"The journal changed while opening");
+        check(Arrays.equals(journal,saveBytes(FORGE_SEED)),"The journal changed while opening");
         press("World");press("Observe fullscreen");
         node("=Play");
         check(observeTick("checkpoint_census")==8,"Wrong restored tick");
@@ -511,10 +524,10 @@ public final class PlayerJourney extends Instrumentation {
 
     private void privateWorld() throws Exception {
         results.putInt("checkpoint_pid",android.os.Process.myPid());
-        byte[] original=saveBytes(9181);
+        byte[] original=saveBytes(FORGE_SEED);
         checkpointFile(original);
         if("checkpoint-private".equals(phase)){
-            load("Watershed · 9181");
+            load(FORGE_TEXT);
             press("World");press("Private worlds…");press("Create copy");
             expect("Private copy created · Tick 8");ready();
             // Establish the second side, then pass the 32-tick compaction
@@ -529,8 +542,8 @@ public final class PlayerJourney extends Instrumentation {
             press("World");press("Export world backup…");
             expect("Private worlds stay on this installation");press("OK");
         }else{
-            press("World");press("Private worlds…");press("Load private");
-            click(node("+Seed 9181 · Tick 42"));
+            press("My Worlds");press("Load private world");
+            click(node("+Seed "+FORGE_TEXT+" · Tick 42"));
             expect("Open private world?");
             AccessibilityNodeInfo confirm=node("=Open");
             long started=now();
@@ -541,7 +554,7 @@ public final class PlayerJourney extends Instrumentation {
             results.putLong("load_to_vulkan_ms",now()-started);
             results.putString("restore_path","private");
         }
-        check(Arrays.equals(original,saveBytes(9181)),"Portable source changed in private world");
+        check(Arrays.equals(original,saveBytes(FORGE_SEED)),"Portable source changed in private world");
         press("World");press("Observe fullscreen");
         node("=Play");
         check(observeTick("private_census")==42,"Incorrect private tick");
@@ -563,7 +576,7 @@ public final class PlayerJourney extends Instrumentation {
         play();save();
         results.putString("legacy",digest(saveBytes(7433)));
         shot("baseline-saved");
-        // A distinct seed keeps the later editable 9181 journal unambiguous.
+        // The previous APK alone still has these legacy creation routes.
         press("World");press("New world");
         expect("Watershed terrain, 64 tiles across");
         setSeed("9181","584");waitMs(650);
@@ -589,7 +602,7 @@ public final class PlayerJourney extends Instrumentation {
 
     private void upgrade() throws Exception {
         byte[] old=saveBytes(7433);
-        load("Box World · 7433");
+        load("7433");
         inspectPixels(map());shot("upgrade-restored");
         press("Menu");press("Chronicle");expect("founded");
         press("Towns");expect("Verdant");expect("Emberborn");expect("Stonekin");
@@ -598,7 +611,7 @@ public final class PlayerJourney extends Instrumentation {
         check(Arrays.equals(old,saveBytes(7433)),"Upgrade modified the original save");
         results.putString("legacy",digest(old));
         byte[] frontier=saveBytes(584);
-        load("Watershed · 584");
+        load("584");
         frontierWitness(frontier);
         check(Arrays.equals(old,saveBytes(7433)),"Frontier load modified Three Hearths");
     }
@@ -638,8 +651,9 @@ public final class PlayerJourney extends Instrumentation {
         node("=Play");
         check(observeTick("initial_census")==0,"Opening world was not paused at creation");
         String initial=results.getString("initial_census");
-        check(censusField(initial,"people")==20 && censusField(initial,"towns")==4
-                && censusField(initial,"realms")==4,"Unexpected starting population: "+initial);
+        long towns=censusField(initial,"towns");
+        check(towns>=4 && censusField(initial,"people")>=towns
+                && censusField(initial,"realms")==towns,"Missing independent founders: "+initial);
         int[] before=inspectPixels(board);
         press("Play");expect("Pause simulation");
         long deadline=now()+30_000;
@@ -662,32 +676,88 @@ public final class PlayerJourney extends Instrumentation {
         ready();
     }
 
-    // Opt-in on the candidate only. The old build has no Everbloom row.
-    private void everbloom() {
-        openStarter("Everbloom");
-        expect("Watershed · Seed 9181");
-        node("=Shuffle");node("=Cancel");
-        shot("everbloom-invitation");
-        click(settledTarget("=Everbloom","=Start paused",true));
-        expect("Everbloom · paused · Seed 9181 · Play to watch the harvest");
+    private AccessibilityNodeInfo atlasReady() {
+        node("=Worldforge atlas");
+        long deadline=now()+30000;
+        do {
+            AccessibilityNodeInfo root=ui.getRootInActiveWindow();
+            AccessibilityNodeInfo create=scan(root,"=Create");
+            if(create!=null&&create.isEnabled()&&create.isClickable())return create;
+            if(scan(root,"=Retry")!=null)throw new AssertionError("Native preview unavailable");
+            waitMs(140);
+        }while(now()<deadline);
+        throw new AssertionError("No admitted preview");
+    }
+
+    private void enterChart() {
+        click(atlasReady());
         ready();
+    }
+    private String peekSeed() {
+        press("World options");
+        String value=s(node("=World seed").getText());
+        Long.parseUnsignedLong(value);
+        press("World options");
+        atlasReady();
+        return value;
+    }
+    private void createTestChart(boolean witness) {
+        // This seed exercises the unsigned half of the journal range. Select
+        // its family explicitly so no first-launch randomness leaks into QA.
+        atlasReady();
+        press("Shattered Seas");
+        atlasReady();
+        press("World options");
+        String prior=s(node("=World seed").getText());
+        setSeed(prior,FORGE_TEXT);
+        check(!node("=Create").isEnabled(),"Edited seed could create the previous chart");
+        press("Apply seed");
+        atlasReady();
+        check(FORGE_TEXT.equals(s(node("=World seed").getText())),"Seed was truncated");
+        if(witness)shot("atlas-seed");
+        press("World options");
+        atlasReady();
+        inspectPixels(bounds(node("=Worldforge atlas")));
+        if(witness)shot("preview");
+        enterChart();
+    }
+    private void atlasJourney() {
+        stage="atlas first launch";
+        atlasReady();
+        check(scan(ui.getRootInActiveWindow(),"+World map.")==null,"Hidden game was exposed");
+        String first=peekSeed();
+        results.putString("opening_seed",first);
+        int[] before=inspectPixels(bounds(node("=Worldforge atlas")));
+        shot("atlas-opening");
+        press("Shuffle");atlasReady();
+        String second=peekSeed();
+        check(!first.equals(second),"Shuffle repeated the original seed");
+        int[] after=inspectPixels(bounds(node("=Worldforge atlas")));
+        check(!Arrays.equals(before,after),"Shuffle produced no chart change");
+        shot("atlas-shuffle");
+        press("Previous preview");atlasReady();
+        check(first.equals(peekSeed()),"Back did not restore the exact seed");
+        press("Drowned Crown");atlasReady();
+        shot("atlas-crown");
+        enterChart();
+    }
+
+    // Optional historical fixture, imported using the normal Android backup
+    // picker before this phase. The candidate has no legacy starter routes.
+    private void everbloom() throws Exception {
+        byte[] old=saveBytes(9181L);
+        load("9181");
         inspectPixels(map());
         shot("everbloom-paused");
         liveObservation(true);
+        check(Arrays.equals(old,saveBytes(9181L)),"Historic gardens fixture changed");
     }
 
     private void journey() throws Exception {
-        // Observe the untouched opening world first. The independent power,
-        // journal and cold-reopen assertions start from a new world below.
+        atlasJourney();
         liveObservation(false);
         press("World");press("New world");
-        expect("Watershed terrain, 64 tiles across");
-        // Change the editable seed twice to exercise the asynchronous preview.
-        setSeed("9181","4507"); waitMs(580);
-        setSeed("4507","9181"); waitMs(650);
-        expect("Watershed terrain, 64 tiles across");
-        shot("preview");
-        press("Create"); expect("Seed 9181");ready();
+        createTestChart(true);
         Rect r=map();
         int[] before=inspectPixels(r);
         shot("valley");
@@ -750,10 +820,10 @@ public final class PlayerJourney extends Instrumentation {
         shot("observe");
         tap(fullscreen.centerX(),fullscreen.centerY());ready();
         save();
-        byte[] original=saveBytes(9181);
+        byte[] original=saveBytes(FORGE_SEED);
         shot("saved");
-        load("Watershed · 9181");
-        check(Arrays.equals(original,saveBytes(9181)),"Reopen modified the world");
+        load(FORGE_TEXT);
+        check(Arrays.equals(original,saveBytes(FORGE_SEED)),"Reopen modified the world");
         press("Menu");press("Find & follow");expect("★");shot("favorite-reopened");
         press("Close");ready();
         press("Menu");press("Chronicle");press("People");press("Explore families");
@@ -769,8 +839,8 @@ public final class PlayerJourney extends Instrumentation {
         press("Done");expect("Loom ›");ready();
         click(node("+Loom ›"));expect("Family loom");press("Family trail");
         expect("Weave");press("Done");expect("Following ");ready();
-        check(Arrays.equals(original,saveBytes(9181)),"Reading families modified the save");
-        results.putString("watershed",digest(original));
+        check(Arrays.equals(original,saveBytes(FORGE_SEED)),"Reading families modified the save");
+        worldforgeReceipt(original);
     }
 
     private void setSeed(String old,String value) {
@@ -781,9 +851,29 @@ public final class PlayerJourney extends Instrumentation {
         node("="+value);
     }
 
+    private void worldforgeReceipt(byte[] bytes) throws Exception {
+        String sha=digest(bytes);
+        results.putString("worldforge",sha);
+        results.putString("worldforge_seed",FORGE_TEXT);
+        // Historical field retained for the pre-Worldforge release audit.
+        results.putString("watershed",sha);
+    }
+
     private void unfolded() throws Exception {
-        // Check before touching the screen. A later layout can hide a cold
-        // start regression even when accessibility reports both labels.
+        byte[] saved=saveBytes(FORGE_SEED);
+        results.putString("opening_seed",peekSeed());
+        AccessibilityNodeInfo resume=settledTarget("=Worldforge atlas","=Continue",true);
+        Rect chart=bounds(node("=Worldforge atlas"));
+        Rect create=bounds(atlasReady());
+        check(chart.right<=create.left && chart.width()>chart.height()/2,"Expected unfolded side panel");
+        shot("wide-atlas");
+        reopen(resume);
+        // Check the first game surface after a cold launch and Continue.
+        press("World");press("Observe fullscreen");
+        long restored=observeTick("continued_census");
+        check(restored==ByteBuffer.wrap(saved).order(ByteOrder.LITTLE_ENDIAN).getLong(16),"Wrong Continue tick");
+        Rect full=bounds(node("+Observation mode."));
+        tap(full.centerX(),full.centerY());ready();
         Rect board=map(), play=bounds(node("=Play")), watch=bounds(node("=Watch"));
         float density=getTargetContext().getResources().getDisplayMetrics().density;
         int inset=Math.max(0,(board.width()-Math.round(512*density))/2);
@@ -791,15 +881,13 @@ public final class PlayerJourney extends Instrumentation {
                 && play.right<watch.left && play.top==watch.top
                 && Math.min(play.width(),watch.width())>=Math.round(48*density),
                 "Clipped wide toolbar at launch "+play+" / "+watch+" in "+board);
-        byte[] saved=saveBytes(9181);
-        load("Watershed · 9181");
         inspectPixels(map());shot("wide-reopened");
         press("Menu");press("Find & follow");
         click(node("+★"));press("Follow");expect("Following ");ready();
         shot("wide-following");
         press("Menu");press("Chronicle");expect("Terrain raised");
         shot("wide-annals");press("Done");
-        check(Arrays.equals(saved,saveBytes(9181)),"Wide view changed the world");
-        results.putString("watershed",digest(saved));
+        check(Arrays.equals(saved,saveBytes(FORGE_SEED)),"Wide view changed the world");
+        worldforgeReceipt(saved);
     }
 }

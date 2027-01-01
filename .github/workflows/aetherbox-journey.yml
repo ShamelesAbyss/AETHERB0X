@@ -50,7 +50,7 @@ jobs:
           grep -Fx "native-code: 'arm64-v8a'" "$RUNNER_TEMP/identity" || grep -E "^native-code: 'arm64-v8a'[[:space:]]*$" "$RUNNER_TEMP/identity"
           testdir="$RUNNER_TEMP/player/classes"
           jvm_cp="$testdir:$ANDROID_HOME/platforms/android-35/android.jar"
-          tests=(WorldSlotsTest.java tests/{LocalCheckpointStore,RollingShelf,DurableCheckpointPair,ScoreCueMixer,DeferredCue,SoundLevel,FamilyBook,FirstLightHint,FamilyTrail,TradeBook}Test.java)
+          tests=(WorldSlotsTest.java tests/{LocalCheckpointStore,RollingShelf,DurableCheckpointPair,ScoreCueMixer,DeferredCue,SoundLevel,ForgeChart,FamilyBook,FirstLightHint,FamilyTrail,TradeBook}Test.java)
           javac -encoding UTF-8 -classpath "$jvm_cp" -d "$testdir" "${tests[@]}"
           for test in "${tests[@]}"; do
             class="$(basename "$test" .java)"

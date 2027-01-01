@@ -111,10 +111,15 @@ device shell wm size 1024x1000
 device shell wm density 216
 sleep 3
 timeout 300s bash "$instr/run-phase.sh" unfolded "$out/unfolded"
-saved="$(sed -n 's/^INSTRUMENTATION_RESULT: watershed=//p' "$out/journey/journey.txt")"
-reopened="$(sed -n 's/^INSTRUMENTATION_RESULT: watershed=//p' "$out/unfolded/unfolded.txt")"
+saved="$(sed -n 's/^INSTRUMENTATION_RESULT: worldforge=//p' "$out/journey/journey.txt")"
+reopened="$(sed -n 's/^INSTRUMENTATION_RESULT: worldforge=//p' "$out/unfolded/unfolded.txt")"
 [[ "$saved" =~ ^[0-9a-f]{64}$ && "$saved" == "$reopened" ]]
-echo "$saved  Watershed-9181" >"$out/reopened.sha256"
+for phase in journey unfolded; do
+  grep -Fxq "INSTRUMENTATION_RESULT: worldforge_seed=13762283057876645407" "$out/$phase/$phase.txt"
+  # The historical audit receipt is an alias of this same verified save.
+  grep -Fxq "INSTRUMENTATION_RESULT: watershed=$saved" "$out/$phase/$phase.txt"
+done
+echo "$saved  Shattered-Seas-13762283057876645407" >"$out/reopened.sha256"
 grep -Fq 'LUMEN GPU pipeline device ready:' "$out/guest.log"
 ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height,duration \
   -of json "$out/journey.mp4" >"$out/video.json"
@@ -130,13 +135,23 @@ out = Path(sys.argv[1])
 stream, = json.loads((out / "video.json").read_text())["streams"]
 if stream.get("codec_name") != "h264" or float(stream.get("duration", 0)) < 25:
     raise SystemExit("Missing or truncated guest video")
+# Independent cold starts should not fall back to a shared demo seed.
+def read_seed(phase):
+    values = [line.split("=", 1)[1] for line in (out / phase / f"{phase}.txt").read_text().splitlines()
+              if line.startswith("INSTRUMENTATION_RESULT: opening_seed=")]
+    if len(values) != 1 or not values[0].isdigit() or not 0 <= int(values[0]) < 2**64:
+        raise SystemExit("Missing unsigned opening seed")
+    return int(values[0])
+if read_seed("journey") == read_seed("unfolded"):
+    raise SystemExit("Cold launch repeated the previous seed")
 required = {
     "upgrade": {"baseline-saved", "upgrade-restored", "upgrade-towns",
                 "baseline-frontier", "upgrade-frontier"},
-    "journey": {"preview", "valley", "close", "pan", "raised", "annals", "journey-playing",
+    "journey": {"atlas-opening", "atlas-shuffle", "atlas-crown", "atlas-seed", "atlas-shelf",
+                "preview", "valley", "close", "pan", "raised", "annals", "journey-playing",
                 "following", "observe", "observe-live", "saved", "favorite-reopened", "towns", "people", "family",
                 "town-history", "life-story", "family-trail", "family-loom"},
-    "unfolded": {"wide-reopened", "wide-following", "wide-annals"},
+    "unfolded": {"wide-atlas", "wide-reopened", "wide-following", "wide-annals"},
 }
 for phase, expected in required.items():
     frames = sorted((out / phase).glob("*.png"))
