@@ -1770,6 +1770,11 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         });
     }
 
+    private void shelfNotice(String text){
+        if(folioOpen)ui.post(()->{if(!destroyed&&folioOpen)folio.notice(text);});
+        else announce(text);
+    }
+
     void exportWorldBackup() {
         if(pendingDocument!=null||returnedDocument!=null||storagePending||studioOpen
                 ||destroyed||!foreground)return;
@@ -1786,7 +1791,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             if(nativeHost==0||busy||storagePending||studioOpen||destroyed||!foreground
                     ||!resumed||worldRevision!=revision)return;
             final byte[] bytes=WorldSlots.freezePortableBackup(snapshot(nativeHost));
-            if(bytes==null){announce("World backup unavailable");return;}
+            if(bytes==null){shelfNotice("World backup unavailable");return;}
             final DocumentTicket ticket=new DocumentTicket(SAF_WRITE,0,WORLD_BACKUP,revision,bytes);
             ui.post(()->{
                 if(worldRevision==revision&&!studioOpen&&!storagePending)openDocument(ticket);
@@ -1866,7 +1871,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         try{startActivityForResult(chooser,ticket.request);}
         catch(ActivityNotFoundException|SecurityException unavailable){
             pendingDocument=null;
-            work.post(()->announce("Android document chooser unavailable"));
+            work.post(()->shelfNotice("Android document chooser unavailable"));
         }
     }
 
@@ -1901,13 +1906,13 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             final String result=written
                     ?"World backup exported · includes unsaved changes at capture"
                     :"World backup export failed · check the chosen destination";
-            work.post(()->{if(!destroyed)announce(result);});
-        }))work.post(()->{if(!destroyed)announce("World backup export busy · try again");});
+            work.post(()->{if(!destroyed)shelfNotice(result);});
+        }))work.post(()->{if(!destroyed)shelfNotice("World backup export busy · try again");});
     }
 
     private void importWorldBackup(Uri uri,DocumentTicket ticket) {
         if(readingWorldBackup||ticket.world!=worldRevision||recoveringStudioRenderer||studioOpen){
-            work.post(()->{if(!destroyed)announce("World backup import not started · try again");});
+            work.post(()->{if(!destroyed)shelfNotice("World backup import not started · try again");});
             return;
         }
         // The chooser may pause the Activity; bind only after its authorized
@@ -1928,7 +1933,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 if(!storageCurrent(epoch,revision,generation)||storagePending){
                     work.post(()->{
                         if(!destroyed&&foreground&&worldRevision==revision)
-                            announce("Import interrupted · choose the backup again");
+                            shelfNotice("Import interrupted · choose the backup again");
                     });
                     return;
                 }
@@ -1940,7 +1945,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             });
         })){
             readingWorldBackup=false;
-            work.post(()->{if(!destroyed)announce("World backup import busy · try again");});
+            work.post(()->{if(!destroyed)shelfNotice("World backup import busy · try again");});
         }
     }
 
@@ -1959,7 +1964,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 return;
             }
             if(status!=WorldSlots.CheckpointStatus.READY)throw new IOException("Backup shape rejected");
-            announce("Validating world backup · existing saves untouched…");
+            shelfNotice("Validating world backup · existing saves untouched…");
             // Always replay untrusted bytes. Preserve the resulting state only
             // after a canonical round trip. Never install it over the live world.
             final long owner=nativeHost;
@@ -2276,9 +2281,9 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                     dialog.show();
                 });
             }catch(IOException|RuntimeException failure){
-                work.post(()->{if(!destroyed)announce("Private worlds unavailable · saved files unchanged");});
+                work.post(()->{if(!destroyed)shelfNotice("Private worlds unavailable · saved files unchanged");});
             }
-        }))work.post(()->{if(!destroyed)announce("Private shelf busy · try again");});
+        }))work.post(()->{if(!destroyed)shelfNotice("Private shelf busy · try again");});
     }
 
     private interface StorageJob {void run() throws IOException;}

@@ -31,6 +31,7 @@ final class WorldCovers {
     static final class Card {
         final WorldSlots.Entry entry;
         long time;
+        boolean checked;
         Bitmap cover;
         String name,detail;
         Card(WorldSlots.Entry entry){this.entry=entry;this.name=entry.display();this.detail="";}
@@ -78,7 +79,11 @@ final class WorldCovers {
             if(entry.recover)continue;
             try{
                 byte[] journal=slots.read(entry.id).bytes;
-                if(!WorldSlots.isPortableBackup(journal))continue;
+                if(!WorldSlots.continueEligible(journal)){
+                    cards.set(cards.size()-1,new Card(new WorldSlots.Entry(entry.id,entry.label,true)));
+                    continue;
+                }
+                card.checked=true;
                 ByteBuffer head=ByteBuffer.wrap(journal).order(ByteOrder.LITTLE_ENDIAN);
                 int n=head.getShort(12)&65535;
                 String family=WorldSlots.PRESETS[head.get(14)&255];

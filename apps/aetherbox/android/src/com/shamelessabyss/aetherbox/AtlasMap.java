@@ -20,7 +20,7 @@ final class AtlasMap extends View {
     private final Listener listener;
     private final Paint ink=new Paint();
     private final Path path=new Path();
-    private final RectF shore=new RectF();
+    private final RectF shore=new RectF(),sky=new RectF();
     private final GestureDetector gesture;
     private final ScaleGestureDetector scale;
     private final float dp;
@@ -114,7 +114,8 @@ final class AtlasMap extends View {
             shore.set(l,t,l+size,t+size);
             // Extend the chart's own colors into a subdued ocean beyond the frame.
             ink.setAlpha(65);
-            c.drawBitmap(island,null,new RectF(0,0,w,h),ink);
+            sky.set(0,0,w,h);
+            c.drawBitmap(island,null,sky,ink);
             ink.setAlpha(255);
             c.drawColor(0x70102335);
             c.drawBitmap(island,null,shore,ink);

@@ -207,7 +207,7 @@ final class AtlasFolio extends FrameLayout {
         if(hasWorld)top.addView(action("‹ Back","Return to game",host::closeFolio));
         if(!shelf&&!hasWorld){
             for(WorldCovers.Card c:saved){
-                if(c.entry.recover)continue;
+                if(!c.checked||c.entry.recover)continue;
                 Button resume=action("Continue","Continue",()->host.loadFolioSlot(c));
                 if(c.cover!=null){
                     android.graphics.drawable.BitmapDrawable icon=new android.graphics.drawable.BitmapDrawable(getResources(),c.cover);
@@ -325,6 +325,18 @@ final class AtlasFolio extends FrameLayout {
             scales.addView(scale);
         }
     }
+    private void reveal(LinearLayout row,int index){
+        // A shuffled choice can be outside the card rail, especially on a cover display.
+        View item=row.getChildAt(index);
+        if(item==null)return;
+        row.post(()->{
+            if(!(row.getParent() instanceof HorizontalScrollView)||item.getParent()!=row)return;
+            HorizontalScrollView rail=(HorizontalScrollView)row.getParent();
+            if(item.getLeft()<rail.getScrollX())rail.scrollTo(item.getLeft(),0);
+            else if(item.getRight()>rail.getScrollX()+rail.getWidth())
+                rail.scrollTo(item.getRight()-rail.getWidth(),0);
+        });
+    }
     private void visit(ForgeChart.Site s){
         if(busy||!ready())return;
         map.focus(s);notice(s.town+"  ·  "+s.species+"  ·  "+s.people+" people");
@@ -359,7 +371,7 @@ final class AtlasFolio extends FrameLayout {
                 apply();
             }catch(NumberFormatException bad){seed.setError("Copy a whole number up to 18446744073709551615");}
         }));
-        controls.addView(text("Pinned choices stay the same when you shuffle.",14,false));
+        controls.addView(text("Pin a choice to keep it when you shuffle. The largest scale and blank canvas are manual choices.",14,false));
         option("Pin geography",pinFamily,()->{pinFamily=!pinFamily;panel();});
         option("Pin scale",pinSize,()->{pinSize=!pinSize;panel();});
         controls.addView(text("Founders",17,true));
@@ -399,6 +411,10 @@ final class AtlasFolio extends FrameLayout {
         buttons();
         if(shelf)return;
         map.display(ready()?shown:null,high);
+        if(!expanded&&ready()){
+            reveal(families,request.family);
+            for(int i=0;i<ForgeChart.SIZES.length;i++)if(request.side==ForgeChart.SIZES[i])reveal(scales,i);
+        }
         if(expanded)return;
         int n=request.side;
         title.setText(ready()?shown.name:failed?"Chart unavailable":"Charting…");
@@ -406,7 +422,7 @@ final class AtlasFolio extends FrameLayout {
         summary.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
         story.setText(ForgeChart.STORIES[request.family]);
         int years=Math.min(2048,536870912/(n*n*32));
-        size.setText(n+" × "+n+" tiles   ·   "+years+" civic years per portable world"+
+        size.setText(n+" × "+n+" tiles   ·   Up to "+years+" civic years per portable save"+
                 (n>=128?"\nLarge worlds take longer to run and reopen.":"")+
                 "\nPrivate copies can continue on this device.");
         for(int i=0;i<families.getChildCount();i++){

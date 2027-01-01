@@ -33,6 +33,13 @@ public final class ForgeChartTest {
             assert WorldSlots.isPortableBackup(abj)==supported;
             assert WorldSlots.canUseLocalCache(abj)==supported;
         }
+        abj[15]=(byte)161;
+        java.util.zip.CRC32 crc=new java.util.zip.CRC32();
+        crc.update(abj,0,28);
+        ByteBuffer.wrap(abj).order(ByteOrder.LITTLE_ENDIAN).putInt(28,(int)crc.getValue());
+        assert WorldSlots.continueEligible(abj);
+        abj[4]^=1;
+        assert WorldSlots.isPortableBackup(abj)&&!WorldSlots.continueEligible(abj);
         abj[3]='1';abj[15]=0;assert !WorldSlots.isPortableBackup(abj);
         abj[3]='8';abj[15]=1;assert !WorldSlots.isPortableBackup(abj);
         abj[3]='F';abj[15]=(byte)161;abj[14]=14;assert !WorldSlots.isPortableBackup(abj);

@@ -84,6 +84,17 @@ final class WorldSlots {
         return checkpointStatus(journal,journal==null?0:journal.length)==CheckpointStatus.READY;
     }
 
+    /** Avoid offering an obviously broken journal on the Continue button.
+     * The native loader still owns command validation and transactional replay. */
+    static boolean continueEligible(byte[] journal){
+        if(!isPortableBackup(journal))return false;
+        int end=journal.length-4;
+        java.util.zip.CRC32 crc=new java.util.zip.CRC32();
+        crc.update(journal,0,end);
+        int stored=java.nio.ByteBuffer.wrap(journal).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(end);
+        return (int)crc.getValue()==stored;
+    }
+
     static byte[] freezePortableBackup(byte[] journal) {
         return isPortableBackup(journal)?journal.clone():null;
     }
