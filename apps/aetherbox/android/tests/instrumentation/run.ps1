@@ -5,7 +5,7 @@
 param(
     [Parameter(Mandatory)][ValidatePattern('^emulator-[0-9]+$')][string]$Serial,
     [Parameter(Mandatory)][string]$Out,
-    [ValidateSet('Upgrade','Journey','JourneyOnly','Unfolded','UpgradeOnly','BaselineOnly','ResumeUpgrade')][string]$Mode='Journey',
+    [ValidateSet('Upgrade','Journey','JourneyOnly','Unfolded','Everbloom','UpgradeOnly','BaselineOnly','ResumeUpgrade')][string]$Mode='Journey',
     [Alias('P')][ValidateRange(1,65535)][int]$Port=5037,
     [string]$Adb='adb.exe',
     [string]$Evidence
@@ -58,3 +58,4 @@ if($Mode -in @('Upgrade','UpgradeOnly','ResumeUpgrade')){
 }
 if($Mode -in @('Upgrade','Journey','JourneyOnly')){Invoke-PlayerPhase 'journey'}
 if($Mode -eq 'Unfolded'){Invoke-PlayerPhase 'unfolded'}
+if($Mode -eq 'Everbloom'){Invoke-PlayerPhase 'everbloom'}

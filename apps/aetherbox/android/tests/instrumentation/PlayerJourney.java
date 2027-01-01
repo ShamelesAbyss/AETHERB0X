@@ -71,6 +71,7 @@ public final class PlayerJourney extends Instrumentation {
                 case "upgrade": upgrade(); break;
                 case "journey": journey(); break;
                 case "unfolded": unfolded(); break;
+                case "everbloom": everbloom(); break;
                 case "checkpoint-save":
                 case "checkpoint-hit":
                 case "checkpoint-fallback":
@@ -86,6 +87,18 @@ public final class PlayerJourney extends Instrumentation {
         } catch (Throwable t) {
             results.putString("failure", "OMNI_FAIL " + phase + " at " + stage + " " + t);
             results.putString("stack", android.util.Log.getStackTraceString(t));
+            // The host's exit trap runs after finish() has torn down this
+            // process. Capture the active window and frame while still here.
+            if (ui != null) {
+                try {
+                    AccessibilityNodeInfo root = ui.getRootInActiveWindow();
+                    if (root != null) results.putString("failure_window",
+                            s(root.getPackageName()) + " #" + root.getWindowId());
+                    shot("failure-" + phase);
+                } catch (Throwable capture) {
+                    results.putString("capture_error", capture.toString());
+                }
+            }
             finish(Activity.RESULT_CANCELED, results);
         }
     }
@@ -304,18 +317,24 @@ public final class PlayerJourney extends Instrumentation {
         press("World");press("Save current world");expect("World saved");
         waitMs(340);
     }
-    private AccessibilityNodeInfo settledLoad() {
-        stage="waiting for a stable load confirmation";
+    // A new dialog can expose nodes before its rows have stopped moving.
+    // Wait for the same visible target in the same app window for 320 ms.
+    // A ListView may own click handling for a non-clickable text child.
+    private AccessibilityNodeInfo settledTarget(String context,String label,boolean button) {
+        node(label);
+        stage="settling "+label+" in "+context;
         final long deadline=now()+8000;
         int window=-1;
         Rect previous=null;
         long steadySince=0;
         do {
             AccessibilityNodeInfo root=ui.getRootInActiveWindow();
-            AccessibilityNodeInfo current=scan(root,"=Load");
-            if(current!=null&&current.isEnabled()&&current.isClickable()
-                    &&scan(root,"+Load this checkpoint?")!=null) {
-                Rect target=bounds(current);
+            AccessibilityNodeInfo current=scan(root,label);
+            Rect target=new Rect();
+            if(current!=null)current.getBoundsInScreen(target);
+            if(current!=null&&!target.isEmpty()&&APP.equals(s(root.getPackageName()))
+                    &&root.getWindowId()==current.getWindowId()&&current.isEnabled()
+                    &&(!button||current.isClickable())&&scan(root,context)!=null) {
                 if(window!=current.getWindowId()||!target.equals(previous)) {
                     window=current.getWindowId();
                     previous=target;
@@ -324,7 +343,7 @@ public final class PlayerJourney extends Instrumentation {
             }else previous=null;
             waitMs(80);
         }while(now()<deadline);
-        throw new AssertionError("Unstable Load button on checkpoint dialog");
+        throw new AssertionError("Unstable "+label+" in "+context);
     }
     private void load(String name) {
         press("World");press("Load saved world");click(node("+"+name));
@@ -332,7 +351,7 @@ public final class PlayerJourney extends Instrumentation {
         // Android can expose a dialog through accessibility before the
         // window finishes laying out. Never tap a stale positive-button
         // rectangle. Confirm the active window and hit target twice.
-        AccessibilityNodeInfo confirm=settledLoad();
+        AccessibilityNodeInfo confirm=settledTarget("+Load this checkpoint?","=Load",true);
         // Measured up to the first observed status, including input and poll
         // latency. This is an upper bound, not native decode or render time.
         long started=now();
@@ -527,8 +546,15 @@ public final class PlayerJourney extends Instrumentation {
         shot(phase);
     }
 
+    private void openStarter(String name) {
+        press("World");
+        click(settledTarget("=World","=Starter worlds…",false));
+        click(settledTarget("=Starter worlds","="+name,false));
+    }
+
     private void baseline() throws Exception {
-        press("World");click(node("+Starter worlds"));press("Three Hearths");press("Start paused");
+        openStarter("Three Hearths");
+        click(settledTarget("=Three Hearths","=Start paused",true));
         expect("Three Hearths · paused");ready();
         inspectPixels(map());
         play();save();
@@ -594,9 +620,17 @@ public final class PlayerJourney extends Instrumentation {
         return tick;
     }
 
-    private void liveObservation() {
-        press("World");press("Observe fullscreen");
-        Rect board=bounds(node("+Observation mode."));
+    private void liveObservation(boolean gardens) {
+        if(gardens) {
+            press("Menu");
+            click(settledTarget("=Menu","=World tour",false));
+            click(settledTarget("=Where should we look?","=Gardens & wildlife",false));
+        } else {
+            press("World");press("Observe fullscreen");
+        }
+        // A failed guided tour can still open observation mode. Require a
+        // positively acquired subject, then measure the moving world itself.
+        Rect board=bounds(node(gardens?"+Observation mode. World tour":"+Observation mode."));
         expect("Target speed 1×.");
         node("=Play");
         check(observeTick("initial_census")==0,"Opening world was not paused at creation");
@@ -609,7 +643,7 @@ public final class PlayerJourney extends Instrumentation {
         int changes=0;
         do {
             waitMs(340);
-            if(observeTick("live_census")==0)continue;
+            if(observeTick("live_census")<(gardens?8:1))continue;
             int[] after=inspectPixels(board);
             changes=0;
             for(int i=0;i<before.length;i++)if(before[i]!=after[i])changes++;
@@ -617,7 +651,7 @@ public final class PlayerJourney extends Instrumentation {
         check(changes>0,"No advancing clock and visible world change in observation");
         results.putInt("live_map_samples_changed",changes);
         expect("Target speed 1×.");
-        shot("observe-live");
+        shot(gardens?"everbloom-gardens":"observe-live");
         press("Pause");expect("Play simulation");
         check(observeTick("paused_census")>=censusField(results.getString("live_census"),"tick"),
                 "Clock rolled back when paused");
@@ -625,10 +659,24 @@ public final class PlayerJourney extends Instrumentation {
         ready();
     }
 
+    // Opt-in on the candidate only. The old build has no Everbloom row.
+    private void everbloom() {
+        openStarter("Everbloom");
+        expect("Watershed · Seed 9181");
+        node("=Shuffle");node("=Cancel");
+        shot("everbloom-invitation");
+        click(settledTarget("=Everbloom","=Start paused",true));
+        expect("Everbloom · paused · Seed 9181 · Play to watch the harvest");
+        ready();
+        inspectPixels(map());
+        shot("everbloom-paused");
+        liveObservation(true);
+    }
+
     private void journey() throws Exception {
         // Observe the untouched opening world first. The independent power,
         // journal and cold-reopen assertions start from a new world below.
-        liveObservation();
+        liveObservation(false);
         press("World");press("New world");
         expect("Watershed terrain, 64 tiles across");
         // Change the editable seed twice to exercise the asynchronous preview.
