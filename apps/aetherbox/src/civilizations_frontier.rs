@@ -9,11 +9,41 @@ mod tests;
 
 pub(super) const PANTRY: u16 = 60_000;
 
+/// A real worker's current district assignment. During a delivery, job
+/// identifies the carried goods (Forage, Fell, Quarry) and units is the
+/// outstanding load. No goods enter the town's stock before arrival.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CivicTask {
+    pub role: CivicRole,
+    pub job: Job,
+    pub target: Tile,
+    pub units: u16,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CivicRole {
+    Gather,
+    Build,
+    Tend,
+    Deliver,
+    Rest,
+}
+
+/// Material balance across all district workers for one resource.
+/// The difference between collected and delivered + lost is still in transit.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct CivicFreight {
+    pub collected: u64,
+    pub delivered: u64,
+    pub lost: u64,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Duty {
     pub(super) job: Job,
     pub(super) target: Tile,
     pub(super) field: Option<usize>,
+    role: CivicRole,
 }
 
 impl Duty {
@@ -22,10 +52,29 @@ impl Duty {
             job,
             target,
             field: None,
+            role: if job == Job::Rest {
+                CivicRole::Rest
+            } else {
+                CivicRole::Gather
+            },
         }
     }
+
+    fn delivery(task: CivicTask) -> Self {
+        Self {
+            job: task.job,
+            target: task.target,
+            field: None,
+            role: CivicRole::Deliver,
+        }
+    }
+
+    pub(super) fn returning(self) -> bool {
+        self.role == CivicRole::Deliver
+    }
+
     pub(super) fn work(self, here: Tile) -> Job {
-        if self.target == here {
+        if self.target == here && !self.returning() {
             self.job
         } else {
             Job::Rest
@@ -80,12 +129,22 @@ impl Civilizations {
             return Vec::new();
         };
         let mut available = vec![Vec::new(); self.towns.len()];
+        let mut jobs = vec![None; self.workers.len()];
         for (i, w) in self.workers.iter().enumerate() {
             if w.hp > 0 && !self.worker_away(w.id) {
-                available[w.town as usize - 1].push(i);
+                if let Some(mut task) = f.tasks.get(&w.id).copied().filter(|task| task.units > 0) {
+                    let t = self.towns[w.town as usize - 1];
+                    if !terrain(task.target.0, task.target.1)
+                        .is_some_and(|c| ground(&c, t.culture.traits()))
+                    {
+                        task.target = f.drop_site(t, (w.x, w.y), terrain);
+                    }
+                    jobs[i] = Some(Duty::delivery(task));
+                } else {
+                    available[w.town as usize - 1].push(i);
+                }
             }
         }
-        let mut jobs = vec![None; self.workers.len()];
         for (tidx, crews) in available.iter_mut().enumerate() {
             if crews.is_empty() {
                 continue;
@@ -104,7 +163,10 @@ impl Civilizations {
             if !famine || d.population >= 3 {
                 if let Some(p) = d.project {
                     let b = f.buildings[p];
-                    assign(Duty::at(Job::Rest, (b.x, b.y)));
+                    assign(Duty {
+                        role: CivicRole::Build,
+                        ..Duty::at(Job::Rest, (b.x, b.y))
+                    });
                 }
             }
             for &field in &d.farms {
@@ -113,6 +175,7 @@ impl Civilizations {
                     .is_some_and(|cell| ground(&cell, t.culture.traits()) && arable(&cell))
                 {
                     assign(Duty {
+                        role: CivicRole::Tend,
                         job: Job::Forage,
                         target: (b.x, b.y),
                         field: Some(field),
@@ -236,6 +299,8 @@ pub struct CivicLane {
 
 #[derive(Default)]
 pub(super) struct Frontier {
+    tasks: BTreeMap<u32, CivicTask>,
+    freight: [CivicFreight; 3],
     buildings: Vec<CivicBuilding>,
     fields: Vec<CivicField>,
     lanes: Vec<CivicLane>,
@@ -276,6 +341,18 @@ impl Civilizations {
 
     pub fn lanes(&self) -> &[CivicLane] {
         self.frontier.as_ref().map_or(&[], |f| &f.lanes)
+    }
+
+    pub fn task(&self, worker: u32) -> Option<CivicTask> {
+        self.frontier.as_ref()?.tasks.get(&worker).copied()
+    }
+
+    pub fn is_hauling(&self, worker: u32) -> bool {
+        self.task(worker).is_some_and(|task| task.units > 0)
+    }
+
+    pub fn freight(&self, job: Job) -> Option<CivicFreight> {
+        self.frontier.as_ref()?.freight.get(job as usize).copied()
     }
 
     pub fn population(&self, town: u32) -> usize {
@@ -374,6 +451,109 @@ fn neighbors((x, y): Tile, side: u16) -> impl Iterator<Item = Tile> {
 }
 
 impl Frontier {
+    fn drop_site(
+        &self,
+        t: Town,
+        from: Tile,
+        terrain: &impl Fn(u16, u16) -> Option<EntropyCell>,
+    ) -> Tile {
+        // Completed homes share storage. Prefer the closest safe doorstep,
+        // with the hall as the fallback if every entrance is under threat.
+        let mut best = (u32::MAX, (t.x, t.y));
+        for &idx in &self.districts[t.id as usize - 1].homes {
+            let b = self.buildings[idx];
+            let tile = (b.x, b.y);
+            let d = distance(from, tile);
+            if d < best.0 && terrain(b.x, b.y).is_some_and(|c| ground(&c, t.culture.traits())) {
+                best = (d, tile);
+            }
+        }
+        best.1
+    }
+
+    pub(super) fn collect(
+        &mut self,
+        worker: Worker,
+        town: Town,
+        job: Job,
+        units: u16,
+        terrain: &impl Fn(u16, u16) -> Option<EntropyCell>,
+    ) {
+        debug_assert!(units > 0 && !self.tasks.get(&worker.id).is_some_and(|t| t.units != 0));
+        let target = self.drop_site(town, (worker.x, worker.y), terrain);
+        self.freight[job as usize].collected += u64::from(units);
+        self.tasks.insert(
+            worker.id,
+            CivicTask {
+                role: CivicRole::Deliver,
+                job,
+                target,
+                units,
+            },
+        );
+    }
+
+    pub(super) fn assign(&mut self, id: u32, duty: Option<Duty>) {
+        if let Some(task) = self.tasks.get_mut(&id).filter(|t| t.units > 0) {
+            // Shelter or an interrupted route never turns cargo into stock.
+            if let Some(order) = duty.filter(|d| d.returning()) {
+                task.target = order.target;
+            }
+            return;
+        }
+        if let Some(order) = duty {
+            self.tasks.insert(
+                id,
+                CivicTask {
+                    role: order.role,
+                    job: order.job,
+                    target: order.target,
+                    units: 0,
+                },
+            );
+        } else {
+            self.tasks.remove(&id);
+        }
+    }
+
+    pub(super) fn unload(
+        &mut self,
+        w: Worker,
+        t: &mut Town,
+        terrain: &impl Fn(u16, u16) -> Option<EntropyCell>,
+    ) {
+        let Some(task) = self.tasks.get_mut(&w.id) else {
+            return;
+        };
+        if task.units == 0
+            || task.target != (w.x, w.y)
+            || w.hp == 0
+            || !terrain(w.x, w.y).is_some_and(|c| ground(&c, t.culture.traits()))
+        {
+            return;
+        }
+        let (stock, limit) = match task.job {
+            Job::Forage => (&mut t.food, PANTRY),
+            Job::Fell => (&mut t.wood, MAX_STOCK),
+            Job::Quarry => (&mut t.stone, MAX_STOCK),
+            _ => unreachable!("only material jobs have loads"),
+        };
+        let accepted = task.units.min(limit.saturating_sub(*stock));
+        *stock += accepted;
+        task.units -= accepted;
+        self.freight[task.job as usize].delivered += u64::from(accepted);
+        if task.units == 0 {
+            task.role = CivicRole::Rest;
+            task.job = Job::Rest;
+        }
+    }
+
+    pub(super) fn lost(&mut self, id: u32) {
+        if let Some(task) = self.tasks.remove(&id).filter(|task| task.units > 0) {
+            self.freight[task.job as usize].lost += u64::from(task.units);
+        }
+    }
+
     /// Search only sites reachable on today's terrain. The town's two main
     /// axes and every fourth row and column are reserved as access lanes.
     fn lot(
@@ -436,16 +616,29 @@ impl Frontier {
             field.growth += 20;
             return 0;
         }
-        if room < 6 {
+        if room < 8 {
             return 0;
         }
         field.growth = 0;
         field.last_harvest = tick;
-        6
+        8
     }
 
     pub(super) fn hash(&self, mut mix: impl FnMut(u64)) {
         mix(0x46524f4e54494552);
+        for count in &self.freight {
+            mix(count.collected);
+            mix(count.delivered);
+            mix(count.lost);
+        }
+        mix(self.tasks.len() as u64);
+        for (&id, task) in &self.tasks {
+            mix(id.into());
+            mix(task.role as u64);
+            mix(task.job as u64);
+            mix((u64::from(task.target.0) << 16) | u64::from(task.target.1));
+            mix(task.units.into());
+        }
         for d in &self.districts {
             mix(d.population as u64);
             mix(d.hall_beds as u64);
@@ -594,6 +787,7 @@ impl Civilizations {
                         && w.hp > 0
                         && w.x == b.x
                         && w.y == b.y
+                        && self.task(w.id).is_some_and(|a| a.role == CivicRole::Build)
                         && !self.worker_away(w.id)
                 })
                 .map(|w| w.id)

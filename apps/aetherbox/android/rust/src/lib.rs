@@ -280,7 +280,9 @@ pub extern "C" fn ab_android_create_sized(
         // ABJ preset 6. The optional landfall bit only adds ordinary commands.
         let frontier = preset & FRONTIER_FLAG != 0;
         if frontier && ruleset != aetherbox::Ruleset::V020 {return ptr::null_mut();}
-        let preset=preset & !FRONTIER_FLAG;
+        let peaceful=preset & 0x800 != 0;
+        if peaceful && !frontier {return ptr::null_mut();}
+        let preset=preset & !(FRONTIER_FLAG|0x800);
         let landfall = preset == (0x200 | RULESET_V020_FLAG | 9)
             || (frontier && (0x300..=0x305).contains(&preset));
         if landfall && ecology { return ptr::null_mut(); }
@@ -308,14 +310,16 @@ pub extern "C" fn ab_android_create_sized(
         let Some(preset) = preset_by_index(if raw_preset == 9 {6} else {raw_preset})
             else {return ptr::null_mut()};
         let side = match side { 64 | 96 | 128 => side as u16, 256 if frontier=>256, _ => return ptr::null_mut() };
-        let Ok(mut world) = (if frontier { World::new_frontier(seed,preset,side) }
+        let Ok(mut world) = (if peaceful { World::new_peaceful_frontier(seed,preset,side) }
+                            else if frontier { World::new_frontier(seed,preset,side) }
             else { World::new_with_ruleset(seed, preset, side, ruleset) }) else {
             return ptr::null_mut();
         };
         let Ok(atlas) = StudioAtlas::bake(seed) else {
             return ptr::null_mut();
         };
-        let Ok(mut journal) = (if frontier { Journal::new_frontier(seed,preset,side) }
+        let Ok(mut journal) = (if peaceful { Journal::new_peaceful_frontier(seed,preset,side) }
+                              else if frontier { Journal::new_frontier(seed,preset,side) }
             else { Journal::new_with_ruleset(seed, preset, side, ruleset) }) else {
             return ptr::null_mut();
         };

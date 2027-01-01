@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 
 #[path = "civilizations_frontier.rs"]
 mod frontier;
-pub use frontier::{CivicBuilding, CivicBuildingKind, CivicField, CivicLane};
+pub use frontier::{CivicBuilding, CivicBuildingKind, CivicField, CivicFreight, CivicLane, CivicRole, CivicTask};
 #[path = "civilizations_campaign.rs"]
 mod campaign;
 pub use campaign::{Campaign, CampaignPhase};
@@ -1671,6 +1671,9 @@ impl Civilizations {
         self.last_decrees[a][b] = Some(self.tick);
         self.last_decrees[b][a] = Some(self.tick);
         if self.relations[a][b] == Relation::War {
+            if self.is_frontier() {
+                self.remember(self.towns[a].id,self.towns[b].id, EventKind::Truce,0);
+            }
             self.relations[a][b] = Relation::Neutral;
             self.relations[b][a] = Relation::Neutral;
             self.dispute_causes[a][b] = None;
@@ -1876,7 +1879,7 @@ impl Civilizations {
         let cargo_food = purpose.cargo_food();
         if self.migration_port_busy(origin_town, destination_town)
             || self.land_caravans.ports_busy(origin_town, destination_town)
-            || self.voyages.len() >= MAX_VOYAGES
+            || (!self.is_frontier() && self.voyages.len() >= MAX_VOYAGES)
             || self.voyages.iter().any(|v| {
                 [v.origin, v.destination].contains(&origin_town)
                     || [v.origin, v.destination].contains(&destination_town)
@@ -1926,6 +1929,7 @@ impl Civilizations {
                 w.town == origin_town
                     && distance((w.x, w.y), start) <= embark_reach
                     && w.hp >= 70
+                    && !self.is_hauling(w.id)
                     && !self.worker_away(w.id)
             })
             .ok_or(VoyageError::NoPassenger)?;
@@ -1993,6 +1997,10 @@ impl Civilizations {
     }
 
     pub(crate) fn worker_away(&self, id: u32) -> bool {
+        self.worker_in_transit(id) || self.campaign_role(id).is_some()
+    }
+
+    pub(crate) fn worker_in_transit(&self, id: u32) -> bool {
         self.voyages.iter().any(|v| v.passenger == id)
             || self.land_caravans.crew_is_away(id)
             || self.migration.worker_away(id)
@@ -2545,10 +2553,16 @@ impl Civilizations {
         }
         self.tick = tick;
         self.expire_accords();
+        if self.is_frontier() {
+            self.march_campaigns(&terrain);
+        }
         let labor=self.plan_labor(&terrain);
         for i in 0..self.workers.len() {
             let worker = self.workers[i];
             if worker.hp == 0 || self.worker_away(worker.id) {
+                if let Some(f) = &mut self.frontier {
+                    f.assign(worker.id, None);
+                }
                 continue;
             }
             let t = self.towns[worker.town as usize - 1];
@@ -2573,7 +2587,8 @@ impl Civilizations {
             if vulnerable {
                 self.workers[i].hp = worker.hp.saturating_sub(8);
             }
-            let order = if caution.is_none() && !vulnerable {
+            let hauling = labor.get(i).copied().flatten().is_some_and(|d| d.returning());
+            let order = if caution.is_none() && !vulnerable && !hauling {
                 civic_order(worker.town, worker.id)
             } else {
                 None
@@ -2581,6 +2596,9 @@ impl Civilizations {
             let duty=if order.is_none() && caution.is_none() && !vulnerable {
                 labor.get(i).copied().flatten()
             }else{None};
+            if let Some(f) = &mut self.frontier {
+                f.assign(worker.id, duty);
+            }
             let rival=if duty.is_some(){None}else{
                 self.towns.iter().filter(|other| {
                     other.residents != 0 && self.relation(worker.town, other.id) == Some(Relation::War)
@@ -2670,36 +2688,44 @@ impl Civilizations {
             self.workers[i].job = action;
             let town = &mut self.towns[worker.town as usize - 1];
             let e = equipment(worker.town);
+            let district = self.frontier.is_some();
             let q = |base, scale, stock: u16| {
-                crate::industry::Equipment::apply(base, scale).min(MAX_STOCK.saturating_sub(stock))
+                let units = crate::industry::Equipment::apply(base, scale);
+                // A return trip carries a bundle, still debited from this tile.
+                let load = if district { units.saturating_mul(3) } else { units };
+                let limit = if district && action == Job::Forage { frontier::PANTRY } else { MAX_STOCK };
+                load.min(limit.saturating_sub(stock))
             };
             let yield_ = match action {
                 Job::Forage if duty.and_then(|d|d.field).is_some() => {
                     let index=duty.unwrap().field.unwrap();
-                    let amount=self.frontier.as_mut().unwrap().harvest_field(index,tick,frontier::PANTRY.saturating_sub(town.food));
-                    town.food+=amount;
-                    amount
+                    self.frontier.as_mut().unwrap().harvest_field(index,tick,frontier::PANTRY.saturating_sub(town.food))
                 }
                 Job::Forage => {
                     let amount = q(traits.food_yield, e.food_permille, town.food);
                     let delivered = harvest(tile.0, tile.1, action, amount).min(amount);
-                    town.food += delivered;
+                    if !district { town.food += delivered; }
                     delivered
                 }
                 Job::Fell => {
                     let amount = q(traits.wood_yield, e.wood_permille, town.wood);
                     let delivered = harvest(tile.0, tile.1, action, amount).min(amount);
-                    town.wood += delivered;
+                    if !district { town.wood += delivered; }
                     delivered
                 }
                 Job::Quarry => {
                     let amount = q(traits.stone_yield, e.stone_permille, town.stone);
                     let delivered = harvest(tile.0, tile.1, action, amount).min(amount);
-                    town.stone += delivered;
+                    if !district { town.stone += delivered; }
                     delivered
                 }
                 _ => 0,
             };
+            if yield_ > 0 {
+                if let Some(f) = &mut self.frontier {
+                    f.collect(worker, t, action, yield_, &terrain);
+                }
+            }
             let _ = self.memory.push_working(
                 u64::from(worker.id),
                 WorkingEntry {
@@ -2780,6 +2806,7 @@ impl Civilizations {
             if let Some(f)=&mut self.frontier {
                 let moved=self.workers[i];
                 f.walk(t.id,tile,(moved.x,moved.y));
+                f.unload(moved, &mut self.towns[t.id as usize - 1], &terrain);
             }
             if caution.is_some() {
                 let w = self.workers[i];
@@ -2902,16 +2929,20 @@ impl Civilizations {
     fn diplomacy(&mut self, terrain: &impl Fn(u16, u16) -> Option<EntropyCell>) {
         const RETALIATION_WINDOW_TICKS: u64 = 24;
         let v020 = self.ruleset == crate::Ruleset::V020;
+        let frontier = self.is_frontier();
+        if frontier { self.observe_contacts(); }
         for a in 0..self.towns.len() {
             for b in a + 1..self.towns.len() {
                 let (l, r) = (self.towns[a], self.towns[b]);
-                if l.residents == 0 || r.residents == 0 || distance((l.x, l.y), (r.x, r.y)) > 14 {
+                if l.residents == 0 || r.residents == 0 || (if frontier {
+                    !self.knows(l.id,r.id)
+                } else {distance((l.x, l.y), (r.x, r.y)) > 14}) {
                     continue;
                 }
                 let accord = self.accords[a][b];
                 // Real contested border pressure (v0.2.0 ruleset only): unallied
                 // patrolling workers trespassing inside a rival's territory accumulate grievance.
-                if v020
+                if v020 && !frontier
                     && accord == Accord::None
                     && l.culture != r.culture
                     && distance((l.x, l.y), (r.x, r.y)) <= u32::from(l.radius) + u32::from(r.radius) + 1
@@ -2984,9 +3015,17 @@ impl Civilizations {
                         None
                     }
                 };
-                let clash = tension(l, r, self.grievances[a][b])
-                    .or_else(|| tension(r, l, self.grievances[b][a]));
-                let next = if accord == Accord::None && clash.is_some() {
+                let mut actors=(l.id,r.id);
+                let clash = if frontier {
+                    if !war && accord == Accord::None && !self.peaceful(){
+                        self.consider_muster(a,b,terrain).map(|(origin,target,cause)|{
+                            actors=(origin,target);
+                            cause
+                        })
+                    }else{None}
+                } else { tension(l, r, self.grievances[a][b])
+                    .or_else(|| tension(r, l, self.grievances[b][a])) };
+                let next = if frontier && war || accord == Accord::None && clash.is_some() {
                     Relation::War
                 } else if resources(l) && resources(r) {
                     Relation::Trade
@@ -3003,11 +3042,11 @@ impl Civilizations {
                             let cause = clash.unwrap_or(DisputeCause::ContestedBorder);
                             self.dispute_causes[a][b] = Some(cause);
                             self.dispute_causes[b][a] = Some(cause);
-                            self.remember(l.id, r.id, EventKind::War, cause as u32);
-                            let leader = self.leader(l.id).map_or(0, |ld| ld.worker_id);
+                            self.remember(actors.0, actors.1, EventKind::War, cause as u32);
+                            let leader = self.leader(actors.0).map_or(0, |ld| ld.worker_id);
                             self.record_decision(
-                                l.id,
-                                r.id,
+                                actors.0,
+                                actors.1,
                                 CivicDecisionKind::DeclaredDispute,
                                 leader,
                                 cause as u32,
@@ -3170,19 +3209,35 @@ impl Civilizations {
     }
 
     fn fight(&mut self, terrain: &impl Fn(u16, u16) -> Option<EntropyCell>) {
+        let frontier=self.is_frontier();
+        let mut by_tile = std::collections::BTreeMap::<Tile,Vec<usize>>::new();
+        if frontier {
+            if self.campaigns().is_empty() {return;}
+            for (i,w) in self.workers.iter().enumerate() {
+                if w.hp>0 && !self.worker_in_transit(w.id){
+                    by_tile.entry((w.x,w.y)).or_default().push(i);
+                }
+            }
+        }
         for i in 0..self.workers.len() {
             let a = self.workers[i];
-            if a.hp == 0 || a.job != Job::Patrol || self.worker_away(a.id) {
+            if a.hp == 0 || a.job != Job::Patrol || self.worker_in_transit(a.id) {
                 continue;
             }
             let l = self.towns[a.town as usize - 1];
-            let victim = self.workers.iter().position(|b| {
+            let viable = |b:&Worker| {
                 b.hp != 0
-                    && !self.worker_away(b.id)
+                    && !self.worker_in_transit(b.id)
                     && self.relation(a.town, b.town) == Some(Relation::War)
                     && distance((a.x, a.y), (b.x, b.y)) <= 1
                     && terrain(b.x, b.y).is_some_and(|cell| safe(&cell, l.culture.traits()))
-            });
+            };
+            let victim = if frontier {
+                [(0,0),(1,0),(0,1),(-1,0),(0,-1)].into_iter().filter_map(|(dx,dy)|
+                    by_tile.get(&(a.x.checked_add_signed(dx)?,a.y.checked_add_signed(dy)?)))
+                    .flatten().copied().filter(|&j|viable(&self.workers[j]))
+                    .min_by_key(|&j|(self.workers[j].job!=Job::Patrol,j))
+            }else{self.workers.iter().position(viable)};
             let Some(j) = victim else {
                 continue;
             };
@@ -3222,6 +3277,13 @@ impl Civilizations {
             self.workers[j].hp = defender.hp.max(0.0).round() as u16;
             let damage = b.hp.saturating_sub(self.workers[j].hp);
             if damage > 0 {
+                if frontier {
+                    for army in &mut self.councils.armies {
+                        if (army.origin==a.town && army.target==b.town) || (army.origin==b.town && army.target==a.town){
+                            army.first_contact.get_or_insert(self.tick);
+                        }
+                    }
+                }
                 let (target, attacker) = (b.town as usize - 1, a.town as usize - 1);
                 self.grievances[target][attacker] =
                     (self.grievances[target][attacker] + damage).min(MAX_GRIEVANCE);
@@ -3234,6 +3296,9 @@ impl Civilizations {
         let lost: Vec<_> = self.workers.iter().filter(|w| w.hp == 0).copied().collect();
         self.workers.retain(|w| w.hp != 0);
         for w in lost {
+            if let Some(f) = &mut self.frontier {
+                f.lost(w.id);
+            }
             self.change_population(w.town as usize - 1,false);
             if self.cortex.destroy_agent(w.brain).is_ok() {
                 self.slot_history.released(w.brain);

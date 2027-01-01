@@ -227,14 +227,16 @@ fn fold_camera_keeps_specimen_under_pinch_without_painting() {
     assert_eq!(host.action(8, focus, 1.), paint_gesture::DISCARDED);
     for _ in 0..8 {
         assert_eq!(host.action(2, focus, 0.5), 1);
+        assert_eq!(pick(focus), Some([22, 22]), "keep the same specimen under the fingers");
     }
     assert_eq!(pick([10., 220.]), None, "minimum zoom includes map margin");
-    // At 54% overview a 64-square world spans 172.8 px, centred on
-    // (160,220). Check both margins as well as both corner tiles.
-    assert_eq!(pick([73., 133.]), None);
-    assert_eq!(pick([75., 135.]), Some([0, 0]));
-    assert_eq!(pick([245., 305.]), Some([63, 63]));
-    assert_eq!(pick([247., 307.]), None);
+    // At 36% overview the board spans 115.2 px. Anchoring tile (22.5,22.5)
+    // at (112.5,172.5) places its near edge at (72,132) and far edge at
+    // (187.2,247.2). Verify both margins and both corner tiles.
+    assert_eq!(pick([71., 131.]), None);
+    assert_eq!(pick([73., 133.]), Some([0, 0]));
+    assert_eq!(pick([186., 246.]), Some([63, 63]));
+    assert_eq!(pick([188., 248.]), None);
     assert_eq!(host.save(), before);
     assert_eq!(host.state(), state);
     assert!(unsafe { own(host.0).unwrap().world.bestiary().get(id).is_some() });

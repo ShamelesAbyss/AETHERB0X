@@ -1875,6 +1875,9 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         arrivals.setText("Living World · towns and wildlife");
         arrivals.setChecked(true);
         form.addView(arrivals);
+        final CheckBox peace=new CheckBox(this);
+        peace.setText("Peaceful councils · no declarations of war");
+        form.addView(peace);
         final TextView sizeNote=new TextView(this);
         sizeNote.setTextColor(0xffaadec7);
         sizeNote.setPadding(dp(4),dp(4),dp(4),dp(6));
@@ -1900,6 +1903,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 boolean river=presets.getSelectedItemPosition()==6;
                 arrivals.setVisibility(android.view.View.VISIBLE);
                 arrivals.setEnabled(!ecology.isChecked()&&!legacyRules.isChecked());
+                peace.setEnabled(!legacyRules.isChecked());
                 ecologyNote.setVisibility(ecology.isChecked()?android.view.View.VISIBLE:android.view.View.GONE);
                 int n=side();
                 boolean frontier=!legacyRules.isChecked();
@@ -1964,7 +1968,8 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             // Android selector 6 is the legacy Harbor Pact shortcut.
             final int selector=preset==6?9:preset;
             final boolean settle=arrivals.isEnabled()&&arrivals.isChecked();
-            final int encodedPreset=selector|(legacyRules.isChecked()?0:0x500)|(settle?0x200:0);
+            final int encodedPreset=selector|(legacyRules.isChecked()?0:0x500)|(settle?0x200:0)
+                    |(peace.isEnabled()&&peace.isChecked()?0x800:0);
             final boolean mass=ecology.isChecked();
             final int choice=sizes.getSelectedItemPosition();
             final int side=choice<=0?(mass?96:64):sides[choice];

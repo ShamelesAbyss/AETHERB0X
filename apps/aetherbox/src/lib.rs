@@ -382,6 +382,12 @@ impl World {
         Ok(w)
     }
 
+    pub fn new_peaceful_frontier(seed: u64, preset: Preset, side: u16) -> Result<Self, WorldError> {
+        let mut w = Self::new_frontier(seed,preset,side)?;
+        w.civilizations.founding_peace();
+        Ok(w)
+    }
+
     pub fn is_frontier(&self) -> bool {
         self.civilizations.is_frontier()
     }
