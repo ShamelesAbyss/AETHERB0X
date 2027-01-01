@@ -27,6 +27,7 @@ fn founding_halls_house_five_real_registered_people_and_replay_growth() {
     let people = w.families().unwrap();
     assert_eq!((c.workers().len(), people.len()), (20, 20));
     for t in c.towns() {
+        assert_eq!(c.occupancy(t.id, 0), Some((5, 5)));
         assert_eq!((t.food, t.wood, t.stone), (18, 4, 4));
         assert_eq!((c.housing_capacity(t.id), c.population(t.id)), (5, 5));
         let mut ids = BTreeSet::new();
@@ -37,8 +38,35 @@ fn founding_halls_house_five_real_registered_people_and_replay_growth() {
         }
         assert_eq!(ids.len(), 5);
     }
-    for _ in 0..64 {
+    for tick in 1..=64 {
+        let count = w.civilizations().towns().len();
+        let previous: BTreeMap<_, _> = w
+            .civilizations()
+            .workers()
+            .iter()
+            .map(|w| (w.id, w.town))
+            .collect();
         j.advance(&mut w).unwrap();
+        let c = w.civilizations();
+        for t in &c.towns()[count..] {
+            let mut incoming = c.workers().iter().filter(|w| w.town == t.id);
+            let id = incoming.next().unwrap().id;
+            assert!(incoming.next().is_none());
+            assert!(previous[&id] < t.id);
+            assert_eq!(c.occupancy(t.id, 0), Some((1, 4)));
+            assert_eq!(c.address(id).unwrap().moved_in, tick);
+        }
+        verify_beds(c);
+    }
+    assert!(w.civilizations().towns().len() > 4);
+    let people = w.families().unwrap();
+    assert_eq!(people.iter().filter(|p| !p.born).count(), 20);
+    for p in people {
+        let address = w.civilizations().address(p.id);
+        assert_eq!(address.map(|a| a.town), p.home);
+        if let Some(a) = address {
+            assert_eq!((a.entered, a.born), (p.entered, p.born));
+        }
     }
     assert!(w.civilizations().workers().len() > 20);
     assert!(w.civilizations().buildings().len() > 4);
@@ -54,6 +82,32 @@ fn founding_halls_house_five_real_registered_people_and_replay_growth() {
     let mut legacy = Civilizations::new_with_ruleset(9181, 64, Ruleset::V020);
     assert_eq!(legacy.found(Culture::Dawnfolk, 12, 12, valley), Some(1));
     assert_eq!((legacy.population(1), legacy.housing_capacity(1)), (3, 4));
+}
+
+fn verify_beds(c: &Civilizations) {
+    let mut occupied = BTreeMap::new();
+    for w in c.workers() {
+        let home = c.address(w.id).unwrap();
+        assert_eq!(home.town, w.town);
+        *occupied.entry((w.town, home.ordinal)).or_insert(0u8) += 1;
+        if let Some(a) = c.task(w.id).filter(|a| a.role == CivicRole::Rest) {
+            // A delivery just completed at a shared store may end away
+            // from the worker's own house. Its next rest order heads home.
+            assert!(c.frontier.as_ref().unwrap().claimed.contains(&a.target));
+        }
+    }
+    for b in c.buildings() {
+        let used = occupied.remove(&(b.town, b.ordinal)).unwrap_or_default();
+        if b.stage.is_some() {
+            assert_eq!(used, 0);
+            assert_eq!(c.occupancy(b.town, b.ordinal), None);
+        } else {
+            let (residents, beds) = c.occupancy(b.town, b.ordinal).unwrap();
+            assert_eq!(used, residents);
+            assert!(residents <= beds);
+        }
+    }
+    assert!(occupied.is_empty());
 }
 
 fn valley(x: u16, y: u16) -> Option<EntropyCell> {
@@ -191,6 +245,7 @@ fn thousands_of_individual_workers_grow_from_live_towns() {
     assert_eq!(c.towns.len(), 100);
     assert!(c.workers.len() > 2_000);
     assert_eq!(c.cortex.live_agents(), c.workers.len());
+    verify_beds(&c);
     let mut tally = vec![0; c.towns.len()];
     for w in &c.workers {
         tally[w.town as usize - 1] += 1;
