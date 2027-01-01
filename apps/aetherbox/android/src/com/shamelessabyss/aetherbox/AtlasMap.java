@@ -34,6 +34,9 @@ final class AtlasMap extends View {
     AtlasMap(Context context,Listener listener){
         super(context);
         this.listener=listener;
+        // Recent Android versions enable bilinear sampling by default. Keep
+        // the actual one-pixel chart cells legible at every magnification.
+        ink.setFilterBitmap(false);
         dp=getResources().getDisplayMetrics().density;
         setClickable(true);
         setFocusable(true);
@@ -113,7 +116,7 @@ final class AtlasMap extends View {
             float l=Math.round(w/2-size*x),t=Math.round(h/2-size*y);
             shore.set(l,t,l+size,t+size);
             // Extend the chart's own colors into a subdued ocean beyond the frame.
-            ink.setAlpha(65);
+            ink.setAlpha(35);
             sky.set(0,0,w,h);
             c.drawBitmap(island,null,sky,ink);
             ink.setAlpha(255);
