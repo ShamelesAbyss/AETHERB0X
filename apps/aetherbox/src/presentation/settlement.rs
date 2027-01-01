@@ -1,0 +1,376 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Top-down frontier projection. Every roof, field and street depends on a
+//! current simulation record. No inference from town radius or population.
+use crate::{
+    civilizations::{BuildStage, Cargo, CivicBuilding, CivicBuildingKind, Culture},
+    studio::StudioFrame as F,
+    studio_view::StudioOverlay,
+    view::Camera,
+    World,
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+type Tile = (u16, u16);
+pub(super) fn hash(x: u16, y: u16) -> u32 {
+    let a = (u32::from(y) << 16) | u32::from(x);
+    let b = (a ^ (a >> 16)).wrapping_mul(0x7feb352d);
+    let c = (b ^ (b >> 15)).wrapping_mul(0x846ca68b);
+    c ^ (c >> 16)
+}
+fn roof(site: CivicBuilding, culture: Culture, in_use: bool, fortified: bool) -> F {
+    if !in_use {
+        return F::Ruin;
+    }
+    match site.stage {
+        Some(BuildStage::Foundation) => F::StonePad,
+        Some(BuildStage::Framing) => F::TimberFrame,
+        Some(BuildStage::Finishing) => F::RoofFrame,
+        None if site.kind == CivicBuildingKind::Hall && fortified => F::Citadel,
+        None => {
+            let v = match site.kind {
+                CivicBuildingKind::Hall => 0,
+                CivicBuildingKind::House => {
+                    1 + ((hash(site.x, site.y) ^ site.ordinal) % 3) as usize
+                }
+            };
+            F::ALL[F::DawnHall as usize + 4 * culture as usize + v]
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Window {
+    lo: [i32; 2],
+    hi: [i32; 2],
+    pub pitch: f32,
+}
+impl Window {
+    pub(super) fn new(camera: Camera, pane: [u16; 2]) -> Self {
+        let pitch = camera.pitch();
+        let origin = camera.origin(pane);
+        // Margin includes the largest sprite, panning into roofs and one
+        // tile of interpolation for residents approaching the viewport.
+        let lo = origin.map(|n| (-n / pitch).floor() as i32 - 4);
+        let hi =
+            std::array::from_fn(|i| ((f32::from(pane[i]) - origin[i]) / pitch).ceil() as i32 + 4);
+        Self { lo, hi, pitch }
+    }
+    pub(super) fn sees(self, x: u16, y: u16) -> bool {
+        (self.lo[0]..self.hi[0]).contains(&i32::from(x))
+            && (self.lo[1]..self.hi[1]).contains(&i32::from(y))
+    }
+}
+
+pub(super) fn townscape(
+    state: &World,
+    window: Option<Window>,
+    progress: f32,
+    out: &mut Vec<StudioOverlay>,
+) {
+    let civ = state.civilizations();
+    let towns: BTreeMap<_, _> = civ
+        .towns()
+        .iter()
+        .map(|t| (t.id, (t.culture, civ.is_fortified(t.id))))
+        .collect();
+    let inhabited: BTreeSet<_> = civ
+        .workers()
+        .iter()
+        .filter(|w| w.hp > 0)
+        .map(|w| w.town)
+        .collect();
+    let pitch = window.map_or(32., |w| w.pitch);
+    for &site in civ.buildings() {
+        if window.is_some_and(|w| !w.sees(site.x, site.y)) {
+            continue;
+        }
+        let Some(&(culture, fort)) = towns.get(&site.town) else {
+            continue;
+        };
+        let occupied = inhabited.contains(&site.town);
+        let hall = site.kind == CivicBuildingKind::Hall;
+        let h = hash(site.x, site.y);
+        let frame = roof(site, culture, occupied, fort);
+        let (size, id) = if hall {
+            (
+                (10. / pitch).clamp(1.57, 4.8),
+                (2u64 << 60) | u64::from(site.town),
+            )
+        } else {
+            let height = 1.08 + ((h >> 12) & 15) as f32 * 0.008;
+            (
+                (3.5 / pitch).clamp(height, 1.75),
+                (12u64 << 60) | (u64::from(site.y) << 16) | u64::from(site.x),
+            )
+        };
+        let shade = 0.90 + ((h >> 22) & 15) as f32 * 0.006;
+        out.push(StudioOverlay {
+            frame,
+            motion: None,
+            moving: false,
+            phase: 0,
+            feet: [f32::from(site.x) + 0.5, f32::from(site.y) + 0.88],
+            size_tiles: size,
+            facing_left: false,
+            tint: [1., shade, (shade * shade).max(0.85), 1.],
+            stable_id: id,
+        });
+        // Chimney positions correspond to the roof variant. A cold hearth
+        // has no plume, nor does a worksite or a storm-exposed ruin.
+        if pitch > 31.
+            && occupied
+            && site.stage.is_none()
+            && !hall
+            && !matches!(culture, Culture::Mycelial | Culture::Verdant)
+            && h % 4 == 1
+            && state
+                .cell(site.x, site.y)
+                .is_some_and(|c| !c.burning && c.water_mu == 0)
+        {
+            let v = ((frame as usize - F::DawnHall as usize) % 4) - 1;
+            let rise = (((state.tick() % 24) as f32 + progress + (h % 24) as f32) / 24.).fract();
+            let y = f32::from(site.y) + 0.88 + size * ([8., 3., 7.][v] - 27.) / 32. - rise * 0.32;
+            let x = f32::from(site.x) + 0.5 + size * [8., 7., 9.][v] / 32. + rise * rise * 0.17;
+            out.push(StudioOverlay {
+                frame: F::Puff,
+                motion: None,
+                moving: false,
+                phase: 0,
+                feet: [x, y],
+                size_tiles: 0.19 + rise * 0.25,
+                facing_left: false,
+                tint: [1., 0.96, 0.92, (1. - rise) * 0.72],
+                stable_id: (13u64 << 60) | (id & 0xffffffff),
+            });
+        }
+    }
+    for cart in civ.caravans() {
+        let (x, y) = cart.position;
+        if window.is_some_and(|w| !w.sees(x, y)) {
+            continue;
+        }
+        out.push(StudioOverlay {
+            frame: match cart.cargo {
+                Cargo::Timber => F::TimberWagon,
+                Cargo::Stone => F::StoneWagon,
+            },
+            motion: None,
+            moving: false,
+            phase: 0,
+            feet: [f32::from(x) + 0.5, f32::from(y) + 0.92],
+            size_tiles: 1.03,
+            facing_left: false,
+            tint: [1.; 4],
+            stable_id: (14u64 << 60) | u64::from(cart.id),
+        });
+    }
+}
+
+/// A tile's street arms are a union, so repeated trips never overdraw a
+/// junction. Even opposite-oriented passages share exactly one tile sprite.
+#[derive(Default)]
+pub(crate) struct Streets {
+    pub ground: BTreeMap<Tile, (F, f32)>,
+    pub roofs: BTreeSet<Tile>,
+}
+
+fn join(lanes: &mut BTreeMap<Tile, (usize, u16)>, a: Tile, b: Tile, passes: u16) {
+    if passes == 0 || u32::from(a.0.abs_diff(b.0)) + u32::from(a.1.abs_diff(b.1)) != 1 {
+        return;
+    }
+    let (ab, ba) = if a.0 < b.0 {
+        (2, 8)
+    } else if a.0 > b.0 {
+        (8, 2)
+    } else if a.1 < b.1 {
+        (4, 1)
+    } else {
+        (1, 4)
+    };
+    for (p, bit) in [(a, ab), (b, ba)] {
+        let (mask, load) = lanes.entry(p).or_default();
+        *mask |= bit;
+        *load = (*load).max(passes);
+    }
+}
+
+impl Streets {
+    pub(crate) fn project(state: &World, camera: Camera, pane: [u16; 2]) -> Self {
+        let mut streets = Self::default();
+        let window = Window::new(camera, pane);
+        let civ = state.civilizations();
+        streets.roofs.extend(
+            civ.buildings()
+                .iter()
+                .filter(|s| window.sees(s.x, s.y))
+                .map(|s| (s.x, s.y)),
+        );
+        if window.pitch < 3.5 {
+            return streets;
+        }
+        let mut lanes = BTreeMap::new();
+        let mut add = |a: Tile, b: Tile, n: u16| {
+            if !window.sees(a.0, a.1) && !window.sees(b.0, b.1) {
+                return;
+            }
+            let land = |(x, y): Tile| {
+                state.cell(x, y).filter(|c| {
+                    c.material.is_solid()
+                        && !c.burning
+                        && c.ice_mu == 0
+                        && c.water_mu == 0
+                        && c.lava_mu == 0
+                        && c.temp_d10 <= 360
+                })
+            };
+            if let (Some(from), Some(to)) = (land(a), land(b)) {
+                if from.elevation_cm.abs_diff(to.elevation_cm) <= 145 {
+                    join(&mut lanes, a, b, n);
+                }
+            }
+        };
+        for lane in civ.lanes() {
+            add(lane.from, lane.to, lane.passes);
+        }
+        if let Some(traffic) = state.road_trails() {
+            for edge in traffic
+                .edges()
+                .filter(|e| e.passes >= crate::road_art::MIN_TRAFFIC)
+            {
+                add(edge.from, edge.to, edge.passes);
+            }
+        }
+        for (tile, (mask, n)) in lanes {
+            let wear = 0.60 + f32::from(n.min(10)) * 0.04;
+            streets
+                .ground
+                .insert(tile, (F::ALL[F::Lane1 as usize + mask - 1], wear));
+        }
+        for f in civ.fields().iter().filter(|s| window.sees(s.x, s.y)) {
+            let Some(c) = state.cell(f.x, f.y) else {
+                continue;
+            };
+            if c.burning || c.lava_mu > 0 || c.ice_mu > 0 || c.water_mu >= 32 {
+                continue;
+            }
+            let crop = match f.growth {
+                0..=8 => F::Furrows,
+                _ if c.soil_moisture_mu == 0 => F::Wilt,
+                9..=68 => F::Sprouts,
+                _ => F::Barley,
+            };
+            streets.ground.insert((f.x, f.y), (crop, 1.));
+        }
+        streets
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn frontier_overview_and_closeup_preserve_the_journal() {
+        use crate::{
+            journal::{Command, Journal, Receipt},
+            studio::StudioAtlas,
+            Preset,
+        };
+        let side = 256;
+        let preset = Preset::Watershed;
+        let mut w = World::new_frontier(9181, preset, side).unwrap();
+        let mut j = Journal::new_frontier(9181, preset, side).unwrap();
+        let (x, y) = (64..192)
+            .flat_map(|y| (64..192).map(move |x| (x, y)))
+            .find(|&(x, y)| {
+                w.cell(x, y).is_some_and(|c| {
+                    c.material.is_solid()
+                        && c.vegetation_mu >= 60
+                        && c.water_mu == 0
+                        && c.ice_mu == 0
+                        && c.temp_d10 <= 400
+                        && !c.burning
+                        && c.lava_mu == 0
+                })
+            })
+            .unwrap();
+        assert!(matches!(
+            j.commit(
+                &mut w,
+                Command::Found {
+                    x,
+                    y,
+                    culture: Culture::Verdant
+                }
+            ),
+            Ok(Receipt::Found(_))
+        ));
+        let before = w.canonical_bytes().unwrap();
+        let atlas = StudioAtlas::bake(w.seed()).unwrap();
+        let pane = [540, 960];
+        let mut cam = Camera::fit(side, pane);
+        let is_hall = |q: &eidolith::lumen_aion::LumenQuadInstance| {
+            let [l, t, r, b] = atlas.uv(F::LeafHall);
+            q.flags == 2
+                && (q.u0 - l).abs() < 1e-5
+                && (q.u1 - r).abs() < 1e-5
+                && (q.v0 - t).abs() < 1e-5
+                && (q.v1 - b).abs() < 1e-5
+        };
+        for span in [256., 72., 14., 4.] {
+            cam.focus(side, pane, [x, y], Some(span));
+            let f = crate::presentation::styled_frame(&w, &atlas, cam, pane);
+            assert_eq!(f.iter().filter(|q| is_hall(q)).count(), 1, "span {span}");
+            assert!(f.len() < crate::view::MAX_FRAME_QUADS - 2500);
+            assert!(f.iter().all(|q| q.x0 >= 0.
+                && q.y0 >= 0.
+                && q.x0 < q.x1
+                && q.y0 < q.y1
+                && q.x1 <= 540.
+                && q.y1 <= 960.));
+            assert_eq!(f, crate::presentation::styled_frame(&w, &atlas, cam, pane));
+        }
+        cam.focus(side, pane, [0, 0], Some(8.));
+        let away = crate::presentation::styled_frame(&w, &atlas, cam, pane);
+        assert!(!away.iter().any(is_hall));
+        assert_eq!(before, w.canonical_bytes().unwrap());
+    }
+    #[test]
+    fn lanes_join_real_passages_only_and_reversals_do_not_double_draw() {
+        let mut map = BTreeMap::new();
+        let a = (32, 20);
+        join(&mut map, a, (30, 20), 2);
+        join(&mut map, a, (33, 21), 4);
+        join(&mut map, a, (33, 20), 0);
+        assert!(map.is_empty());
+        for b in [(32, 19), (32, 21), (33, 20)] {
+            join(&mut map, a, b, 1);
+            join(&mut map, b, a, 7);
+        }
+        assert_eq!(map.len(), 4);
+        assert_eq!(map[&a], (7, 7));
+        assert_eq!(map[&(33, 20)], (8, 7));
+    }
+    #[test]
+    fn distinct_site_stages_occupancy_and_fortification() {
+        let mut b = CivicBuilding {
+            town: 12,
+            x: 4,
+            y: 12,
+            kind: CivicBuildingKind::Hall,
+            stage: None,
+            ordinal: 0,
+        };
+        assert_eq!(roof(b, Culture::Dawnfolk, false, true), F::Ruin);
+        assert_eq!(roof(b, Culture::Dawnfolk, true, true), F::Citadel);
+        assert_eq!(roof(b, Culture::Verdant, true, false), F::LeafHall);
+        b.kind = CivicBuildingKind::House;
+        for (stage, frame) in [
+            (BuildStage::Foundation, F::StonePad),
+            (BuildStage::Framing, F::TimberFrame),
+            (BuildStage::Finishing, F::RoofFrame),
+        ] {
+            b.stage = Some(stage);
+            assert_eq!(roof(b, Culture::Stonekin, true, true), frame);
+        }
+    }
+}

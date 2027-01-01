@@ -5983,7 +5983,7 @@ mod living_bestiary_normal_world_tests {
         let pane = [420, 390];
         let (seed, side, preset) = (9181, 64, Preset::Continents);
         let atlas = StudioAtlas::bake(seed).unwrap();
-        assert_eq!((atlas.image.width, atlas.image.height), (216, 576));
+        assert_eq!((atlas.image.width, atlas.image.height), (216, 1008));
         for action in [
             Action::Spawn(Kind::VerdantStag),
             Action::Spawn(Kind::AbyssShoal),
