@@ -526,7 +526,7 @@ impl MigrationCustody {
                     return Ok(Outcome::Held);
                 }
                 let id = civ.towns.len() as u32 + 1;
-                civ.towns[src].residents -= 1;
+                civ.change_population(src,false);
                 civ.workers[i].town = id;
                 civ.towns.push(Town {
                     id,
