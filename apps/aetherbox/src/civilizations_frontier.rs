@@ -111,26 +111,66 @@ pub(super) fn move_to(
         return None;
     }
     let pass = |q: Tile| terrain(q.0, q.1).is_some_and(|c| ground(&c, t.culture.traits()));
+    if !pass(goal) {
+        return None;
+    }
+    // A step that merely decreases the distance can bounce indefinitely
+    // against a wall. Verify a complete Manhattan path or find a detour.
+    let straight = |mut p: Tile, horizontal: bool| {
+        while p != goal {
+            if p.0 != goal.0 && (p.1 == goal.1 || horizontal) {
+                if p.0 < goal.0 {
+                    p.0 += 1;
+                } else {
+                    p.0 -= 1;
+                }
+            } else if p.1 < goal.1 {
+                p.1 += 1;
+            } else {
+                p.1 -= 1;
+            }
+            if !pass(p) {
+                return false;
+            }
+        }
+        true
+    };
     if let Some(q) = neighbors(here, side)
         .filter(|&q| distance(q, goal) < distance(here, goal) && pass(q))
+        .filter(|&q| straight(q, true) || straight(q, false))
         .min_by_key(|&(x, y)| (x.abs_diff(t.x) % 4 != 0 && y.abs_diff(t.y) % 4 != 0, x, y))
     {
         return Some(q);
     }
-    let mut seen = BTreeSet::from([here]);
-    let mut queue = VecDeque::from([(here, here)]);
-    while let Some((point, first)) = queue.pop_front() {
+    // Prefer cells pointing back towards the destination. A wide riverbend
+    // can exhaust an unweighted search even in a small district.
+    use std::{cmp::Reverse, collections::BinaryHeap};
+    let mut cost = BTreeMap::from([(here, 0u32)]);
+    let mut queue = BinaryHeap::from([Reverse((
+        distance(here, goal),
+        distance(here, goal),
+        here,
+        here,
+    ))]);
+    while let Some(Reverse((total, left, point, first))) = queue.pop() {
+        let steps = total - left;
+        if cost[&point] != steps {
+            continue;
+        }
+        if point == goal {
+            return Some(first);
+        }
+        if cost.len() >= 192 {
+            break;
+        }
         for q in neighbors(point, side) {
-            if !seen.insert(q) || !pass(q) {
+            if cost.get(&q).is_some_and(|&n| n <= steps + 1) || !pass(q) {
                 continue;
             }
             let step = if point == here { q } else { first };
-            if q == goal || distance(q, goal) < distance(here, goal) {
-                return Some(step);
-            }
-            if seen.len() < 96 {
-                queue.push_back((q, step));
-            }
+            let remaining = distance(q, goal);
+            cost.insert(q, steps + 1);
+            queue.push(Reverse((steps + 1 + remaining, remaining, q, step)));
         }
     }
     None
@@ -359,6 +399,7 @@ pub(super) struct Frontier {
 struct District {
     population: usize,
     hall_beds: usize,
+    incoming: [u16; 3],
     homes: Vec<usize>,
     farms: Vec<usize>,
     project: Option<usize>,
@@ -554,6 +595,14 @@ fn neighbors((x, y): Tile, side: u16) -> impl Iterator<Item = Tile> {
 }
 
 impl Frontier {
+    /// Count outstanding loads before authorizing another landscape debit.
+    pub(super) fn incoming(&self, town: u32, job: Job) -> u16 {
+        self.districts[town as usize - 1]
+            .incoming
+            .get(job as usize)
+            .copied()
+            .unwrap_or(0)
+    }
     pub(super) fn open_home(&self, district: usize) -> Option<usize> {
         let d = &self.districts[district];
         d.homes.iter().copied().find(|&idx| {
@@ -615,6 +664,7 @@ impl Frontier {
         debug_assert!(units > 0 && !self.tasks.get(&worker.id).is_some_and(|t| t.units != 0));
         let target = self.drop_site(town, (worker.x, worker.y), terrain);
         self.freight[job as usize].collected += u64::from(units);
+        self.districts[town.id as usize - 1].incoming[job as usize] += units;
         self.tasks.insert(
             worker.id,
             CivicTask {
@@ -658,11 +708,20 @@ impl Frontier {
         let Some(task) = self.tasks.get_mut(&w.id) else {
             return;
         };
-        if task.units == 0
-            || task.target != (w.x, w.y)
-            || w.hp == 0
-            || !terrain(w.x, w.y).is_some_and(|c| ground(&c, t.culture.traits()))
+        if task.units == 0 || w.hp == 0 {
+            return;
+        }
+        // A worker may reach another completed store first while seeking
+        // shelter or detouring around a flooded street.
+        if task.target != (w.x, w.y)
+            && !self.districts[t.id as usize - 1].homes.iter().any(|&idx| {
+                let b = self.buildings[idx];
+                (w.x, w.y) == (b.x, b.y)
+            })
         {
+            return;
+        }
+        if !terrain(w.x, w.y).is_some_and(|c| ground(&c, t.culture.traits())) {
             return;
         }
         let (stock, limit) = match task.job {
@@ -674,10 +733,12 @@ impl Frontier {
         let accepted = task.units.min(limit.saturating_sub(*stock));
         *stock += accepted;
         task.units -= accepted;
+        self.districts[t.id as usize - 1].incoming[task.job as usize] -= accepted;
         self.freight[task.job as usize].delivered += u64::from(accepted);
         if task.units == 0 {
             task.role = CivicRole::Rest;
             task.job = Job::Rest;
+            task.target = (w.x, w.y);
         }
     }
 
@@ -691,6 +752,7 @@ impl Frontier {
             d.supply = Some(CivicSupply::Lost);
         }
         if let Some(task) = self.tasks.remove(&id).filter(|task| task.units > 0) {
+            d.incoming[task.job as usize] -= task.units;
             self.freight[task.job as usize].lost += u64::from(task.units);
         }
     }
@@ -791,6 +853,9 @@ impl Frontier {
         for d in &self.districts {
             mix(d.population as u64);
             mix(d.hall_beds as u64);
+            for v in d.incoming {
+                mix(v.into());
+            }
             mix(d.homes.len() as u64);
             mix(d.project.map_or(0, |p| 1 + p as u64));
             match d.supply {

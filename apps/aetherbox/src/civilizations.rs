@@ -2712,17 +2712,18 @@ impl Civilizations {
             let town = &mut self.towns[worker.town as usize - 1];
             let e = equipment(worker.town);
             let district = self.frontier.is_some();
+            let incoming = self.frontier.as_ref().map_or(0, |f| f.incoming(t.id, action));
             let q = |base, scale, stock: u16| {
                 let units = crate::industry::Equipment::apply(base, scale);
                 // A return trip carries a bundle, still debited from this tile.
                 let load = if district { units.saturating_mul(3) } else { units };
                 let limit = if district && action == Job::Forage { frontier::PANTRY } else { MAX_STOCK };
-                load.min(limit.saturating_sub(stock))
+                load.min(limit.saturating_sub(stock).saturating_sub(incoming))
             };
             let yield_ = match action {
                 Job::Forage if duty.and_then(|d|d.field).is_some() => {
                     let index=duty.unwrap().field.unwrap();
-                    self.frontier.as_mut().unwrap().harvest_field(index,tick,frontier::PANTRY.saturating_sub(town.food))
+                    self.frontier.as_mut().unwrap().harvest_field(index,tick,frontier::PANTRY.saturating_sub(town.food).saturating_sub(incoming))
                 }
                 Job::Forage => {
                     let amount = q(traits.food_yield, e.food_permille, town.food);
@@ -2765,6 +2766,16 @@ impl Civilizations {
                 if let Some((x,y))=frontier::move_to(self.side,t,tile,task.target,&terrain){
                     self.workers[i].x=x;
                     self.workers[i].y=y;
+                }
+            } else if district && (caution.is_some() || vulnerable) && !shelter_here {
+                // A straight greedy retreat can bounce between the same two
+                // riverbank tiles. A laden worker can also shelter at the
+                // assigned store if it remains safe.
+                let goal = labor[i].filter(|_| hauling).map_or(home, |a| a.target);
+                let safe_route = |x,y| if Some((x,y)) == caution { None } else { terrain(x,y) };
+                if let Some((x,y)) = frontier::move_to(self.side,t,tile,goal,&safe_route) {
+                    self.workers[i].x = x;
+                    self.workers[i].y = y;
                 }
             } else if let Some((x, y)) = to_plot.or(to_council) {
                 self.workers[i].x = x;
