@@ -96,7 +96,8 @@ impl Host {
             }else if civ.is_hauling(a.id) {
                 "Hauling".to_owned()
             }else{format!("{:?}",a.job)};
-            let _=writeln!(out,"-{}|{}  ·  {} {}  ·  {}{}",a.id,worker_name(a.id,t.culture),t.culture.name(),t.id,duty,crown);
+            let lineage=self.world.lineage(a.id).map_or(String::new(),|k|format!("  ·  {}",k.name()));
+            let _=writeln!(out,"-{}|{}{lineage}  ·  {} {}  ·  {}{}",a.id,worker_name(a.id,t.culture),t.culture.name(),t.id,duty,crown);
             if out.len()>=30*1024 {break;}
         }
         out
