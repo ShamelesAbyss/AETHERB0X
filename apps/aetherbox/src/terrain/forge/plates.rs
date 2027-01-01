@@ -293,7 +293,38 @@ fn structure(r: &mut Stream, family: Preset) -> (Crust, usize) {
             }
             r.pick(364, 529)
         }
-        Preset::RiverKingdoms | Preset::Emberlands => {
+        Preset::Emberlands => {
+            // Overlapping volcanic shields trace a wandering hot spot.
+            // Earlier cones can collapse into lakes or break to open water.
+            let mut cone = shift(center, bearing, -r.pick(285, 640));
+            let mut heading = bearing;
+            let broken = r.pick(0, 2) != 0;
+            for k in 0..r.pick(3, 6) {
+                let radius = r.pick(260, 529);
+                if broken && (k % 2 == 0 || r.pick(0, 1) == 0) {
+                    crust.plates.push(cone);
+                }
+                crust
+                    .blocks
+                    .push(Plate::new(cone, heading, radius + r.pick(38, 283), radius));
+                if k == 0 || r.pick(0, 2) == 0 {
+                    let mouth = shift(cone, heading + 5, r.pick(-radius, radius));
+                    let pit = radius * r.pick(30, 56) / 100;
+                    crust
+                        .cuts
+                        .push(Plate::new(mouth, heading + 4, pit + 45, pit));
+                }
+                heading += r.pick(-4, 4);
+                let next = shift(cone, heading, r.pick(340, 606));
+                cone = if next.0.abs().max(next.1.abs()) > 752 {
+                    crust.origin(r, 645)
+                } else {
+                    next
+                };
+            }
+            r.pick(395, 587)
+        }
+        Preset::RiverKingdoms => {
             crust.blocks.push(Plate::new(
                 center,
                 bearing,
@@ -312,11 +343,7 @@ fn structure(r: &mut Stream, family: Preset) -> (Crust, usize) {
             for _ in 0..r.pick(1, 4) {
                 let a = r.pick(0, 23);
                 let reach = r.pick(186, 464);
-                let base = if family == Preset::Emberlands {
-                    r.pick(226, 691)
-                } else {
-                    r.pick(575, 947)
-                };
+                let base = r.pick(575, 947);
                 crust.cuts.push(Plate::new(
                     shift(center, a, base),
                     a + r.pick(-3, 3),
@@ -338,6 +365,7 @@ pub(super) fn uplift(key: u64, family: Preset, n: usize) -> Vec<Site> {
     let mut margins = Vec::with_capacity(n * n);
     let opening = match family {
         Preset::ShatteredSeas => 49 + (key % 63) as i32,
+        Preset::Emberlands => 30 + (key % 81) as i32,
         Preset::WanderingContinents => {
             if key % 5 == 0 {
                 6
