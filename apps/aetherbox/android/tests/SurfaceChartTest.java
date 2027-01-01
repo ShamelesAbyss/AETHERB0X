@@ -23,6 +23,25 @@ public final class SurfaceChartTest {
             }
             assert colors.size() == 9;
         }
+        for (int charge : new int[]{72, 96}) {
+            byte[] packet = Files.readAllBytes(Paths.get(args[0], "mire-" + charge + ".bin"));
+            reject(packet);
+            SurfaceChart mire = new SurfaceChart(packet, true);
+            assert mire.active.length == 1 && mire.counts[4] == 1 && mire.counts[0] == 1023;
+            assert packet[16 + mire.active[0]] == charge;
+            for (int invalid : new int[]{97, 128, 255}) {
+                packet[16] = (byte)invalid;
+                try {
+                    new SurfaceChart(packet, true);
+                    throw new AssertionError("Invalid mire charge accepted");
+                } catch (IllegalArgumentException expected) {}
+            }
+            Arrays.fill(packet, 16, packet.length, (byte)0);
+            int i = 16;
+            for (int q : new int[]{1,11,12,35,36,71,72,96}) packet[i++] = (byte)q;
+            assert Arrays.equals(new SurfaceChart(packet, true).counts, new int[]{1016,2,2,2,2});
+        }
+        System.out.println("PASS active Aethermire, intensity bands, paused recast and invalid charge");
         for (int side : new int[]{64, 256}) {
             byte[] bytes = Files.readAllBytes(Paths.get(args[0], "biomes-" + side + ".bin"));
             SurfaceChart chart = new SurfaceChart(bytes);

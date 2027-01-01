@@ -24,16 +24,16 @@ import com.shamelessabyss.aetherbox.DominionChart.Route;
 final class DominionView extends View {
     interface Visit {void city(int key,String title,long revision);}
     private static final int NATURAL=0,AUTO=1,KINGDOMS=2,CITIES=3,SPECIES=4,
-        CULTURE=5,DIPLOMACY=6,MILITARY=7,PEOPLE=8,STORES=9,TRADE=10,BIOMES=11;
+        CULTURE=5,DIPLOMACY=6,MILITARY=7,PEOPLE=8,STORES=9,TRADE=10,BIOMES=11,MIRE=12;
     // Layer numbers are persisted. Keep the terrain lens near the top on small screens.
-    private static final int[] MENU={NATURAL,AUTO,KINGDOMS,BIOMES,CITIES,SPECIES,CULTURE,
+    private static final int[] MENU={NATURAL,AUTO,KINGDOMS,BIOMES,MIRE,CITIES,SPECIES,CULTURE,
         DIPLOMACY,MILITARY,PEOPLE,STORES,TRADE};
     private static final String[] MODES={"Natural world","Automatic","Kingdoms","Cities","Species",
-        "Cultures","Diplomacy","Military","Population","Food stores","Trade routes","Biomes"};
+        "Cultures","Diplomacy","Military","Population","Food stores","Trade routes","Biomes","Supernatural corruption"};
     private static final String[] KEY={"","Zoom out for borders","Crown · capital    ◆ · dispute","Thin lines · provinces",
         "Founding peoples","Local traditions","Choose a flag to compare","Standards · troops    Lines · targets",
         "Darker gold · larger towns","Amber · hunger    Mint · food","Cargo in transit",
-        "Live terrain · open Legend to isolate a biome"};
+        "Live terrain · open Legend to isolate a biome", "Aethermire · follow active spills"};
     private static final int[] TIES={0xffa5adbb,0xff48cf81,0xfff25350,0xff50acff,0xffffd554,0xffff9040,0xffb391ff,0xfffcfaf0};
     private static final int[] SAFE={0xff57bdee,0xffed9729,0xff009e73,0xffe18dc1,0xfff4dc50,0xff8679ee,0xffff6245,0xff46e6cf};
     private static final int[] KIN={0xffefb753,0xff49d69f,0xff9dbbff,0xffff7356,0xffce87f2,0xff1ed6c7,0xff9fabb5};
@@ -83,11 +83,12 @@ final class DominionView extends View {
         setWillNotDraw(false);
     }
     boolean enabled(){return mode!=NATURAL;}
-    boolean surfaceLayer(){return mode==BIOMES;}
-    int exportKind(){return surfaceLayer()?18:16;}
+    boolean surfaceLayer(){return mode==BIOMES||mode==MIRE;}
+    private SurfaceChart.Band[] bands(){return mode==MIRE?SurfaceChart.MIRE:SurfaceChart.BIOMES;}
+    int exportKind(){return mode==MIRE?19:mode==BIOMES?18:16;}
     private void describeLayer(){
         setContentDescription(MODES[mode]+" map. "+(surfaceLayer()
-            ?"Use Legend to explore the terrain.":"Choose Map for display modes and a list of courts."));
+            ?"Use Legend to explore this layer.":"Choose Map for display modes and a list of courts."));
     }
     private boolean has(int bit){return (options&bit)!=0;}
     private int px(float n){return (int)(n*d+0.5f);}
@@ -119,7 +120,7 @@ final class DominionView extends View {
         if(surfaceLayer()){
             if(packet!=null){
                 try{
-                    terrain=new SurfaceChart(packet);
+                    terrain=new SurfaceChart(packet,mode==MIRE);
                     if(terrain.side!=side)throw new IllegalArgumentException("Mismatched surface");
                     rebuild();
                 }catch(IllegalArgumentException ex){clearSurvey();refresh.set(true);}
@@ -173,7 +174,7 @@ final class DominionView extends View {
             boolean safe=has(SAFE_COLORS);
             for(int i=0;i<colors.length;i++){
                 int code=terrain.cells[i];
-                colors[i]=focus<0||code==focus?SurfaceChart.BIOMES[code].ink(safe):0xff102032;
+                colors[i]=focus<0||code==focus?bands()[code].ink(safe):0xff102032;
             }
             fill.setPixels(colors,0,n,0,0,n,n);
             return;
@@ -268,6 +269,25 @@ final class DominionView extends View {
         paint.setColor(color);paint.setStrokeWidth(w*d);
         c.drawLine(sx(ax+.5f),sy(ay+.5f),sx(bx+.5f),sy(by+.5f),paint);
     }
+    private void drawMire(Canvas c){
+        // Keep a single eroding tile visible at world zoom. The field
+        // itself remains at tile resolution. Larger rings mean more charge.
+        float pitch=dx*getWidth();
+        c.save();c.clipRect(world);
+        paint.setStyle(Paint.Style.STROKE);
+        for(int at:terrain.active){
+            int band=terrain.cells[at];
+            if(focus>=0&&focus!=band)continue;
+            float x=sx(at%terrain.side+.5f),y=sy(at/terrain.side+.5f);
+            float radius=Math.max(d*(1.7f+band),pitch*(.16f+band*.05f));
+            paint.setColor(0xff17142a);paint.setStrokeWidth(3*d);
+            c.drawCircle(x,y,radius,paint);
+            paint.setColor(has(CONTRAST)?PAPER:bands()[band].ink(has(SAFE_COLORS)));
+            paint.setStrokeWidth(1.45f*d);
+            c.drawCircle(x,y,radius,paint);
+        }
+        paint.setStyle(Paint.Style.FILL);c.restore();
+    }
     @Override protected void onDraw(Canvas c){
         tags.clear();
         if(mode==NATURAL||fill==null||dx<=0||dy<=0)return;
@@ -278,6 +298,7 @@ final class DominionView extends View {
             c.save();
             c.clipOutRect(dockLeft*getWidth(),dockTop*getHeight(),dockRight*getWidth(),dockBottom*getHeight());
             c.drawBitmap(fill,null,world,tiles);
+            if(mode==MIRE&&(has(CONTRAST)||surfaceOpacity>0))drawMire(c);
             c.restore();
             return;
         }
@@ -407,7 +428,7 @@ final class DominionView extends View {
         detail(current,pressed.army);return true;
     }
     private void change(int selected){
-        if(selected!=mode&&(surfaceLayer()||selected==BIOMES)){
+        if(selected!=mode&&(surfaceLayer()||selected==BIOMES||selected==MIRE)){
             clearSurvey();focus=-1;
         }
         mode=selected;tags.clear();pressed=null;
@@ -484,7 +505,7 @@ final class DominionView extends View {
     void choose(){
         LinearLayout p=panel();
         p.addView(paragraph("MAP · "+MODES[mode].toUpperCase(Locale.ROOT),GOLD,14));
-        p.addView(paragraph(surfaceLayer()?"Open Legend to see coverage or highlight one biome."
+        p.addView(paragraph(mode==MIRE?"Open Legend to find active spills. Larger rings mark stronger charge.":surfaceLayer()?"Open Legend to see coverage or highlight one biome."
             :"Choose a flag to open its court. Stripes mark disputed or occupied land.",PAPER,14));
         final AlertDialog dialog=new AlertDialog.Builder(getContext()).setView(sheet(p))
             .setNegativeButton("Close",null).setNeutralButton("Display",(a,b)->settings()).create();
@@ -523,21 +544,27 @@ final class DominionView extends View {
             }).setNegativeButton("Close",null).show();
     }
 
-    String legendTitle(){return focus<0?"Legend":SurfaceChart.BIOMES[focus].name;}
+    String legendTitle(){return focus<0?"Legend":bands()[focus].name;}
 
-    /** Coverage is an explicitly dated observation. The highlight follows new samples. */
+    /** Coverage is sampled when this panel opens. The highlight follows new samples. */
     void showLegend(){
         if(!surfaceLayer())return;
         final long epoch=revision;
         LinearLayout p=panel();
-        p.addView(paragraph("BIOMES  ·  "+(terrain==null?"Surveying…":"Tick "+terrain.tick),GOLD,16));
-        p.addView(paragraph("Share of the whole map. Tap a biome to dim the rest and follow it as the world changes.",PAPER,14));
+        boolean mire=mode==MIRE;
+        String summary=terrain==null?"Surveying…":mire
+            ?terrain.active.length==0?"No active spills":terrain.active.length==1?"1 active tile":terrain.active.length+" active tiles"
+            :"Whole map";
+        p.addView(paragraph((mire?"AETHERMIRE":"BIOMES")+"  ·  "+summary,GOLD,16));
+        p.addView(paragraph(mire
+            ?"Cast Aethermire from Weather on dry ground. Stronger spills have larger rings. Watch water weaken the mire in slow motion. Tap a strength to isolate it."
+            :"Share of the whole map. Tap a biome to dim the rest and follow it as the world changes.",PAPER,14));
         final AlertDialog dialog=new AlertDialog.Builder(getContext()).setView(sheet(p))
             .setPositiveButton("Done",null).setNeutralButton("Display",(a,b)->settings())
             .setNegativeButton("Show all",(a,b)->highlight(epoch,-1)).create();
-        for(int i=0;i<SurfaceChart.BIOMES.length;i++){
+        for(int i=0;i<bands().length;i++){
             final int code=i;
-            SurfaceChart.Band band=SurfaceChart.BIOMES[i];
+            SurfaceChart.Band band=bands()[i];
             LinearLayout row=new LinearLayout(getContext());
             row.setPadding(px(18),px(4),px(18),px(4));row.setGravity(Gravity.CENTER_VERTICAL);
             row.setMinimumHeight(px(56));row.setFocusable(true);
@@ -552,14 +579,14 @@ final class DominionView extends View {
             name.setPadding(px(12),0,px(8),0);hint.setPadding(px(12),0,px(8),0);
             labels.addView(name);labels.addView(hint);
             row.addView(labels,new LinearLayout.LayoutParams(0,-2,1));
-            String share=terrain==null?"":terrain.share(code);
+            String share=terrain==null?"":mire?Integer.toString(terrain.counts[code]):terrain.share(code);
             TextView percent=paragraph(share,GOLD,15);percent.setPadding(0,0,0,0);
             row.addView(percent);
             if(code==focus)row.setBackgroundColor(0xff253c43);
             row.setSelected(code==focus);
             row.setContentDescription(band.name+". "+band.hint+". "+share
                 +(terrain==null?"":", "+terrain.counts[code]+" tiles.")
-                +(code==focus?" Show all biomes.":" Highlight this biome."));
+                +(code==focus?" Show all.":" Highlight this group."));
             row.setOnClickListener(v->{dialog.dismiss();highlight(epoch,code==focus?-1:code);});
             p.addView(row);
         }

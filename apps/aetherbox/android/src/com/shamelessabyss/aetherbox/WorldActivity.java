@@ -166,7 +166,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             String title=chart.legendTitle();
             if(!title.contentEquals(legendButton.getText())){
                 legendButton.setText(title);
-                legendButton.setContentDescription("Biome legend · "+title);
+                legendButton.setContentDescription( "Map legend · "+title);
             }
         }
     }
@@ -530,7 +530,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         mapBar=new LinearLayout(this);
         mapBar.setGravity(Gravity.CENTER_VERTICAL);
         mapBar.addView(status,new LinearLayout.LayoutParams(0,-2,1f));
-        legendButton=button(mapBar,"Legend","Biome legend",false,()->chart.showLegend());
+        legendButton=button(mapBar,"Legend","Map legend",false,()->chart.showLegend());
         legendButton.setLayoutParams(new LinearLayout.LayoutParams(dp(88),dp(46)));
         mapButton=button(mapBar,"Map","Map modes and borders",true,()->chart.choose());
         mapButton.setLayoutParams(new LinearLayout.LayoutParams(dp(76),dp(46)));

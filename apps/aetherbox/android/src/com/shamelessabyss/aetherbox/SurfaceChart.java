@@ -32,25 +32,51 @@ final class SurfaceChart {
         new Band("Ash",        "Rubble and burning ground",    0xff613849, 0xff3a3130),
         new Band("Lava",       "Molten rock",                  0xffff4c23, 0xffe56b00)
     };
+    // The mire is sparse even on a continental board. Retain just the
+    // active positions for markers so panning needs no second grid scan.
+    static final Band[] MIRE = {
+        new Band("Clear", "No active mire", 0x00000000, 0x00000000),
+        new Band("Trace", "Below the threshold for erosion", 0xff95eed5, 0xff8bddff),
+        new Band("Seeping", "Can erode dry ground", 0xff8d8afe, 0xff3462cf),
+        new Band("Strong", "A fresh spill can flow downhill", 0xffdf54e8, 0xffed8414),
+        new Band("Intense", "A full casting or more", 0xffffbe5a, 0xffffec69)
+    };
+    final int[] active;
     final int side;
     final long tick;
     final byte[] cells;
     final int[] counts;
 
-    SurfaceChart(byte[] packet) {
+    SurfaceChart(byte[] packet) { this(packet, false); }
+
+    SurfaceChart(byte[] packet, boolean mire) {
         if (packet == null || packet.length < 16) throw new IllegalArgumentException("Missing surface");
         ByteBuffer b = ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN);
-        if (b.getInt() != 0x314f4942) throw new IllegalArgumentException("Expected BIO1");
+        int expected = mire ? 0x31524f43 : 0x314f4942; // COR1 or BIO1
+        if (b.getInt() != expected) throw new IllegalArgumentException("Wrong surface layer");
         side = b.getInt();
         tick = b.getLong();
         if (side < 1 || side > 256 || b.remaining() != side * side)
             throw new IllegalArgumentException("Invalid surface dimensions");
         cells = new byte[b.remaining()];
-        counts = new int[BIOMES.length];
+        counts = new int[mire ? MIRE.length : BIOMES.length];
         b.get(cells);
-        for (int code : cells) {
-            if (code < 0 || code >= counts.length) throw new IllegalArgumentException("Unknown biome");
+        for (int i = 0; i < cells.length; i++) {
+            int code = cells[i] & 255;
+            if (mire) {
+                if (code > 96) throw new IllegalArgumentException("Invalid mire charge");
+                code = code == 0 ? 0 : code < 12 ? 1 : code < 36 ? 2 : code < 72 ? 3 : 4;
+                cells[i] = (byte) code;
+            }
+            if (code >= counts.length) throw new IllegalArgumentException("Unknown biome");
             counts[code]++;
+        }
+        int n = mire ? cells.length - counts[0] : 0;
+        if (n > 96) throw new IllegalArgumentException("Too many mire deposits");
+        active = new int[n];
+        if (n > 0) {
+            int out = 0;
+            for (int i = 0; i < cells.length; i++) if (cells[i] != 0) active[out++] = i;
         }
     }
 
