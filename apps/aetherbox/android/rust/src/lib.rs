@@ -710,6 +710,7 @@ pub unsafe extern "C" fn ab_android_prepare_export(p: *mut Host, kind: u32) -> u
             18 => chart::biomes(&host.world),
             19 => corruption::observe(&host.world),
             20 => chart::religions(host),
+            21 => chart::ecology(&host.world),
             14 => {
                 let w=&host.world;
                 let mut text=String::new();

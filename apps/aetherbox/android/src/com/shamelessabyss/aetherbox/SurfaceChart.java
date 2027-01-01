@@ -41,6 +41,58 @@ final class SurfaceChart {
         new Band("Strong", "A fresh spill can flow downhill", 0xffdf54e8, 0xffed8414),
         new Band("Intense", "A full casting or more", 0xffffbe5a, 0xffffec69)
     };
+    static final Band[] HABITAT = {
+        new Band("Open water", "Water depth of 160 or more", 0xff175985, 0xff1a3f78),
+        new Band("Bare", "No vegetation", 0xff935941, 0xffa65022),
+        new Band("Sparse", "1–199 vegetation", 0xffdab561, 0xffeace66),
+        new Band("Growing", "200–499 vegetation", 0xff3f9e76, 0xff51bada),
+        new Band("Dense", "500 or more vegetation", 0xff184936, 0xff00654e)
+    };
+    // All wildlife counters refer to Bestiary individuals. A previous observation
+    // is used only inside one live world, never as authoritative history.
+    static final class Wildlife {
+        static final String[] NAMES = {"Verdant Stag", "Lantern Mycelith", "Abyss Shoal",
+            "Crystal Grazer", "Aether Drift", "Gloom Stalker"};
+        final int[] totals = new int[6], low = new int[6];
+        final long[] losses = new long[6];
+        final long[] ids;
+        final int[] at, origin, energy;
+        final long elapsed, lost;
+        int moved;
+
+        Wildlife(ByteBuffer b, int side, long[] counters, Wildlife older, long ticks) {
+            if (b.remaining() % 13 != 0 || b.remaining() / 13 > 4096)
+                throw new IllegalArgumentException("Invalid wildlife rows");
+            int n = b.remaining() / 13;
+            ids = new long[n]; at = new int[n]; origin = new int[n]; energy = new int[n];
+            elapsed = older == null ? 0 : ticks;
+            long delta = 0;
+            for (int k=0; k<6; k++) {
+                losses[k] = counters[k];
+                if (older != null) delta += Math.max(0, losses[k] - older.losses[k]);
+            }
+            lost = delta;
+            for (int i=0, j=0; i<n; i++) {
+                ids[i] = b.getLong();
+                int x = b.get() & 255, y = b.get() & 255, kind = b.get() & 255;
+                energy[i] = b.getShort() & 65535;
+                if (ids[i] == 0 || (i>0 && Long.compareUnsigned(ids[i-1],ids[i])>=0)
+                    || x>=side || y>=side || kind>=6 || energy[i]>1000)
+                    throw new IllegalArgumentException("Invalid wildlife observation");
+                totals[kind]++;
+                if (energy[i]<200) low[kind]++;
+                at[i] = y*side + x;
+                origin[i] = at[i];
+                if (older == null) continue;
+                while (j<older.ids.length && Long.compareUnsigned(older.ids[j],ids[i])<0) j++;
+                if (j<older.ids.length && older.ids[j]==ids[i] && older.at[j]!=at[i]) {
+                    origin[i] = older.at[j];
+                    moved++;
+                }
+            }
+        }
+    }
+    final Wildlife wildlife;
     final int[] active;
     final int side;
     final long tick;
@@ -49,18 +101,27 @@ final class SurfaceChart {
 
     SurfaceChart(byte[] packet) { this(packet, false); }
 
-    SurfaceChart(byte[] packet, boolean mire) {
+    SurfaceChart(byte[] packet, boolean mire) { this(packet, mire ? 19 : 18, null); }
+
+    SurfaceChart(byte[] packet, int layer, SurfaceChart previous) {
+        boolean mire=layer==19, ecology=layer==21;
+        if (!mire && !ecology && layer!=18) throw new IllegalArgumentException("Unknown layer");
         if (packet == null || packet.length < 16) throw new IllegalArgumentException("Missing surface");
         ByteBuffer b = ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN);
-        int expected = mire ? 0x31524f43 : 0x314f4942; // COR1 or BIO1
+        int expected = ecology ? 0x314f4345 : mire ? 0x31524f43 : 0x314f4942; // ECO1, COR1, BIO1
         if (b.getInt() != expected) throw new IllegalArgumentException("Wrong surface layer");
         side = b.getInt();
         tick = b.getLong();
-        if (side < 1 || side > 256 || b.remaining() != side * side)
+        if (side < 1 || side > 256 || (ecology ? b.remaining()<24+side*side : b.remaining()!=side*side))
             throw new IllegalArgumentException("Invalid surface dimensions");
-        cells = new byte[b.remaining()];
-        counts = new int[mire ? MIRE.length : BIOMES.length];
+        long[] counters = ecology ? new long[6] : null;
+        if (ecology) for (int k=0; k<6; k++) counters[k] = Integer.toUnsignedLong(b.getInt());
+        cells = new byte[side*side];
+        counts = new int[ecology ? HABITAT.length : mire ? MIRE.length : BIOMES.length];
         b.get(cells);
+        boolean compare = ecology && previous!=null && previous.side==side && previous.tick<tick;
+        wildlife = ecology ? new Wildlife(b, side, counters, compare ? previous.wildlife : null,
+            compare ? tick-previous.tick : 0) : null;
         for (int i = 0; i < cells.length; i++) {
             int code = cells[i] & 255;
             if (mire) {
@@ -68,7 +129,7 @@ final class SurfaceChart {
                 code = code == 0 ? 0 : code < 12 ? 1 : code < 36 ? 2 : code < 72 ? 3 : 4;
                 cells[i] = (byte) code;
             }
-            if (code >= counts.length) throw new IllegalArgumentException("Unknown biome");
+            if (code >= counts.length) throw new IllegalArgumentException("Unknown terrain band");
             counts[code]++;
         }
         int n = mire ? cells.length - counts[0] : 0;

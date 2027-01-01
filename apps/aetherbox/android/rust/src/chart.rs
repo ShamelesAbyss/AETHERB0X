@@ -85,6 +85,79 @@ pub(super) fn biomes(w: &World) -> Option<Vec<u8>> {
     Some(buf)
 }
 
+/// ECO1 samples living Bestiary identities, never decorative sprites or the
+/// separate mass-scheduler fixture. Movement is a comparison of observations
+/// in the viewer. Nothing here schedules a tick, feeds an animal or writes a save.
+pub(super) fn ecology(w: &World) -> Option<Vec<u8>> {
+    use aetherbox::bestiary::Kind;
+    let side = w.side();
+    let bank = w.bestiary();
+    let count = bank.individuals().len();
+    if side > 256 || count > 4096 {
+        return None;
+    }
+    let mut buf = Vec::with_capacity(40 + usize::from(side).pow(2) + 13 * count);
+    buf.extend(*b"ECO1");
+    buf.extend(u32::from(side).to_le_bytes());
+    buf.extend(w.tick().to_le_bytes());
+    for kind in Kind::ALL {
+        buf.extend(bank.losses(kind).to_le_bytes());
+    }
+    for y in 0..side {
+        for x in 0..side {
+            let tile = w.cell(x, y)?;
+            buf.push(match (tile.water_mu, tile.vegetation_mu) {
+                (160.., _) => 0,
+                (_, 0) => 1,
+                (_, 1..=199) => 2,
+                (_, 200..=499) => 3,
+                _ => 4,
+            });
+        }
+    }
+    // The Bestiary is ordered by stable u64 ID, enabling a linear merge.
+    for animal in bank.individuals() {
+        if animal.x >= side || animal.y >= side {
+            return None;
+        }
+        buf.extend(animal.id.to_le_bytes());
+        buf.extend([animal.x as u8, animal.y as u8, animal.kind as u8]);
+        buf.extend(animal.energy.to_le_bytes());
+    }
+    Some(buf)
+}
+
+#[test]
+fn dominion_ecology_observes_exact_residents_and_replays() {
+    for side in [64, 256] {
+        let (mut w, mut journal) = super::forge::prepare(13762283057876645407, 0x270a, side).unwrap();
+        for target in [0, 8] {
+            while w.tick() < target {
+                journal.advance(&mut w).unwrap();
+            }
+            let before = w.canonical_bytes().unwrap();
+            let bytes = ecology(&w).unwrap();
+            assert_eq!(before, w.canonical_bytes().unwrap());
+            assert_eq!(bytes, ecology(&w).unwrap());
+            let creatures = w.bestiary().individuals();
+            assert!(creatures.len() > 0);
+            let from = 40 + (side * side) as usize;
+            assert_eq!(bytes.len(), from + creatures.len() * 13);
+            for (row, c) in bytes[from..].chunks_exact(13).zip(creatures) {
+                assert_eq!(&row[..8], &c.id.to_le_bytes());
+                assert_eq!(row[8..11], [c.x as u8, c.y as u8, c.kind as u8]);
+                assert_eq!(&row[11..], &c.energy.to_le_bytes());
+            }
+            let (_, replay) = super::Journal::reopen(&journal.encode()).unwrap();
+            assert_eq!(bytes, ecology(&replay).unwrap());
+            if let Ok(dir) = std::env::var("AETHERBOX_MAP_TEST_OUTPUT") {
+                let file = format!("eco-{side}-{target}.bin");
+                std::fs::write(std::path::Path::new(&dir).join(file), bytes).unwrap();
+            }
+        }
+    }
+}
+
 fn ties(w: &World, seat: u32, id: u32) -> u32 {
     let c = w.civilizations();
     if seat == 0 {

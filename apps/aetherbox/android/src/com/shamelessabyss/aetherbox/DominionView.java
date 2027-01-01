@@ -24,16 +24,17 @@ import com.shamelessabyss.aetherbox.DominionChart.Route;
 final class DominionView extends View {
     interface Visit {void city(int key,String title,long revision);}
     private static final int NATURAL=0,AUTO=1,KINGDOMS=2,CITIES=3,SPECIES=4,
-        CULTURE=5,DIPLOMACY=6,MILITARY=7,PEOPLE=8,STORES=9,TRADE=10,BIOMES=11,MIRE=12,RELIGIONS=13;
+        CULTURE=5,DIPLOMACY=6,MILITARY=7,PEOPLE=8,STORES=9,TRADE=10,BIOMES=11,MIRE=12,RELIGIONS=13,ECOLOGY=14;
     // Layer numbers are persisted. Keep the terrain lens near the top on small screens.
-    private static final int[] MENU={NATURAL,AUTO,KINGDOMS,BIOMES,MIRE,CITIES,SPECIES,CULTURE,RELIGIONS,
+    private static final int[] MENU={NATURAL,AUTO,KINGDOMS,BIOMES,ECOLOGY,MIRE,CITIES,SPECIES,CULTURE,RELIGIONS,
         DIPLOMACY,MILITARY,PEOPLE,STORES,TRADE};
     private static final String[] MODES={"Natural world","Automatic","Kingdoms","Cities","Species",
-        "Cultures","Diplomacy","Military","Population","Food stores","Trade routes","Biomes","Supernatural corruption","Religions"};
+        "Cultures","Diplomacy","Military","Population","Food stores","Trade routes","Biomes","Supernatural corruption","Religions","Ecology"};
     private static final String[] KEY={"","Zoom out for borders","♛ Capital    ◆ Dispute    ↑ Gain    ↓ Loss","Thin lines · provinces",
         "Founding peoples","Local traditions","Choose a flag to compare","Standards · troops    Lines · targets",
         "Darker gold · larger towns","Amber · hunger    Mint · food","Cargo in transit",
-        "Live terrain · open Legend to isolate a biome", "Aethermire · follow active spills","Local prayer circles · this session"};
+        "Live terrain · open Legend to isolate a biome", "Aethermire · follow active spills","Local prayer circles · this session",
+        "Wildlife · amber means low energy"};
     private static final int[] TIES={0xffa5adbb,0xff48cf81,0xfff25350,0xff50acff,0xffffd554,0xffff9040,0xffb391ff,0xfffcfaf0};
     private static final int[] SAFE={0xff57bdee,0xffed9729,0xff009e73,0xffe18dc1,0xfff4dc50,0xff8679ee,0xffff6245,0xff46e6cf};
     private static final int[] KIN={0xffefb753,0xff49d69f,0xff9dbbff,0xffff7356,0xffce87f2,0xff1ed6c7,0xff9fabb5};
@@ -83,9 +84,9 @@ final class DominionView extends View {
         setWillNotDraw(false);
     }
     boolean enabled(){return mode!=NATURAL;}
-    boolean surfaceLayer(){return mode==BIOMES||mode==MIRE;}
-    private SurfaceChart.Band[] bands(){return mode==MIRE?SurfaceChart.MIRE:SurfaceChart.BIOMES;}
-    int exportKind(){return mode==RELIGIONS?20:mode==MIRE?19:mode==BIOMES?18:16;}
+    boolean surfaceLayer(){return mode==BIOMES||mode==MIRE||mode==ECOLOGY;}
+    private SurfaceChart.Band[] bands(){return mode==ECOLOGY?SurfaceChart.HABITAT:mode==MIRE?SurfaceChart.MIRE:SurfaceChart.BIOMES;}
+    int exportKind(){return mode==ECOLOGY?21:mode==RELIGIONS?20:mode==MIRE?19:mode==BIOMES?18:16;}
     private void describeLayer(){
         setContentDescription(MODES[mode]+" map. "+(surfaceLayer()
             ?"Use Legend to explore this layer.":"Choose Map for display modes and a list of courts."));
@@ -130,7 +131,7 @@ final class DominionView extends View {
         if(surfaceLayer()){
             if(packet!=null){
                 try{
-                    terrain=new SurfaceChart(packet,mode==MIRE);
+                    terrain=new SurfaceChart(packet,exportKind(),terrain);
                     if(terrain.side!=side)throw new IllegalArgumentException("Mismatched surface");
                     rebuild();
                 }catch(IllegalArgumentException ex){clearSurvey();refresh.set(true);}
@@ -280,6 +281,36 @@ final class DominionView extends View {
         paint.setColor(color);paint.setStrokeWidth(w*d);
         c.drawLine(sx(ax+.5f),sy(ay+.5f),sx(bx+.5f),sy(by+.5f),paint);
     }
+    private void wildlife(Canvas c){
+        SurfaceChart.Wildlife w=terrain.wildlife;
+        if(w==null)return;
+        float pitch=dx*getWidth(),radius=Math.min(5*d,Math.max(1.35f*d,pitch*.17f));
+        c.save();c.clipRect(world);
+        for(int i=0;i<w.at.length;i++){
+            int at=w.at[i],n=terrain.side;
+            if(focus>=0&&terrain.cells[at]!=focus)continue;
+            float x=sx(at%n+.5f),y=sy(at/n+.5f);
+            if(x< -2*radius||y< -2*radius||x>getWidth()+2*radius||y>getHeight()+2*radius)continue;
+            // Same individual, previous sample. A hollow point never implies
+            // which route it took between sightings.
+            int prior=w.origin[i];
+            if(prior!=at&&pitch>=7*d){
+                paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(1.25f*d);
+                paint.setColor(0xcce2faff);
+                c.drawCircle(sx(prior%n+.5f),sy(prior/n+.5f),radius,paint);
+            }
+            boolean hungry=w.energy[i]<200;
+            paint.setStyle(Paint.Style.FILL);paint.setColor(0xff101a2b);
+            c.drawCircle(x,y,radius+d,paint);
+            paint.setColor(hungry?(has(SAFE_COLORS)?0xffffde30:0xffff992d):0xffe9fff9);
+            c.drawCircle(x,y,radius,paint);
+            if(hungry){
+                paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(d);
+                c.drawCircle(x,y,radius+1.9f*d,paint);
+            }
+        }
+        paint.setStyle(Paint.Style.FILL);c.restore();
+    }
     private void drawMire(Canvas c){
         // Keep a single eroding tile visible at world zoom. The field
         // itself remains at tile resolution. Larger rings mean more charge.
@@ -320,6 +351,7 @@ final class DominionView extends View {
             tiles.setAlpha(has(CONTRAST)?255:surfaceOpacity*255/100);
             c.drawBitmap(fill,null,world,tiles);
             if(mode==MIRE&&(has(CONTRAST)||surfaceOpacity>0))drawMire(c);
+            if(mode==ECOLOGY&&(has(CONTRAST)||surfaceOpacity>0))wildlife(c);
             return;
         }
         if(map==null)return;
@@ -470,7 +502,7 @@ final class DominionView extends View {
         detail(current,pressed.army);return true;
     }
     private void change(int selected){
-        if(selected!=mode&&(mode==RELIGIONS||selected==RELIGIONS||surfaceLayer()||selected==BIOMES||selected==MIRE)){
+        if(selected!=mode&&(mode==RELIGIONS||selected==RELIGIONS||surfaceLayer()||selected==BIOMES||selected==MIRE||selected==ECOLOGY)){
             clearSurvey();focus=-1;
         }
         mode=selected;tags.clear();pressed=null;
@@ -557,7 +589,7 @@ final class DominionView extends View {
     void choose(){
         LinearLayout p=panel();
         p.addView(paragraph("MAP · "+MODES[mode].toUpperCase(Locale.ROOT),GOLD,14));
-        p.addView(paragraph(mode==RELIGIONS?"Choose Circles to find a speaker. Untinted towns have no active gathering.":mode==MIRE?"Open Legend to find active spills. Larger rings mark stronger charge.":surfaceLayer()?"Open Legend to see coverage or highlight one biome."
+        p.addView(paragraph(mode==RELIGIONS?"Choose Circles to find a speaker. Untinted towns have no active gathering.":mode==MIRE?"Open Legend to find active spills. Larger rings mark stronger charge.":mode==ECOLOGY?"Open Legend to see wildlife counts, movement and energy.":surfaceLayer()?"Open Legend to see coverage or highlight one biome."
             :"Choose a flag to open its court. Stripes mark disputed or occupied land.",PAPER,14));
         if(mode==AUTO||mode==KINGDOMS)p.addView(paragraph(
             "Arrows show the last gain or loss of land across the whole kingdom. When land stays level, they track towns. Open a court for the numbers.",0xffbed1d6,13));
@@ -639,8 +671,21 @@ final class DominionView extends View {
         String summary=terrain==null?"Surveying…":mire
             ?terrain.active.length==0?"No active spills":terrain.active.length==1?"1 active tile":terrain.active.length+" active tiles"
             :"Whole map";
-        p.addView(paragraph((mire?"AETHERMIRE":"BIOMES")+"  ·  "+summary,GOLD,16));
-        p.addView(paragraph(mire
+        if(mode==ECOLOGY&&terrain!=null)summary="Tick "+terrain.tick;
+        p.addView(paragraph((mode==ECOLOGY?"ECOLOGY":mire?"AETHERMIRE":"BIOMES")+"  ·  "+summary,GOLD,16));
+        if(mode==ECOLOGY&&terrain!=null){
+            SurfaceChart.Wildlife w=terrain.wildlife;
+            p.addView(paragraph(w.at.length+" Bestiary individuals",PAPER,18));
+            p.addView(paragraph("Each dot is a creature. Amber rings mark energy below 200 of 1,000. Zoom in to see earlier positions as hollow circles.",PAPER,14));
+            if(w.elapsed>0)p.addView(paragraph("Over "+w.elapsed+" ticks, "+w.moved+
+                " changed tiles and "+w.lost+" were lost.",GOLD,14));
+            p.addView(paragraph("Alive  ·  Low energy  ·  Losses to date",GOLD,14));
+            for(int i=0;i<w.totals.length;i++){
+                if(w.totals[i]+w.losses[i]==0)continue;
+                p.addView(paragraph(SurfaceChart.Wildlife.NAMES[i]+"    "+w.totals[i]+"  ·  "+w.low[i]+"  ·  "+w.losses[i],PAPER,15));
+            }
+        }
+        p.addView(paragraph(mode==ECOLOGY?"Tap a habitat to see the creatures on it. Percentages cover the whole map. Water takes priority over vegetation.":mire
             ?"Cast Aethermire from Weather on dry ground. Stronger spills have larger rings. Watch water weaken the mire in slow motion. Tap a strength to isolate it."
             :"Share of the whole map. Tap a biome to dim the rest and follow it as the world changes.",PAPER,14));
         final AlertDialog dialog=new AlertDialog.Builder(getContext()).setView(sheet(p))
