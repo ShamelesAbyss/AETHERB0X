@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Physical identity is fixed at a resident's entry, separately from the
-//! culture they live in. The immutable world seed and monotonically assigned
-//! worker ID survive adoption, migration, conquest and replay.
-use crate::World;
+//! New Dominion residents inherit a recorded biological lineage. Previously
+//! released worlds retain their exact seeded four-species assignment.
+use crate::{
+    civilizations::{
+        freezer::{fields, variants},
+        Accord, Civilizations, Culture, Relation, Town, Worker,
+    },
+    Preset, World, WorldError,
+};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Lineage {
@@ -10,10 +16,18 @@ pub enum Lineage {
     Elf,
     Dwarf,
     Orc,
+    Mycelial,
 }
 
 impl Lineage {
-    pub const ALL: [Self; 4] = [Self::Human, Self::Elf, Self::Dwarf, Self::Orc];
+    const LEGACY: [Self; 4] = [Self::Human, Self::Elf, Self::Dwarf, Self::Orc];
+    pub const ALL: [Self; 5] = [
+        Self::Human,
+        Self::Elf,
+        Self::Dwarf,
+        Self::Orc,
+        Self::Mycelial,
+    ];
 
     pub const fn name(self) -> &'static str {
         match self {
@@ -21,6 +35,7 @@ impl Lineage {
             Self::Elf => "Elf",
             Self::Dwarf => "Dwarf",
             Self::Orc => "Orc",
+            Self::Mycelial => "Lantern Kin",
         }
     }
 
@@ -46,7 +61,256 @@ impl Lineage {
         } else {
             mixed(seed ^ n.wrapping_mul(0x9e3779b97f4a7c15))
         };
-        Self::ALL[(index & 3) as usize]
+        Self::LEGACY[(index & 3) as usize]
+    }
+}
+
+/// Biological descent is separate from guardianship. A founding adult has
+/// no recorded parent. Children retain their parent's ID even after a loss.
+/// Only living residents take space in the descent register.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Descent {
+    pub species: Lineage,
+    pub parent: Option<u32>,
+    pub born: Option<u64>,
+}
+
+pub(crate) struct Heritage {
+    independent: bool,
+    // One permanent founding house per town, including abandoned seats.
+    roots: Vec<u32>,
+    pub(crate) people: BTreeMap<u32, Descent>,
+}
+
+fields!(Descent {
+    species,
+    parent,
+    born
+});
+fields!(Heritage {
+    independent,
+    roots,
+    people
+});
+variants!(Lineage {0=>Human, 1=>Elf, 2=>Dwarf, 3=>Orc, 4=>Mycelial});
+
+impl Lineage {
+    pub const fn from_culture(culture: Culture) -> Self {
+        match culture {
+            Culture::Dawnfolk => Self::Human,
+            Culture::Stonekin => Self::Dwarf,
+            Culture::Verdant => Self::Elf,
+            Culture::Emberborn => Self::Orc,
+            Culture::Mycelial => Self::Mycelial,
+        }
+    }
+
+    pub const fn culture(self) -> Culture {
+        match self {
+            Self::Human => Culture::Dawnfolk,
+            Self::Dwarf => Culture::Stonekin,
+            Self::Elf => Culture::Verdant,
+            Self::Orc => Culture::Emberborn,
+            Self::Mycelial => Culture::Mycelial,
+        }
+    }
+}
+
+impl Heritage {
+    pub(crate) fn found(&mut self, town: u32, culture: Culture, band: &[Worker]) {
+        self.roots.push(town);
+        let founder = Descent {
+            species: Lineage::from_culture(culture),
+            parent: None,
+            born: None,
+        };
+        for worker in band {
+            self.people.insert(worker.id, founder);
+        }
+    }
+
+    pub(crate) fn colony(&mut self, sponsor: Town, town: u32, culture: Culture) {
+        // A mixed port may sponsor a different people's expedition.
+        let root = if culture == sponsor.culture {
+            self.roots[sponsor.id as usize - 1]
+        } else {
+            town
+        };
+        self.roots.push(root);
+    }
+
+    pub(crate) fn validate(&self, civ: &Civilizations, tick: u64) -> Option<()> {
+        if self.roots.len() != civ.towns().len() || self.people.len() != civ.workers().len() {
+            return None;
+        }
+        for (town, &root) in civ.towns().iter().zip(&self.roots) {
+            if root == 0
+                || root > town.id
+                || self.roots[root as usize - 1] != root
+                || civ.towns()[root as usize - 1].culture != town.culture
+            {
+                return None;
+            }
+        }
+        for worker in civ.workers() {
+            let child = self.people.get(&worker.id)?;
+            if self.independent
+                && child.species.culture()
+                    != civ
+                        .towns()
+                        .get(worker.town.checked_sub(1)? as usize)?
+                        .culture
+            {
+                return None;
+            }
+            match (child.parent, child.born) {
+                (None, None) => (),
+                (Some(id), Some(at)) if id > 0 && id < worker.id && at <= tick => {
+                    if let Some(p) = self.people.get(&id) {
+                        if p.species != child.species || !p.adult(at) {
+                            return None;
+                        }
+                    }
+                }
+                _ => return None,
+            }
+        }
+        Some(())
+    }
+
+    pub(crate) fn hash(&self, mix: &mut impl FnMut(u64)) {
+        mix(0x444f4d49);
+        mix(u64::from(self.independent));
+        mix(self.roots.len() as u64);
+        for &root in &self.roots {
+            mix(root.into());
+        }
+        mix(self.people.len() as u64);
+        for (&id, d) in &self.people {
+            mix(id.into());
+            mix(d.species as u64);
+            mix(d.parent.unwrap_or(0).into());
+            mix(d.born.unwrap_or(u64::MAX));
+        }
+    }
+}
+
+impl Descent {
+    fn adult(self, tick: u64) -> bool {
+        self.born
+            .is_none_or(|born| tick.saturating_sub(born) >= 16 * crate::chronicle::TICKS_PER_YEAR)
+    }
+}
+
+// ABJF, AFB1 and AFT1 share this byte. Bit 4 only makes sense with bit 5.
+pub(crate) fn frontier_flags(peaceful: bool, independent: Option<bool>) -> u8 {
+    0x81 | if peaceful { 0x40 } else { 0 }
+        | match independent {
+            None => 0,
+            Some(true) => 0x20,
+            Some(false) => 0x30,
+        }
+}
+
+impl Civilizations {
+    pub(crate) fn frontier_flags(&self) -> u8 {
+        frontier_flags(self.peaceful(), self.dominion_law())
+    }
+    pub fn dominion_law(&self) -> Option<bool> {
+        self.heritage.as_ref().map(|h| h.independent)
+    }
+    pub fn independent_civilizations(&self) -> bool {
+        self.dominion_law() == Some(true)
+    }
+    pub(crate) fn same_house(&self, a: Town, b: Town) -> bool {
+        self.heritage.as_ref().map_or(a.culture == b.culture, |h| {
+            h.roots[a.id as usize - 1] == h.roots[b.id as usize - 1]
+        })
+    }
+    pub(crate) fn can_resettle(&self, a: Town, b: Town) -> bool {
+        if self.heritage.is_none() {
+            return a.culture == b.culture;
+        }
+        self.relation(a.id, b.id) != Some(Relation::War)
+            && (a.culture == b.culture
+                || (!self.independent_civilizations()
+                    && self.accord(a.id, b.id) == Some(Accord::Alliance)))
+    }
+    pub(crate) fn settler_culture(&self, sponsor: Town, worker: u32) -> Culture {
+        self.heritage
+            .as_ref()
+            .map_or(sponsor.culture, |h| h.people[&worker].species.culture())
+    }
+    pub(crate) fn inheritance(&self, town: u32, hearth: (u16, u16), tick: u64) -> Option<Descent> {
+        let h = self.heritage.as_ref()?;
+        // Select the nearest eligible resident. Stable IDs only break ties.
+        // A paid birth waits when no adult is home, including at a new colony.
+        let (_, id, species) = self
+            .workers()
+            .iter()
+            .filter_map(|w| {
+                if w.hp == 0 || w.town != town || self.worker_away(w.id) {
+                    return None;
+                }
+                let d = h.people.get(&w.id)?;
+                let distance = w.x.abs_diff(hearth.0) + w.y.abs_diff(hearth.1);
+                d.adult(tick).then_some((distance, w.id, d.species))
+            })
+            .min()?;
+        Some(Descent {
+            species,
+            parent: Some(id),
+            born: Some(tick),
+        })
+    }
+}
+
+impl World {
+    /// Start a hereditary Frontier. Independent is the standard choice.
+    /// Legacy constructors intentionally preserve historical replay rules.
+    pub fn new_dominion(
+        seed: u64,
+        preset: Preset,
+        side: u16,
+        peaceful: bool,
+        independent: bool,
+    ) -> Result<Self, WorldError> {
+        let mut w = if peaceful {
+            Self::new_peaceful_frontier(seed, preset, side)?
+        } else {
+            Self::new_frontier(seed, preset, side)?
+        };
+        w.civilizations.heritage = Some(Heritage {
+            independent,
+            roots: Vec::new(),
+            people: BTreeMap::new(),
+        });
+        Ok(w)
+    }
+    pub fn independent_civilizations(&self) -> bool {
+        self.civilizations().independent_civilizations()
+    }
+    pub fn founding_house(&self, town: u32) -> Option<u32> {
+        self.civilizations()
+            .heritage
+            .as_ref()?
+            .roots
+            .get(town.checked_sub(1)? as usize)
+            .copied()
+    }
+    pub fn town_lineage(&self, town: u32) -> Option<Lineage> {
+        self.founding_house(town)?;
+        Some(Lineage::from_culture(
+            self.civilizations().towns()[town as usize - 1].culture,
+        ))
+    }
+    pub fn descent(&self, worker: u32) -> Option<Descent> {
+        self.civilizations()
+            .heritage
+            .as_ref()?
+            .people
+            .get(&worker)
+            .copied()
     }
 }
 
@@ -59,7 +323,13 @@ impl World {
         }
         let roster = self.civilizations().workers();
         let at = roster.binary_search_by_key(&worker, |a| a.id).ok()?;
-        (roster[at].hp > 0).then(|| Lineage::for_id(self.seed(), worker))
+        if roster[at].hp == 0 {
+            return None;
+        }
+        if self.civilizations().heritage.is_some() {
+            return self.descent(worker).map(|d| d.species);
+        }
+        Some(Lineage::for_id(self.seed(), worker))
     }
 }
 

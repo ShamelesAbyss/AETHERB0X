@@ -736,6 +736,7 @@ pub struct Civilizations {
     // Observational history, outside authoritative hashes and legacy
     // checkpoints. Private Frontier checkpoints retain the entire book.
     pub(crate) households: Option<crate::kinship::Households>,
+    pub(crate) heritage: Option<crate::lineage::Heritage>,
     seed: u64,
     side: u16,
     ruleset: crate::Ruleset,
@@ -1025,6 +1026,7 @@ impl Civilizations {
             frontier: frontier.then(frontier::Frontier::default),
             councils: Default::default(),
             households: None,
+            heritage: None,
             fortified: vec![false; n],
             fort_hp: vec![0; n],
             construction: vec![None; n],
@@ -1170,6 +1172,9 @@ impl Civilizations {
             hungry_ticks: 0,
         });
         self.register_hall(None);
+        if let Some(h) = &mut self.heritage {
+            h.found(id, culture, &self.workers[first..]);
+        }
         if let Some(book) = &mut self.households {
             for worker in &self.workers[first..] {
                 book.founder(worker.id, id, self.tick);
@@ -1889,7 +1894,7 @@ impl Civilizations {
             .ok_or(VoyageError::MissingTown)?;
         let (origin, landing) = (self.towns[from], self.towns[to]);
         if from == to
-            || (purpose == VoyagePurpose::Migration && origin.culture != landing.culture)
+            || (purpose == VoyagePurpose::Migration && !self.can_resettle(origin, landing))
             || origin.residents < 2
             || landing.residents == 0
         {
@@ -2248,7 +2253,7 @@ impl Civilizations {
                         self.relations[from][to] != Relation::War || !live_partner
                     }
                     VoyagePurpose::Supply => !alliance || !live_partner,
-                    VoyagePurpose::Migration => false,
+                    VoyagePurpose::Migration => !self.can_resettle(self.towns[from], self.towns[to]),
                 }
             {
                 v.phase = VoyagePhase::Returning;
@@ -3370,6 +3375,9 @@ impl Civilizations {
         let lost: Vec<_> = self.workers.iter().filter(|w| w.hp == 0).copied().collect();
         self.workers.retain(|w| w.hp != 0);
         for w in lost {
+            if let Some(h) = &mut self.heritage {
+                h.people.remove(&w.id);
+            }
             if let Some(f) = &mut self.frontier {
                 f.lost(w);
             }
@@ -3419,6 +3427,9 @@ impl Civilizations {
         };
         mix(d.memory);
         if let Some(f)=&self.frontier {
+            if let Some(h) = &self.heritage {
+                h.hash(&mut mix);
+            }
             self.councils.hash(&mut mix);
             f.hash(&mut mix);
         }

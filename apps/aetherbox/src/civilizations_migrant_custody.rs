@@ -334,6 +334,7 @@ impl MigrationCustody {
                     && civ.cortex.stable_id(w.brain) == Ok(u64::from(w.id))
             })
             .ok_or(Worker)?;
+        let parent = Town { culture: civ.settler_culture(parent, worker.id), ..parent };
         if !eligible_site(civ, parent, charter.destination, charter.worker, &terrain) {
             return Err(Site);
         }
@@ -547,6 +548,7 @@ impl MigrationCustody {
             worker: w.id,
             tile: (w.x, w.y),
         };
+        let home = Town { culture: civ.settler_culture(home, w.id), ..home };
         let eligible = peaceful_and_fed(civ, home)
             && w.hp >= 70
             && civ.leader(home.id).is_some_and(|l| l.worker_id != w.id)
@@ -596,6 +598,9 @@ impl MigrationCustody {
                     hungry_ticks: 0,
                 });
                 civ.register_hall(Some(w.id));
+                if let Some(h) = &mut civ.heritage {
+                    h.colony(civ.towns[src], id, home.culture);
+                }
                 civ.remember(id, home.id, EventKind::Founded, 1);
                 if civ.is_frontier(){civ.report_founding(home.id,id);}
                 if let Some(book) = &mut civ.households {

@@ -130,6 +130,7 @@ pub(crate) fn freeze_bound(
 ) -> Option<Vec<u8>> {
     if !w.is_frontier()
         || w.ruleset() != Ruleset::V020
+        || portable.get(15).copied() != Some(w.civilizations.frontier_flags())
         || (info.seed, info.side, info.terminal_tick, info.preset)
             != (w.seed, w.side, w.tick(), w.preset)
         || w.civilizations.frontier_binding() != (w.seed, w.side, w.tick())
@@ -250,7 +251,9 @@ pub(crate) fn thaw_bound(
     let projection = AtlasProjection::decode(r.blob(MAX)?).ok()?;
     let atlas = projection.restore(seed, side).ok()?;
     let civilizations = Civilizations::thaw_frontier(r.blob(MAX)?)?;
-    if civilizations.frontier_binding() != (seed, side, tick) || !civilizations.is_frontier() {
+    if civilizations.frontier_binding() != (seed, side, tick) || !civilizations.is_frontier()
+        || portable.get(15).copied() != Some(civilizations.frontier_flags())
+    {
         return None;
     }
     let era = EraCheckpoint::decode(r.blob(MAX)?, tick).ok()?;

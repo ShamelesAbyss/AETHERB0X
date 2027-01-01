@@ -1037,7 +1037,22 @@ impl Civilizations {
         if !terrain(b.x, b.y).is_some_and(|cell| ground(&cell, t.culture.traits())) {
             return;
         }
-        if let Some(id) = self.add_worker(t.id, t.culture, (b.x, b.y)) {
+        let mut culture = t.culture;
+        let mut child = None;
+        if self.heritage.is_some() {
+            let Some(d) = self.inheritance(t.id, (b.x, b.y), self.tick) else {
+                return;
+            };
+            culture = d.species.culture();
+            if culture != t.culture && !terrain(b.x, b.y).is_some_and(|cell| ground(&cell, culture.traits())) {
+                return;
+            }
+            child = Some(d);
+        }
+        if let Some(id) = self.add_worker(t.id, culture, (b.x, b.y)) {
+            if let (Some(h), Some(d)) = (&mut self.heritage, child) {
+                h.people.insert(id, d);
+            }
             self.frontier
                 .as_mut()
                 .unwrap()

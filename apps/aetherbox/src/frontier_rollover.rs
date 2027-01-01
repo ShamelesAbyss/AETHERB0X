@@ -47,7 +47,7 @@ impl Journal {
         header.extend_from_slice(&self.seed.to_le_bytes());
         header.extend_from_slice(&self.side.to_le_bytes());
         header.push(encode_enum(&PRESETS, self.preset));
-        header.push(if self.peaceful { 0xc1 } else { 0x81 });
+        header.push(self.header_rules());
         header.extend_from_slice(&tick.to_le_bytes());
         header
     }
@@ -111,6 +111,7 @@ impl Journal {
         let next = self.stage_anchor(world)?;
         let mut copy = Self::new_frontier(self.seed, self.preset, self.side)?;
         copy.peaceful = self.peaceful;
+        copy.independent = self.independent;
         copy.tick = self.tick;
         copy.install_anchor(next);
         Ok(copy)
