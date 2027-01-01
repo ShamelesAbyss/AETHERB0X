@@ -50,6 +50,7 @@ pub mod presentation;
 pub mod realm_capsule;
 pub mod reclamation;
 pub mod relief_shading;
+pub mod renown;
 pub mod road_art;
 pub mod road_traffic;
 pub mod runic_patterns;
