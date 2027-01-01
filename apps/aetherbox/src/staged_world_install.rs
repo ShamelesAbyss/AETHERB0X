@@ -71,7 +71,7 @@ pub(crate) fn reopen_world_with_journal(
 }
 
 #[cfg(test)]
-fn reopen_modern_for_test(
+pub(crate) fn reopen_modern_for_test(
     bytes: &[u8],
     binding: Binding,
     preset: Preset,

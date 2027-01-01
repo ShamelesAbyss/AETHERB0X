@@ -6,9 +6,11 @@ use crate::{
     checkpoint_sections::Binding,
     industry::CraftReceipt,
     nexus_cursor::MAX_CURSOR_TICK,
-    staged_world_checkpoint::{capture_staged_world, StagedWorldError},
-    staged_world_install::{reopen_world, InstallError},
-    Preset, World, WorldError,
+    staged_world_checkpoint::{
+        capture_modern_world_for_test, capture_staged_world, StagedWorldError,
+    },
+    staged_world_install::{reopen_modern_for_test, reopen_world, InstallError},
+    Preset, Ruleset, World, WorldError,
 };
 
 const MAX_SEGMENT_TICKS: u64 = 128;
@@ -38,9 +40,29 @@ impl std::fmt::Display for SegmentError {
     }
 }
 
+fn capture_anchor_bytes(world: &World) -> Result<Vec<u8>, SegmentError> {
+    let result = match (world.side(), world.ruleset()) {
+        (256, Ruleset::V010) => capture_staged_world(world),
+        (128, Ruleset::V020) => {
+            // This qualification is limited to an idle CAL2 scene. It does
+            // not smuggle active transcript history into an endless world.
+            if !world.calamities().encounters().is_empty()
+                || !world.calamities().projectiles().is_empty()
+                || !world.craft_receipts().is_empty()
+            {
+                return Err(SegmentError::Binding);
+            }
+            capture_modern_world_for_test(world)
+        }
+        _ => return Err(SegmentError::Binding),
+    };
+    result.map_err(SegmentError::Capture)
+}
+
 struct Anchor {
     binding: Binding,
     preset: Preset,
+    ruleset: Ruleset,
     bytes: Vec<u8>,
     /// Owned copies from the verified live authority, never interpreted from
     /// incoming wire bytes and never re-debited during cold restore.
@@ -48,9 +70,6 @@ struct Anchor {
 }
 impl Anchor {
     fn capture(source: &World) -> Result<(Self, World), SegmentError> {
-        if source.side() != 256 {
-            return Err(SegmentError::Binding);
-        }
         if source.tick() > MAX_CURSOR_TICK || source.craft_receipts().len() > MAX_PAID_RECEIPTS {
             return Err(SegmentError::Limit);
         }
@@ -61,7 +80,8 @@ impl Anchor {
                 tick: source.tick(),
             },
             preset: source.preset,
-            bytes: capture_staged_world(source).map_err(SegmentError::Capture)?,
+            ruleset: source.ruleset(),
+            bytes: capture_anchor_bytes(source)?,
             paid: source.craft_receipts().to_vec(),
         };
         let context = anchor.reopen()?;
@@ -69,7 +89,7 @@ impl Anchor {
         // exact recapture of the owned anchor before allowing retirement.
         if context.canonical_bytes().map_err(SegmentError::World)?
             != source.canonical_bytes().map_err(SegmentError::World)?
-            || capture_staged_world(&context).map_err(SegmentError::Capture)? != anchor.bytes
+            || capture_anchor_bytes(&context)? != anchor.bytes
         {
             return Err(SegmentError::ReplayDiverged);
         }
@@ -78,8 +98,23 @@ impl Anchor {
 
     fn reopen(&self) -> Result<World, SegmentError> {
         let verify = |receipt: &CraftReceipt| self.paid.contains(receipt);
-        let world = reopen_world(&self.bytes, self.binding, self.preset, Some(&verify))
-            .map_err(SegmentError::Install)?;
+        let world = match (self.binding.side, self.ruleset) {
+            (256, Ruleset::V010) => {
+                reopen_world(&self.bytes, self.binding, self.preset, Some(&verify))
+            }
+            (128, Ruleset::V020) if self.paid.is_empty() => {
+                reopen_modern_for_test(&self.bytes, self.binding, self.preset)
+            }
+            _ => return Err(SegmentError::Binding),
+        }
+        .map_err(SegmentError::Install)?;
+        if self.ruleset == Ruleset::V020 {
+            // Independently check the decoded state has no unsupported
+            // active owner and that the source profile matches byte-for-byte.
+            if capture_anchor_bytes(&world)? != self.bytes {
+                return Err(SegmentError::ReplayDiverged);
+            }
+        }
         if !self.same_binding(&world)
             || world.tick() != self.binding.tick
             || world.craft_receipts() != self.paid
@@ -90,8 +125,13 @@ impl Anchor {
     }
 
     fn same_binding(&self, world: &World) -> bool {
-        (world.seed(), world.side(), world.preset)
-            == (self.binding.seed, self.binding.side, self.preset)
+        (world.seed(), world.side(), world.preset, world.ruleset())
+            == (
+                self.binding.seed,
+                self.binding.side,
+                self.preset,
+                self.ruleset,
+            )
     }
 }
 
@@ -161,6 +201,17 @@ impl LocalSegment {
 
     pub(super) fn commit(&mut self, command: Command) -> Result<Receipt, SegmentError> {
         self.ensure_live()?;
+        if self.anchor.ruleset == Ruleset::V020
+            && !matches!(
+                command,
+                Command::Terrain {
+                    tool: crate::Tool::Paint(_),
+                    ..
+                } | Command::Spawn { .. }
+            )
+        {
+            return Err(SegmentError::Binding);
+        }
         if self.entries.len() >= self.max_commands {
             return Err(SegmentError::Limit);
         }
@@ -268,9 +319,7 @@ impl LocalSegment {
         let count = self.rollovers.checked_add(1).ok_or(SegmentError::Limit)?;
         let replayed = self.reopen()?;
         let (replacement, _) = Anchor::capture(&replayed)?;
-        if replacement.bytes
-            != capture_staged_world(&self.current).map_err(SegmentError::Capture)?
-        {
+        if replacement.bytes != capture_anchor_bytes(&self.current)? {
             return Err(SegmentError::ReplayDiverged);
         }
         self.anchor = replacement;
@@ -438,6 +487,8 @@ mod closed_file_fixture {
     // and terrain paint/standard wildlife spawn receipts only.
     #[derive(Clone, Copy)]
     struct Expected {
+        side: u16,
+        ruleset: Ruleset,
         seed: u64,
         preset: Preset,
         generation: u32,
@@ -526,7 +577,11 @@ mod closed_file_fixture {
         let rollovers = u32_at(31);
         let anchor_len = u32_at(35) as usize;
         let count = u32_at(39) as usize;
-        if side != 256
+        if side != expected.side
+            || !matches!(
+                (side, expected.ruleset),
+                (256, Ruleset::V010) | (128, Ruleset::V020)
+            )
             || seed != expected.seed
             || preset != expected.preset
             || rollovers != expected.generation
@@ -576,6 +631,7 @@ mod closed_file_fixture {
         let anchor = Anchor {
             binding: Binding { seed, side, tick },
             preset,
+            ruleset: expected.ruleset,
             bytes: bytes[HEADER..HEADER + anchor_len].to_vec(),
             paid: Vec::new(),
         };
@@ -639,6 +695,7 @@ mod closed_file_fixture {
             .open(path)
             .unwrap();
         f.write_all(bytes).unwrap();
+        f.sync_all().unwrap();
     }
 
     fn read_closed(path: &Path, expected: Expected) -> Result<LocalSegment, SegmentError> {
@@ -651,9 +708,149 @@ mod closed_file_fixture {
     }
 
     #[test]
+    #[ignore = "long native qualification: real 128 square world to 4096 plus two disk generations"]
+    fn modern_128_rolls_a_closed_anchor_past_4096_without_extending_portable_abj() {
+        use crate::{bestiary::Kind, calamity_tape::CalamityTape, journal::Journal};
+        const SIDE: u16 = 128;
+        const CAP: u64 = 4096;
+        let seed = 4507;
+        let preset = Preset::BoxWorld;
+        let profile = Ruleset::V020;
+        let mut source = World::new_with_ruleset(seed, preset, SIDE, profile).unwrap();
+        source.calamities = CalamityTape::new_v020_proof(SIDE).unwrap();
+        let mut legacy_io = Journal::new_with_ruleset(seed, preset, SIDE, profile).unwrap();
+        for _ in 0..CAP {
+            legacy_io.advance(&mut source).unwrap();
+        }
+        assert_eq!(legacy_io.replay_ticks_remaining(), 0);
+        let immutable = source.canonical_bytes().unwrap();
+        let bytes = legacy_io.encode();
+        assert!(matches!(
+            legacy_io.advance(&mut source),
+            Err(JournalError::Limit)
+        ));
+        assert_eq!(source.canonical_bytes().unwrap(), immutable);
+        assert_eq!(legacy_io.encode(), bytes);
+
+        let scratch = Scratch::new();
+        let expected = Expected {
+            side: SIDE,
+            ruleset: profile,
+            seed,
+            preset,
+            generation: 0,
+        };
+        let zero = scratch.0.join("zero");
+        let one = scratch.0.join("one");
+        let two = scratch.0.join("two");
+        let mut rolling = LocalSegment::capture(&source).unwrap();
+        assert_eq!(rolling.stats().anchor_tick, CAP);
+        let eligible = Kind::AetherDrift;
+        let (x, y) = (2u16..SIDE - 2)
+            .flat_map(|y| (2u16..SIDE - 2).map(move |x| (x, y)))
+            .find(|&(x, y)| {
+                (y - 2..=y + 2).all(|yy| {
+                    (x - 2..=x + 2).all(|xx| {
+                        rolling
+                            .world()
+                            .cell(xx, yy)
+                            .is_some_and(|c| c.water_mu <= 32 && eligible.suitable(c))
+                    })
+                })
+            })
+            .expect("native dry wildlife habitat at actual capped tick");
+        let Receipt::Spawn(id) = rolling
+            .commit(Command::Spawn {
+                x,
+                y,
+                kind: eligible,
+            })
+            .unwrap()
+        else {
+            panic!("spawn receipt");
+        };
+        for _ in 0..3 {
+            rolling.advance().unwrap();
+        }
+        assert_eq!(
+            rolling
+                .commit(Command::Terrain {
+                    x: 127,
+                    y: 127,
+                    tool: crate::Tool::Paint(EntropyMaterial::Stone)
+                })
+                .unwrap(),
+            Receipt::Terrain
+        );
+        let g0 = fixture_frame(&rolling).unwrap();
+        closed_file(&zero, &g0);
+        let mut cold = read_closed(&zero, expected).unwrap();
+        assert!(read_closed(
+            &zero,
+            Expected {
+                ruleset: Ruleset::V010,
+                ..expected
+            }
+        )
+        .is_err());
+        assert_eq!(cold.stats().tick, CAP + 3);
+        assert_eq!(
+            cold.world().canonical_bytes().unwrap(),
+            rolling.world().canonical_bytes().unwrap()
+        );
+        assert_eq!(cold.world().bestiary().get(id).unwrap().id, id);
+        assert_eq!(fixture_frame(&cold).unwrap(), g0);
+
+        // Rollover retires only after exact hot/cold recapture. The
+        // previous committed file stays intact for power-loss recovery.
+        cold.rollover().unwrap();
+        assert_eq!(
+            (cold.stats().anchor_tick, cold.stats().actions),
+            (CAP + 3, 0)
+        );
+        for _ in 0..3 {
+            cold.advance().unwrap();
+            rolling.advance().unwrap();
+        }
+        assert_eq!(
+            cold.world().canonical_bytes().unwrap(),
+            rolling.world().canonical_bytes().unwrap()
+        );
+        let g1 = fixture_frame(&cold).unwrap();
+        closed_file(&one, &g1);
+        let checkpoint1 = cold.world().canonical_bytes().unwrap();
+        let gen1 = Expected {
+            generation: 1,
+            ..expected
+        };
+        cold = read_closed(&one, gen1).unwrap();
+        assert_eq!(cold.world().canonical_bytes().unwrap(), checkpoint1);
+        cold.rollover().unwrap();
+        cold.advance().unwrap();
+        let g2 = fixture_frame(&cold).unwrap();
+        closed_file(&two, &g2[..g2.len() - 2]);
+        let fallback = read_closed(
+            &two,
+            Expected {
+                generation: 2,
+                ..expected
+            },
+        )
+        .or_else(|_| read_closed(&one, gen1))
+        .unwrap();
+        assert_eq!(fallback.stats().tick, CAP + 6);
+        assert_eq!(fallback.world().canonical_bytes().unwrap(), checkpoint1);
+        assert_eq!(fixture_frame(&fallback).unwrap(), g1);
+        assert_eq!(source.canonical_bytes().unwrap(), immutable);
+        assert_eq!(legacy_io.encode(), bytes);
+    }
+
+    #[test]
     fn actual_closed_files_reopen_twice_and_truncated_newest_falls_back() {
         let scratch = Scratch::new();
         let expected = Expected {
+            side: 256,
+            ruleset: Ruleset::V010,
             seed: 31,
             preset: Preset::BoxWorld,
             generation: 0,
@@ -745,6 +942,8 @@ mod closed_file_fixture {
             LocalSegment::capture(&World::new_native_realm(seed, Preset::BoxWorld, 256).unwrap())
                 .unwrap();
         let open = Expected {
+            side: 256,
+            ruleset: Ruleset::V010,
             seed,
             preset: Preset::BoxWorld,
             generation: 0,
