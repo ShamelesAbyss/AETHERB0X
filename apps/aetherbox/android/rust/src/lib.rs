@@ -990,6 +990,22 @@ fn inspection_subject(world:&World, anchor_x:u16, anchor_y:u16, watched:Option<I
             organism.blueprint.stage,organism.locomotion,organism.diet,organism.leg_count);
     }
     let owned = civ.owner_at(x, y);
+    // Inspect the founding tile separately from the surrounding territory.
+    // A nearby town may now claim the land where a different hall stood.
+    if let Some(site) = civ.towns().iter().find(|t| (t.x, t.y) == (x, y)) {
+        if civ.population(site.id) == 0 {
+            let name = world.town_name(site.id).unwrap_or_else(|| format!("#{}", site.id));
+            let _ = writeln!(out, "\nVacant town site · {name}");
+            if let Some(owner) = owned.and_then(|id| world.town_name(id)) {
+                let _ = writeln!(out, "Current territory · {owner}");
+            }
+        }
+        if world.is_frontier() {
+            let inhabited = civ.towns().iter().filter(|t| civ.population(t.id) > 0).count();
+            let vacant = civ.towns().len() - inhabited;
+            let _ = writeln!(out, "Town sites worldwide · {inhabited} inhabited · {vacant} vacant");
+        }
+    }
     if let Some(town) = civ.towns().iter().filter(|t| t.residents > 0)
         .find(|t| Some(t.id) == owned || (t.x == x && t.y == y))
     {
@@ -3171,6 +3187,48 @@ mod tests {
             assert_eq!(inspection(&cold,t.x,t.y).unwrap(),report);
         }
         assert!(before==w.canonical_bytes().unwrap());
+    }
+
+    #[test]
+    fn vacant_halls_stay_findable_without_inflating_the_live_census() {
+        const SEED: u64 = 13_762_283_057_876_645_407;
+        for (flags, empty) in [(0x270b, 1), (0x270f, 3)] {
+            let raw = ab_android_create_sized(SEED, flags, false, 64);
+            assert!(!raw.is_null());
+            // SAFETY: the newly created host is owned only by this test.
+            let mut host = unsafe { Box::from_raw(raw) };
+            let first = host.world.civilizations().towns()[0];
+            let start = inspection(&host.world, first.x, first.y).unwrap();
+            assert!(start.contains("Town sites worldwide · 6 inhabited · 0 vacant"));
+            for _ in 0..160 {
+                host.journal.advance(&mut host.world).unwrap();
+            }
+            let saved = host.journal.encode();
+            let state = host.world.canonical_bytes().unwrap();
+            let directory = host.directory();
+            let census = census::summary(&host.world);
+            assert_eq!(census.split_whitespace().count(), 20);
+            assert!(census.split_whitespace().any(|field| field == "towns=7"));
+            let (_, replay) = Journal::reopen(&saved).unwrap();
+            for town in host.world.civilizations().towns() {
+                let report = inspection(&host.world, town.x, town.y).unwrap();
+                let name = host.world.town_name(town.id).unwrap();
+                let key = format!("{}|{name}  ·  ", town.id);
+                let row = directory.lines().find(|row| row.starts_with(&key)).unwrap();
+                assert!(report.contains("Town sites worldwide · 7 inhabited · 1 vacant"));
+                assert_eq!(report, inspection(&replay, town.x, town.y).unwrap());
+                assert_eq!(row.contains("Vacant town site"), town.id == empty);
+                if town.id == empty {
+                    assert!(report.contains(&format!("Vacant town site · {name}")));
+                    assert!(!row.contains("homes"));
+                } else {
+                    assert!(report.contains("Residents:"));
+                    assert!(row.contains("residents"));
+                }
+            }
+            assert_eq!(saved, host.journal.encode());
+            assert!(state == host.world.canonical_bytes().unwrap());
+        }
     }
 
     #[test]
