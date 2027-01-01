@@ -2149,11 +2149,42 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private void showStarterWorlds() {
         if(storagePending||destroyed||!foreground||studioOpen)return;
         new AlertDialog.Builder(this).setTitle("Starter worlds")
-                .setItems(new String[]{"Harbor Pact","Wildsong","Three Hearths"},(d,which)->{
+                .setItems(new String[]{"Harbor Pact","Wildsong","Three Hearths","Everbloom"},(d,which)->{
                     if(which==0)showHarborPact();
                     else if(which==1)showWildsong();
                     else if(which==2)showThreeHearths();
+                    else if(which==3)showEverbloom();
                 }).setNegativeButton("Cancel",null).show();
+    }
+
+    private void showEverbloom() {
+        if(storagePending||destroyed||!foreground||studioOpen)return;
+        final long[] valley={9181L};
+        final String invitation="Watch allied towns plant their first crops during Seedtide. Follow a farmer, or use World tour to find wildlife in the glades. Peaceful councils can expand without declaring war.\n\n"
+                +"Starting replaces this unsaved session. Saved worlds stay on the shelf.\n\n64 × 64 · Watershed · Seed ";
+        AlertDialog prompt=new AlertDialog.Builder(this).setTitle("Everbloom")
+                .setMessage(invitation+valley[0])
+                .setNeutralButton("Shuffle",null)
+                .setNegativeButton("Cancel",null)
+                .setPositiveButton("Start paused",(d,which)->startEverbloom(valley[0])).create();
+        prompt.show();
+        prompt.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->{
+            valley[0]=java.util.concurrent.ThreadLocalRandom.current().nextLong();
+            prompt.setMessage(invitation+Long.toUnsignedString(valley[0]));
+        });
+    }
+
+    private void startEverbloom(long seed) {
+        // New-world selector only. Backups use the regular peaceful Watershed journal.
+        final int gardens=0x1000|0x800|0x400|0x100|9;
+        queueStorage(()->{
+            final int admitted=newWorld(nativeHost,seed,gardens,false,64);
+            if(keepPreviousWorldOnFailure(admitted))return;
+            activeSlot=null;privateSlot=null;favorite=0;
+            ++worldRevision;
+            if(hasSurface&&resumed)action(nativeHost,TOOL_SCALE,0,0,toolScale);
+            announce("Everbloom · paused · Seed "+Long.toUnsignedString(seed)+" · Play to watch the harvest");
+        },"Everbloom failed · previous world kept",requestedGeneration);
     }
 
     private void showThreeHearths() {

@@ -292,6 +292,8 @@ pub extern "C" fn ab_android_create(seed: u64, preset: u32, ecology: bool) -> *m
 
 const RULESET_V020_FLAG: u32 = 1 << 8;
 const FRONTIER_FLAG: u32 = 1 << 10;
+const EVERBLOOM_FLAG: u32 = 1 << 12;
+const EVERBLOOM_START: u32 = EVERBLOOM_FLAG | 0x800 | FRONTIER_FLAG | RULESET_V020_FLAG | 9;
 
 #[no_mangle]
 pub extern "C" fn ab_android_create_sized(
@@ -305,6 +307,13 @@ pub extern "C" fn ab_android_create_sized(
         };
         // Selectors 6–8 are the old Android starters. Selector 9 maps to
         // ABJ preset 6. The optional landfall bit only adds ordinary commands.
+        // Only the picker knows this bit. The journal contains the garden
+        // commands, so loading never needs to run the founding logic again.
+        let gardens = preset & EVERBLOOM_FLAG != 0;
+        if gardens && (preset != EVERBLOOM_START || ecology) {
+            return ptr::null_mut();
+        }
+        let preset = preset & !EVERBLOOM_FLAG;
         let frontier = preset & FRONTIER_FLAG != 0;
         if frontier && ruleset != aetherbox::Ruleset::V020 {return ptr::null_mut();}
         let peaceful=preset & 0x800 != 0;
@@ -351,7 +360,12 @@ pub extern "C" fn ab_android_create_sized(
             else { Journal::new_with_ruleset(seed, preset, side, ruleset) }) else {
             return ptr::null_mut();
         };
-        if landfall {
+        if gardens {
+            if !everbloom::settle(&mut world, &mut journal) {
+                return ptr::null_mut();
+            }
+            let _ = world.take_sound_events();
+        } else if landfall {
             if !landfall::settle(&mut world,&mut journal) {return ptr::null_mut();}
             let _=world.take_sound_events();
         }
@@ -2447,6 +2461,28 @@ mod tests {
             assert_eq!(own(previous).unwrap().journal.encode(),prior);
             ab_android_destroy(result);
             ab_android_destroy(previous);
+        }
+    }
+
+    #[test]
+    fn everbloom_picker_is_exclusive_and_reopens_as_a_peaceful_world() {
+        for mask in [0x800, FRONTIER_FLAG, RULESET_V020_FLAG, 0x200, 1, 0x2000] {
+            assert!(ab_android_create_sized(9181, EVERBLOOM_START ^ mask, false, 64).is_null());
+        }
+        assert!(ab_android_create_sized(9181, EVERBLOOM_START, true, 64).is_null());
+        assert!(ab_android_create_sized(9181, EVERBLOOM_START, false, 32).is_null());
+        let owner = ab_android_create_sized(9181, 0x1d09, false, 64);
+        assert!(!owner.is_null());
+        unsafe {
+            let host = own(owner).unwrap();
+            assert_eq!(host.world.tick(), 0);
+            assert_eq!(host.world.civilizations().towns().len(), 4);
+            let bytes = host.journal.encode();
+            let (journal, reopened) = Journal::reopen(&bytes).unwrap();
+            assert!(reopened.civic_expansion() && reopened.civilizations().peaceful());
+            assert_eq!(journal.encode(), bytes);
+            assert_eq!(host.world.canonical_bytes().unwrap(), reopened.canonical_bytes().unwrap());
+            ab_android_destroy(owner);
         }
     }
 
