@@ -6,6 +6,10 @@ import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.Arrays;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.StringJoiner;
 
 public final class FamilyTrailTest {
     // 1 welcomed 2 and 3, 2 welcomed 4, 3 welcomed 5. 4 welcomed 6.
@@ -45,7 +49,34 @@ public final class FamilyTrailTest {
         evolvingFamily();
         deepLine();
         if(args.length==1)watershed(Files.readAllBytes(Paths.get(args[0])));
+        if(args.length==2 && "--proof".equals(args[0])){
+            compareRoutes(args[1],"three-generations",18);
+            compareRoutes(args[1],"continuous-expansion",6);
+        }
         System.out.println("Family loom passed inheritance, branches, movement, loss and world isolation.");
+    }
+
+    // The native game and Android register independently reconstruct every stop.
+    private static void compareRoutes(String directory,String name,int guardian) throws Exception {
+        FamilyBook book=FamilyBook.read(Files.readAllBytes(Paths.get(directory,name+".abk")));
+        assert book!=null && FamilyTrail.from(book,22).subject.guardian.id==guardian;
+        List<String> expected=Files.readAllLines(Paths.get(directory,name+".txt"));
+        List<String> actual=new ArrayList<>();
+        for(FamilyBook.Person root:book.people) {
+            if(root.guardian!=null)continue;
+            PatternAtlas a=new PatternAtlas(book,root);
+            for(PatternAtlas.Town t:a.stops){
+                StringJoiner ids=new StringJoiner(",");
+                for(FamilyBook.Person carrier:t.living)ids.add(Integer.toString(carrier.id));
+                actual.add(root.id+"|"+WovenBand.name(root)+"|"+a.reach+"|"+a.depth+"|"+t.id+
+                        "|"+t.taught+"|"+t.local+"|"+(t.departure==null?0:t.departure.tick)+"|"+ids);
+            }
+        }
+        Collections.sort(actual);
+        Collections.sort(expected);
+        if(expected.isEmpty() || !actual.equals(expected))
+            throw new AssertionError(name+" expected "+expected+" but read "+actual);
+        System.out.println(name+" matched "+actual.size()+" native line and town records.");
     }
 
     private static void weave(FamilyBook book) {

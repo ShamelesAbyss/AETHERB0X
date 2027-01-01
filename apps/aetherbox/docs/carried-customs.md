@@ -46,4 +46,25 @@ cargo run --release --locked --offline -j 2 --example carried_customs -- "$PAIR"
 cargo test --release --locked --offline -j 2 --lib -- carried_customs kinship
 ```
 
-The report checks the original journal bytes, compares canonical world state before and after the query, and repeats the query on a fresh replay. The focused tests cover identical names and motifs, sea travel, local teaching, loss, truncated events and a synthetic line of 98,340 people. The experiment has no player controls, new save fields or effect on resident decisions.
+The report checks the original journal bytes, compares canonical world state before and after the query, and repeats the query on a fresh replay. The focused tests cover identical names and motifs, sea travel, local teaching, loss, truncated events and a synthetic line of 98,340 people. The query adds no save fields and has no effect on resident decisions.
+
+## Walk the routes
+
+Import `three-generations.abj` into a new slot. In **Chronicle → People → Explore families**, open **Krag Irondelve #6 → Routes**. Dawn has a living branch in Cairnford and Cairnreach. A third town shows the same pattern in an unrelated family. Tap **Meet Erik** to see who went to Cairnreach. Return to **Everyone**, open **Hilda Irondelve #5 → Routes** and find the Cairnwatch entry at tick 224. **Remember Boric** opens his story. He cannot be followed after death.
+
+![Krag’s two living branches and one town with an unrelated Dawn pattern](../../../docs/living-history/routes.png)
+
+In the other valley, expansion continued. Thorn #22 joined Krag #6 directly instead of joining Krag Slate #18. Dawn now appears in seven towns. Only three belong to this line. Names, motifs and the tick alone cannot identify a family.
+
+## Compare the native report with Android
+
+Use the same `PAIR` as above. Pick a new subdirectory of an existing build folder for `AETHERBOX_ATLAS_PROOF`. From `apps/aetherbox`, with the Android host classes, Android SDK jar and JVM tests on `CLASSPATH`, run
+
+```sh
+export AETHERBOX_PAIR="$PAIR"
+export AETHERBOX_ATLAS_PROOF="$BUILD/routes-proof"
+cargo test --manifest-path android/rust/Cargo.toml --release --locked --offline -j 2 --lib -- --ignored --exact kinship::tests::route_snapshots
+java -ea -Xmx128m com.shamelessabyss.aetherbox.FamilyTrailTest --proof "$AETHERBOX_ATLAS_PROOF"
+```
+
+Rust reopens the two journals and writes the register and reference rows separately. Java reconstructs the routes from the register. The test compares every line and town, including unoccupied stops, last departures, carrier IDs and teaching counts. At tick 680 the two worlds produce 13 and 40 rows respectively.

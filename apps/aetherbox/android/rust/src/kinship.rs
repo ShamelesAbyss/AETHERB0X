@@ -83,6 +83,53 @@ fn encode(world: &aetherbox::World) -> Option<Vec<u8>> {
 mod tests {
     use super::super::*;
 
+    /// Optional cross-language proof. One native snapshot and an independent
+    /// query result per history. Only test code can write these files.
+    #[test]
+    #[ignore = "provide AETHERBOX_PAIR and a fresh AETHERBOX_ATLAS_PROOF"]
+    fn route_snapshots() {
+        use std::{fs, io::Write, path::PathBuf};
+        let src = PathBuf::from(std::env::var_os("AETHERBOX_PAIR").unwrap());
+        let dst = PathBuf::from(std::env::var_os("AETHERBOX_ATLAS_PROOF").unwrap());
+        fs::create_dir(&dst).unwrap();
+        for name in ["three-generations", "continuous-expansion"] {
+            let bytes = fs::read(src.join(format!("{name}.abj"))).unwrap();
+            let (journal, world) = Journal::reopen(&bytes).unwrap();
+            assert_eq!((world.seed(), world.tick()), (9181, 680));
+            let snapshot = super::encode(&world).unwrap();
+            let model = world.carried_customs().unwrap();
+            assert_eq!(model.omitted_events, 0);
+            let mut expected = Vec::new();
+            for (root, line) in &model.traditions {
+                for (id, town) in &line.towns {
+                    let people = town
+                        .living
+                        .iter()
+                        .map(u32::to_string)
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    writeln!(
+                        expected,
+                        "{}|{}|{}|{}|{}|{}|{}|{}|{}",
+                        root,
+                        line.motif,
+                        line.living_towns(),
+                        line.deepest_living,
+                        id,
+                        town.taught,
+                        town.local_learners,
+                        town.last_exit.map_or(0, |e| e.tick),
+                        people
+                    )
+                    .unwrap();
+                }
+            }
+            assert_eq!(journal.encode(), bytes);
+            fs::write(dst.join(format!("{name}.abk")), snapshot).unwrap();
+            fs::write(dst.join(format!("{name}.txt")), expected).unwrap();
+        }
+    }
+
     #[test]
     fn kinship_first_light_three_generations_from_two_council_decisions() {
         let mut w =
