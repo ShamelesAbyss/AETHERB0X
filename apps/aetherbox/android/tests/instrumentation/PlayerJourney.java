@@ -51,8 +51,11 @@ public final class PlayerJourney extends Instrumentation {
                     "Requires a disposable Android emulator");
             stage = "launch";
             check(APP.equals(getTargetContext().getPackageName()), "Unexpected target");
-            int version = getTargetContext().getPackageManager().getPackageInfo(APP, 0).versionCode;
-            check(version == ("baseline".equals(phase) ? 6 : 7), "Wrong build " + version);
+            android.content.pm.PackageInfo info = getTargetContext().getPackageManager().getPackageInfo(APP, 0);
+            boolean prior = "baseline".equals(phase);
+            check(info.versionCode == (prior ? 7 : 8)
+                    && (prior ? "0.6.0" : "0.7.0").equals(info.versionName),
+                    "Wrong build " + info.versionName + " (" + info.versionCode + ")");
             ui = getUiAutomation();
             if (Build.VERSION.SDK_INT == 35 && ("baseline".equals(phase) || "checkpoint-save".equals(phase))) {
                 settleLauncher();
@@ -330,7 +333,7 @@ public final class PlayerJourney extends Instrumentation {
             ByteBuffer b=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
             if(b.getLong(4)!=seed)continue;
             check(found==null,"Ambiguous test slot");
-            boolean frontier=seed==9181;
+            boolean frontier=seed==9181 || seed==584;
             check(b.getInt(0)==(frontier?0x464a4241:0x384a4241)
                     &&(bytes[15]&255)==(frontier?129:1),"Wrong simulation rules in save");
             check(b.getShort(12)==64,"Unexpected world side");
@@ -340,7 +343,10 @@ public final class PlayerJourney extends Instrumentation {
             check(b.getInt(bytes.length-4)==(int)crc.getValue(),"Save CRC mismatch");
             long tick=b.getLong(16);
             check(tick>(seed==7433?8:0),"Simulation never advanced");
-            results.putLong("saved_tick",tick);
+            results.putLong(seed==584?"frontier_tick":"saved_tick",tick);
+            if(seed==584) {
+                check(bytes[14]==6 && tick==8,"Expected the original Watershed 584 at tick eight");
+            }
             if(seed==9181) {
                 check(bytes[14]==6,"Expected Watershed");
                 if(phase.startsWith("checkpoint-")){
@@ -503,7 +509,30 @@ public final class PlayerJourney extends Instrumentation {
         play();save();
         results.putString("legacy",digest(saveBytes(7433)));
         shot("baseline-saved");
+        // A distinct seed keeps the later editable 9181 journal unambiguous.
+        press("World");press("New world");
+        expect("Watershed terrain, 64 tiles across");
+        setSeed("9181","584");waitMs(650);
+        expect("Watershed terrain, 64 tiles across");
+        press("Create");expect("Seed 584");ready();
+        for(int step=0;step<8;step++){
+            press("Menu");press("Step one tick");
+        }
+        save();
+        frontierWitness(saveBytes(584));
     }
+
+    private void frontierWitness(byte[] journal) throws Exception {
+        press("World");press("Observe fullscreen");
+        node("=Play");
+        check(observeTick("frontier_census")==8,"Wrong Frontier tick");
+        Rect board=bounds(node("+Observation mode."));
+        inspectPixels(board);
+        shot(phase+"-frontier");
+        check(Arrays.equals(journal,saveBytes(584)),"Frontier journal changed");
+        results.putString("frontier",digest(journal));
+    }
+
     private void upgrade() throws Exception {
         byte[] old=saveBytes(7433);
         load("Box World · 7433");
@@ -514,6 +543,10 @@ public final class PlayerJourney extends Instrumentation {
         press("People");expect("living residents");press("Done");
         check(Arrays.equals(old,saveBytes(7433)),"Upgrade modified the original save");
         results.putString("legacy",digest(old));
+        byte[] frontier=saveBytes(584);
+        load("Watershed · 584");
+        frontierWitness(frontier);
+        check(Arrays.equals(old,saveBytes(7433)),"Frontier load modified Three Hearths");
     }
 
     private static long censusField(String census,String key) {
