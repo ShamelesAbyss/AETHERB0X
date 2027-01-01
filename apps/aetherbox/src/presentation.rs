@@ -331,6 +331,71 @@ fn world_frame_with_facing(
     frame
 }
 
+const DISPUTE_CUE_TICKS: u64 = 8;
+
+fn dispute_cue_fresh(now: u64, declared: u64) -> bool {
+    now.checked_sub(declared).is_some_and(|age| age < DISPUTE_CUE_TICKS)
+}
+
+/// Single, shape-coded alert over the midpoint, not a route or a new world event.
+/// It is drawn only while the latest authoritative declaration is still current.
+fn append_dispute_cue(state: &World, camera: Camera, pane: [u16; 2], out: &mut Vec<LumenQuadInstance>) {
+    use crate::civilizations::{Accord, CivicDecisionKind, DisputeCause, Relation};
+    const QUADS: usize = 6;
+    if pane.contains(&0) || camera.pitch() < 10.0
+        || out.len().saturating_add(QUADS) > crate::view::MAX_FRAME_QUADS.saturating_sub(2000)
+    {
+        return;
+    }
+    let civ = state.civilizations();
+    let Some(event) = civ.decisions().rev().find(|event| event.kind == CivicDecisionKind::DeclaredDispute) else {
+        return;
+    };
+    let cause = DisputeCause::from_code(event.value);
+    if !dispute_cue_fresh(state.tick(), event.tick) || cause.is_none()
+        || civ.relation(event.town, event.other) != Some(Relation::War)
+        || civ.accord(event.town, event.other) != Some(Accord::None)
+        || civ.dispute_cause(event.town, event.other) != cause
+    {
+        return;
+    }
+    let origin = camera.origin(pane);
+    let [w,h] = pane.map(f32::from);
+    let point = |id| {
+        let town = civ.towns().iter().find(|town| town.id == id && town.residents > 0)?;
+        let x = (f32::from(town.x) + 0.5).mul_add(camera.pitch(), origin[0]);
+        let y = (f32::from(town.y) + 0.5).mul_add(camera.pitch(), origin[1]);
+        (x >= 0.0 && x < w && y >= 0.0 && y < h).then_some([x,y])
+    };
+    let (Some(a), Some(b)) = (point(event.town), point(event.other)) else { return; };
+    let x = ((a[0]+b[0])*0.5).round();
+    let y = ((a[1]+b[1])*0.5 - 8.0).round();
+    if x < 8.0 || x+8.0 > w || y < 8.0 || y+8.0 > h { return; }
+    let mut rect = |[l,t,r,b]: [f32;4], [red,green,blue,alpha]: [f32;4]| {
+        out.push(LumenQuadInstance {
+            x0:x+l, y0:y+t, x1:x+r, y1:y+b, u0:0.0,v0:0.0,u1:0.0,v1:0.0,
+            tr:red,tg:green,tb:blue,ta:alpha,br:red,bg:green,bb:blue,ba:alpha,flags:0,
+        });
+    };
+    rect([-8.0,-8.0,8.0,8.0],[1.0,0.69,0.40,1.0]);
+    rect([-7.0,-7.0,7.0,7.0],[0.11,0.06,0.08,0.99]);
+    // A broken link, distinguishable without hue. No line across the landscape.
+    let ember = [1.0,0.79,0.48,0.9725];
+    rect([-5.0,-4.0,-3.0,1.0],ember);
+    rect([-3.0,-1.0,-0.5,1.0],ember);
+    rect([0.5,-1.0,3.0,1.0],ember);
+    rect([3.0,-1.0,5.0,4.0],ember);
+}
+
+#[cfg(test)]
+#[test]
+fn dispute_cue_rejects_future_and_expired_declarations() {
+    assert!(dispute_cue_fresh(23,23));
+    assert!(dispute_cue_fresh(30,23));
+    assert!(!dispute_cue_fresh(31,23));
+    assert!(!dispute_cue_fresh(22,23));
+}
+
 fn append_clouds(state: &World, camera: Camera, pane: [u16; 2], out: &mut Vec<LumenQuadInstance>) {
     let Some(fronts) = state.skyfronts() else {
         return;
@@ -1750,6 +1815,9 @@ impl WorldUi {
             &mut quads,
         );
         if pressure < 3 {
+            if self.layer == crate::political::PoliticalLayer::Off && pending_town.is_none() {
+                append_dispute_cue(state, camera, pane, &mut quads);
+            }
             if let Some(cue) = self.wardglint_cue {
                 cue.append(
                     state.tick(),

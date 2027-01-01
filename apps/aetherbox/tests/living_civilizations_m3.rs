@@ -290,6 +290,18 @@ fn three_hearths_dispute_war_naval_siege_alliance_and_peace() {
     assert_eq!(&j.encode()[..4], b"ABJ8");
     assert_eq!(j.encode()[15], 1);
 
+    let dispute_atlas = aetherbox::studio::StudioAtlas::bake(w.seed()).unwrap();
+    let dispute_pane = [768,768];
+    let normal_map = aetherbox::presentation::WorldUi::compact();
+    let dispute_cues = |world: &World, pane: [u16;2]| {
+        let camera = aetherbox::view::Camera::fit(world.side(),pane);
+        normal_map.frame(world,&dispute_atlas,camera,pane).into_iter()
+            .filter(|q|q.ta==0.9725 && q.flags==0 && q.tr==1.0 && q.tg==0.79 && q.tb==0.48)
+            .count()
+    };
+    let silent = World::new_with_ruleset(w.seed(),three_hearths::PRESET,w.side(),aetherbox::Ruleset::V020).unwrap();
+    assert_eq!(dispute_cues(&silent,dispute_pane),0);
+
     let verdant_id = three_hearths::VERDANT_TOWN;
     let ember_id = three_hearths::EMBERBORN_TOWN;
 
@@ -439,6 +451,26 @@ fn three_hearths_dispute_war_naval_siege_alliance_and_peace() {
         "expected real dispute cause, got {cause:?}"
     );
     assert!(observatory::chronicle(&w).contains(cause.unwrap().label()));
+    let pre_cue = w.canonical_bytes().unwrap();
+    assert_eq!(dispute_cues(&w,dispute_pane),4, "one normal-map cue for the real live dispute");
+    assert_eq!(dispute_cues(&w,[320,320]),0, "overview does not fill with alert clutter");
+    assert_eq!(w.canonical_bytes().unwrap(),pre_cue);
+
+    // Branch the exact ordinary scenario at the first wartime frame, then use the same
+    // public journal action as play. No tick advances: the positive marker is still fresh.
+    let (mut truce_j, mut truce_w) = Journal::reopen(&j.encode()).unwrap();
+    assert_eq!(truce_w.tick(), w.tick());
+    assert_eq!(dispute_cues(&truce_w, dispute_pane), 4);
+    assert_eq!(
+        truce_j.commit(&mut truce_w, Command::Decree {
+            a: verdant_id, b: ember_id, kind: Decree::Truce,
+        }).unwrap(),
+        Receipt::Decreed,
+    );
+    assert_eq!(truce_w.tick(), w.tick());
+    assert_eq!(truce_w.civilizations().relation(verdant_id, ember_id), Some(Relation::Neutral));
+    assert_eq!(dispute_cues(&truce_w, dispute_pane), 0, "accepted immediate Truce hides the fresh declaration");
+
 
     // Phase 3: Top up the navigable strait if evaporation dipped any tile below 160.
     // Emberborn stays hungry enough to remain at War while Verdant launches the siege.
