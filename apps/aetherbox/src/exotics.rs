@@ -242,6 +242,17 @@ impl ExtraFauna {
     pub fn step(
         &mut self,
         tick: u64,
+        cell_at: impl FnMut(u16, u16) -> Option<EntropyCell>,
+    ) -> ExtraStep {
+        self.step_with_ruleset(tick, crate::Ruleset::V010, cell_at)
+    }
+
+    /// V020-gated behavior gives volcanic `CinderShell` thermal-gradient migration
+    /// and chill slowdown without changing historical V010 saves.
+    pub fn step_with_ruleset(
+        &mut self,
+        tick: u64,
+        ruleset: crate::Ruleset,
         mut cell_at: impl FnMut(u16, u16) -> Option<EntropyCell>,
     ) -> ExtraStep {
         let mut report = ExtraStep::default();
@@ -262,24 +273,66 @@ impl ExtraFauna {
                 return false;
             }
             let mut cell = cell_at(c.x, c.y);
-            let cadence = (4.1 - c.organism.stride_freq_hz).ceil().clamp(1.0, 4.0) as u64;
+            let base_cadence = (4.1 - c.organism.stride_freq_hz).ceil().clamp(1.0, 4.0) as u64;
+            let v020_cinder = ruleset == crate::Ruleset::V020 && c.recipe == Recipe::CinderShell;
+            let chilled = v020_cinder && cell.is_some_and(|t| t.temp_d10 < 140);
+            let cooling = v020_cinder && cell.is_some_and(|t| t.temp_d10 < 240);
+            let cadence = if chilled {
+                base_cadence + 1
+            } else {
+                base_cadence
+            };
             let stream =
                 mix64(self.seed ^ mix64(u64::from(c.id)) ^ mix64(tick) ^ 0x5fd3_c07e_b235_18a5);
-            if !cell.is_some_and(|tile| c.livable(tile)) || stream % cadence == 0 {
+            let should_move = !cell.is_some_and(|tile| c.livable(tile))
+                || cooling
+                || stream % cadence == 0;
+            if should_move {
                 let choices = neighbors(c.x, c.y, self.side);
-                for i in 0..choices.len() {
-                    if let Some(pos) = choices[((stream & 3) as usize + i) & 3] {
-                        if occupied.contains(&pos) {
-                            continue;
-                        }
-                        let candidate = cell_at(pos.0, pos.1);
-                        if candidate.is_some_and(|tile| c.livable(tile)) {
-                            occupied.remove(&old);
-                            occupied.insert(pos);
-                            (c.x, c.y) = pos;
-                            cell = candidate;
-                            report.moved += 1;
-                            break;
+                if v020_cinder {
+                    let best = choices
+                        .into_iter()
+                        .flatten()
+                        .enumerate()
+                        .filter(|(_, pos)| !occupied.contains(pos))
+                        .filter_map(|(idx, pos)| {
+                            let candidate = cell_at(pos.0, pos.1)?;
+                            if !c.livable(candidate) {
+                                return None;
+                            }
+                            let current_temp = cell.map_or(0, |t| i32::from(t.temp_d10));
+                            let cand_temp = i32::from(candidate.temp_d10);
+                            // Prefer warmer dry volcanic stone when terrain is cooling.
+                            let score = if cooling && cand_temp > current_temp {
+                                cand_temp * 2 + 200
+                            } else {
+                                cand_temp
+                            } + (mix64(stream ^ idx as u64) % 13) as i32;
+                            Some((score, pos, candidate))
+                        })
+                        .max_by_key(|(score, pos, _)| (*score, std::cmp::Reverse(*pos)));
+                    if let Some((_, pos, candidate)) = best {
+                        occupied.remove(&old);
+                        occupied.insert(pos);
+                        (c.x, c.y) = pos;
+                        cell = Some(candidate);
+                        report.moved += 1;
+                    }
+                } else {
+                    for i in 0..choices.len() {
+                        if let Some(pos) = choices[((stream & 3) as usize + i) & 3] {
+                            if occupied.contains(&pos) {
+                                continue;
+                            }
+                            let candidate = cell_at(pos.0, pos.1);
+                            if candidate.is_some_and(|tile| c.livable(tile)) {
+                                occupied.remove(&old);
+                                occupied.insert(pos);
+                                (c.x, c.y) = pos;
+                                cell = candidate;
+                                report.moved += 1;
+                                break;
+                            }
                         }
                     }
                 }

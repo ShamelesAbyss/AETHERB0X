@@ -5,6 +5,7 @@ pub mod aethermire;
 pub mod atlas_projection;
 pub mod atmosphere;
 pub mod bestiary;
+pub mod bestiary_sanctuary;
 pub mod biome_brush;
 pub mod biome_creep;
 pub mod calamities;
@@ -2239,7 +2240,7 @@ impl World {
             .individuals()
             .map(|a| (a.id, (a.x, a.y)))
             .collect();
-        let bestiary_tick = self.bestiary.step(tick, |x, y| {
+        let bestiary_tick = self.bestiary.step_with_ruleset(tick, self.ruleset, |x, y| {
             if exotic_sites.contains(&(x, y)) || field_sites.contains(&(x, y)) {
                 None
             } else {
@@ -2249,7 +2250,7 @@ impl World {
         if let Some(registry) = self.exotics.as_mut() {
             self.previous_exotics = registry.individuals().map(|a| (a.id, (a.x, a.y))).collect();
             let core_sites: BTreeSet<_> = self.bestiary.individuals().map(|a| (a.x, a.y)).collect();
-            registry.step(tick, |x, y| {
+            registry.step_with_ruleset(tick, self.ruleset, |x, y| {
                 if core_sites.contains(&(x, y)) || field_sites.contains(&(x, y)) {
                     None
                 } else {

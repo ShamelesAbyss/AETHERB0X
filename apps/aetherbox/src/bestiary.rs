@@ -642,6 +642,15 @@ impl Bestiary {
     pub fn step(
         &mut self,
         tick: u64,
+        lookup: impl FnMut(u16, u16) -> Option<EntropyCell>,
+    ) -> StepReport {
+        self.step_with_ruleset(tick, crate::Ruleset::V010, lookup)
+    }
+
+    pub fn step_with_ruleset(
+        &mut self,
+        tick: u64,
+        ruleset: crate::Ruleset,
         mut lookup: impl FnMut(u16, u16) -> Option<EntropyCell>,
     ) -> StepReport {
         let mut report = StepReport::default();
@@ -693,8 +702,13 @@ impl Bestiary {
                         } else {
                             0
                         };
+                        let habitat_bias = if ruleset == crate::Ruleset::V020 {
+                            habitat_preference(c, cell)
+                        } else {
+                            0
+                        };
                         let jitter = (mix64(rng ^ n as u64) % 29) as i32;
-                        Some((comfort + food + jitter, p, cell))
+                        Some((comfort + food + habitat_bias + jitter, p, cell))
                     })
                     .max_by_key(|(score, p, _)| (*score, std::cmp::Reverse(*p)));
                 if let Some((_, p, _)) = best {
@@ -1272,6 +1286,47 @@ fn age_stage(age: u16, max: u16) -> DevelopmentalStage {
         Elder
     } else {
         MatureAdult
+    }
+}
+
+fn habitat_preference(c: &Individual, cell: EntropyCell) -> i32 {
+    match c.kind {
+        // Woodland walkers actively seek richer vegetation patches to forage.
+        Kind::VerdantStag => {
+            let veg = i32::from(cell.vegetation_mu.min(1000)) / 4;
+            if c.energy < 840 {
+                veg
+            } else {
+                veg / 3
+            }
+        }
+        // Aquatic swimmers strongly prefer deeper ice-free temperate water.
+        Kind::AbyssShoal => {
+            if cell.ice_mu > 0 {
+                -300
+            } else if cell.water_mu >= 240 {
+                120 + (cell.water_mu.min(700) - 240) as i32 / 8
+            } else {
+                -40
+            }
+        }
+        // Mineral constructs favor solid stone/rubble and retreat from cooling cells.
+        Kind::CrystalGrazer => {
+            let mineral = if cell.material.is_foundation()
+                || cell.material == EntropyMaterial::Rubble
+            {
+                60 + i32::from(cell.durability.min(800)) / 16
+            } else {
+                -80
+            };
+            let thermal = if cell.ice_mu > 0 || cell.temp_d10 < 120 {
+                -220 + i32::from(cell.temp_d10.max(-100)) / 4
+            } else {
+                i32::from(cell.temp_d10.min(420)) / 6
+            };
+            mineral + thermal
+        }
+        _ => 0,
     }
 }
 
