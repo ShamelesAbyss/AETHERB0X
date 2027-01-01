@@ -2,6 +2,8 @@
 use crate::{studio::StudioAtlas, view::Camera, World};
 use eidolith::lumen_aion::LumenQuadInstance;
 
+mod follow;
+
 /// Strictly display-only atmospheric palette for each World Age.
 /// Never alters authoritative ENTROPY cells or canonical save bytes.
 #[derive(Clone, Copy, Debug, PartialEq)]

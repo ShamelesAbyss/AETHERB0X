@@ -42,4 +42,20 @@ Two versions of seed 9181 shared their first 120 ticks. With continuous expansio
 
 The difference was timing. The last birth in the larger world came at tick 384. Nobody born in the valley had yet reached the age of 16 civic years required to adopt. In the smaller world, Krag Slate was 584 ticks old when Thorn arrived. Those extra seasons let a second generation become guardians. Both histories are reproducible from the same starting journal.
 
-The next question is whether a household can carry a town’s memory through a change of leadership. Natural aging, biological inheritance and succession remain open work.
+### A town founded one tick before a birth
+
+The [household history branch](../../apps/aetherbox/docs/kinship.md#a-move-becomes-a-memory) let us ask where Krag Irondelve’s family went. In both histories, Krag left Cairnwick at tick 39, founded Cairnford and became its leader. There Krag adopted Erik Slate #14 at tick 64 and Krag Slate #18 at tick 96.
+
+Erik founded Cairnreach in both worlds. The council’s pause delayed the founding by 544 ticks. With expansion left on, two residents later set out from Cairnreach to found Cairnhold and Cairnwood.
+
+| Seed 9181 | Expansion pauses at 120 | Expansion continues |
+| --- | ---: | ---: |
+| Erik establishes Cairnreach | Tick 679 | Tick 135 |
+| Krag Slate adopts Thorn | Tick 680 | No adoption through 680 |
+| Town events recorded by tick 680 | 26 | 59 |
+
+In the smaller world, just one simulation tick separated two siblings’ milestones. One became a town’s first leader. The other became a guardian. Nothing in the simulation made one trigger the other.
+
+Elsewhere the same loss appears in both histories. Hilda Irondelve adopted Boric Slate #12 in Cairnwick at tick 24. Hilda founded Cairnhollow at 77. Boric founded Cairnwatch at 103. When Cairnwatch lost Boric at 224, its leadership fell vacant. The register records each event and makes no claim about the cause of death. The same place name in the earlier two-valley experiment belongs to a different world.
+
+Try **Town history** to trace a succession, then open either resident and choose **Life story**. A successor can come from outside the family. The next question is how a settlement responds when its last leader dies. Natural aging, biological inheritance and rules for hereditary office remain open work.

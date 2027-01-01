@@ -50,7 +50,7 @@ public final class PlayerJourney extends Instrumentation {
             stage = "launch";
             check(APP.equals(getTargetContext().getPackageName()), "Unexpected target");
             int version = getTargetContext().getPackageManager().getPackageInfo(APP, 0).versionCode;
-            check(version == ("baseline".equals(phase) ? 4 : 5), "Wrong build " + version);
+            check(version == ("baseline".equals(phase) ? 5 : 6), "Wrong build " + version);
             ui = getUiAutomation();
             Intent intent = new Intent(Intent.ACTION_MAIN).setClassName(APP, APP + ".WorldActivity")
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -394,8 +394,18 @@ public final class PlayerJourney extends Instrumentation {
         press("Menu");press("Find & follow");expect("★");shot("favorite-reopened");
         press("Close");ready();
         press("Menu");press("Chronicle");press("People");press("Explore families");
-        expect("Adoptive families");click(node("+★"));expect("Everyone");shot("family");
+        expect("Adoptive families");press("Town history");
+        expect("All towns");expect("Tick ");shot("town-history");
+        press("Residents");click(node("+★"));expect("Everyone");shot("family");
+        press("Life story");expect("Life and immediate family");expect("Tick ");shot("life-story");
         press("Follow");expect("Following ");ready();
+        // Platform AlertDialog actions can be exposed in upper case.
+        // Match the entire button label, as press() does for the same controls.
+        click(node("+Family trail"));node("=Register");node("=Done");shot("family-trail");
+        press("Weave");expect("Family loom");expect("Generation ");shot("family-loom");
+        press("Done");expect("Loom ›");ready();
+        click(node("+Loom ›"));expect("Family loom");press("Family trail");
+        expect("Weave");press("Done");expect("Following ");ready();
         check(Arrays.equals(original,saveBytes(9181)),"Reading families modified the save");
         results.putString("watershed",digest(original));
     }
