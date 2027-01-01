@@ -1059,7 +1059,7 @@ impl World {
         }
         sites.sort_unstable();
         for (_, _, _, _, _, x, y) in sites.into_iter().take(previews) {
-            if self.can_launch_migration(sponsor.id, worker, x, y).is_ok() {
+            if self.preview_migration(sponsor.id, worker, x, y, plan.as_ref()).is_ok() {
                 // Same owner and unchanged terrain, no side effects until
                 // the existing exact paid admission succeeds.
                 return self.launch_migration(sponsor.id, worker, x, y).ok();
@@ -1068,10 +1068,22 @@ impl World {
         None
     }
 
-    fn migration_site_precheck(&self, worker: u32, x: u16, y: u16) -> Result<(), WorldError> {
+    fn migration_site_precheck(
+        &self,
+        worker: u32,
+        x: u16,
+        y: u16,
+        plan: Option<&dominion::Plan>,
+    ) -> Result<(), WorldError> {
         use civilizations::MigrationError;
         let error = WorldError::MigrationRejected;
-        if x >= self.side || y >= self.side || !dominion::Plan::vacant(self, x, y) {
+        // Reuse one survey for all candidate previews from a council.
+        // The paid launch always makes its own final live check.
+        let vacant = plan.map_or_else(
+            || dominion::Plan::vacant(self, x, y),
+            |p| p.allows(0, (x, y)),
+        );
+        if x >= self.side || y >= self.side || !vacant {
             return Err(error(MigrationError::Site));
         }
         if self.farmhands.values().any(|order| order.worker == worker) {
@@ -1104,7 +1116,18 @@ impl World {
         x: u16,
         y: u16,
     ) -> Result<(), WorldError> {
-        self.migration_site_precheck(worker, x, y)?;
+        self.preview_migration(town, worker, x, y, None)
+    }
+
+    fn preview_migration(
+        &self,
+        town: u32,
+        worker: u32,
+        x: u16,
+        y: u16,
+        plan: Option<&dominion::Plan>,
+    ) -> Result<(), WorldError> {
+        self.migration_site_precheck(worker, x, y, plan)?;
         self.civilizations
             .can_launch_migration(town, worker, (x, y), |xx, yy| self.cell(xx, yy))
             .map_err(WorldError::MigrationRejected)
@@ -1122,7 +1145,7 @@ impl World {
         x: u16,
         y: u16,
     ) -> Result<u32, WorldError> {
-        self.migration_site_precheck(worker, x, y)?;
+        self.migration_site_precheck(worker, x, y, None)?;
         let surface = &self.surface;
         let lease = self
             .civilizations

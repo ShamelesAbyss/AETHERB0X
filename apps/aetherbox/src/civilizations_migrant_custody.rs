@@ -827,6 +827,39 @@ mod tests {
     }
 
     #[test]
+    fn a_province_taken_in_transit_returns_the_original_worker_and_kit() {
+        let (mut c, ch) = provisioned();
+        let original = c.towns[0];
+        let mut owner = MigrationCustody::default();
+        owner.admit(&mut c, ch, dry).unwrap();
+        for tick in 1..=6 {
+            c.tick = tick;
+            owner.step_total(&mut c, dry, None);
+        }
+        assert_eq!(owner.active().unwrap().route.position(), ch.destination);
+        // Supply an actual foreign province map for the isolated handoff.
+        let mut neighbor = crate::World::new_dominion(
+            9181, crate::Preset::Watershed, 64, true, true,
+        ).unwrap();
+        neighbor.civilizations.found(super::super::Culture::Verdant, 16, 10, dry).unwrap();
+        let plan = crate::dominion::Plan::new(&neighbor).unwrap();
+        assert!(!plan.allows(0, ch.destination));
+        c.tick = 7;
+        owner.step_total(&mut c, dry, Some(&plan));
+        assert_eq!(c.towns.len(), 1);
+        assert_eq!(c.towns[0].food, original.food - MIGRATION_FOOD);
+        assert_eq!(owner.active().unwrap().route.position(), ch.destination);
+        for tick in 8..=14 {
+            c.tick = tick;
+            owner.step_total(&mut c, dry, None);
+        }
+        assert!(owner.active().is_none());
+        assert_eq!(c.towns, vec![original]);
+        assert_eq!(c.workers.last().unwrap().id, ch.worker);
+        assert_eq!(c.workers.last().unwrap().town, original.id);
+    }
+
+    #[test]
     fn flooded_home_cannot_refund_until_worker_physically_returns() {
         let (mut c, ch) = provisioned();
         let original = c.towns[0];
