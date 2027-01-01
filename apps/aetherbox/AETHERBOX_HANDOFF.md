@@ -586,3 +586,11 @@ and 16 KiB ELF/ZIP alignment gates. It is unsigned, not for distribution,
 and did not run on a device. Physical Fold, panel and audio claims remain
 unmeasured. Long-world persistence and full milestone coverage are separate
 gates.
+
+A separate 128×128 ABJ8 test cycles one populated region through Detail,
+Local, Broad, Dormant, and back to Detail over 120 ticks. It reopens at
+tick 72, then compares the original and reopened worlds across the
+remaining two scheduling transitions. All 10,000 row IDs remain assigned;
+the observed 39 deaths reduce the live count to 9,961, and reported work
+stays within per-tick limits. This strengthens cold replay coverage at
+the current Android size limit, not real-time device performance.
