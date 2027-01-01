@@ -21,6 +21,7 @@ use eidolith_prometheus::{
 };
 
 mod shoal;
+mod stag;
 
 pub const INNER: usize = 32;
 pub const GUTTER: usize = 2;
@@ -2107,8 +2108,10 @@ fn living_organism(key: StudioFrame, seed: u64) -> ImageRgba {
     let (eye, target, span) = rest_sdf.auto_camera(0.36);
     let sdf = build(clip, sample, phase);
     let mut sprite = frame(bake_creature_ortho(&sdf, &cfg(eye, target, span * 1.08), &pal).sprite);
-    if family == 1 {
-        shoal::illuminate(&mut sprite, seed, young_or_elder);
+    match family {
+        0 => stag::coat(&mut sprite, seed, young_or_elder),
+        1 => shoal::illuminate(&mut sprite, seed, young_or_elder),
+        _ => {}
     }
     sprite
 }
