@@ -13,6 +13,10 @@ use eidolith::{
 };
 use std::collections::VecDeque;
 
+#[cfg(test)]
+#[path = "staged_siege_custody.rs"]
+mod staged_siege_custody;
+
 const MAX_TOWNS: usize = 12;
 const MAX_WORKERS: usize = MAX_TOWNS * 16;
 const MAX_EVENTS: usize = 128;

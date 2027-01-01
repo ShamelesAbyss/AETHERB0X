@@ -657,3 +657,11 @@ within the existing wave budget, leaving simulation and saves unchanged.
   steps and pre-install rejection checks. This test-only section is not a
   complete save or a way past the live replay cap. Staged restore remains
   disabled for V020 until its other authoritative owners are preserved.
+
+The separate test-only SVX1 fixture preserves an actual paid Siege voyage
+and its maritime outcomes without charging the town again. A detached
+owner was restored during transit and at the terminal state; it matched
+the original route, crew, fort damage, stock and continuation. Invalid
+binding/route/phase data is rejected without mutating the detached owner.
+This is a typed component proof alongside CVX1, not a production import,
+new supported ABJ format, or complete V020 world restore.
