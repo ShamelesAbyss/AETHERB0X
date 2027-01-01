@@ -296,6 +296,9 @@ impl Pantheon {
             return;
         }
         self.last = Some(tick);
+        if let Some(response) = crate::common_defense::respond(w, j) {
+            self.note(tick, response.describe(w));
+        }
         let civ = w.civilizations();
         let towns = civ.towns();
         if towns.is_empty() {
@@ -538,38 +541,60 @@ impl Pantheon {
     /// Return the most urgent living speakers first. Resolve identity
     /// against the current roster, since flight or death can end a circle
     /// between meetings. The Android player rechecks the ID on selection.
-    pub fn speakers(&self, w:&World)->String{
-        if !w.is_frontier() || w.civilizations().peaceful() || self.circles.is_empty(){
-            return String::new()
+    pub fn speakers(&self, w: &World) -> String {
+        if !w.is_frontier() || w.civilizations().peaceful() || self.circles.is_empty() {
+            return String::new();
         }
-        let mut circles=self.circles.iter().collect::<Vec<_>>();
-        circles.sort_by_key(|(id,c)|(!c.omen,!c.discovery,std::cmp::Reverse(c.resentment),**id));
-        let mut text=String::new();
-        let civ=w.civilizations();
-        let mut count=0;
-        for (&town,c) in circles {
-            let Ok(index)=civ.workers().binary_search_by_key(&c.speaker,|a|a.id) else{continue};
-            let resident=&civ.workers()[index];
-            if resident.hp==0||resident.town!=town||c.speaker==0||c.speaker>16_777_215{continue;}
-            let Some(t)=civ.towns().iter().find(|t| t.id==town) else{continue;};
-            let mut strain=Strain::read(w,t,c.speaker);
-            strain.mourning=w.mourning(c.speaker).is_some();
-            let city=w.town_name(town).unwrap_or_else(||format!("Town {town}"));
-            let activity=if c.omen {
-                format!("Rite from tick {}", c.meeting_due.unwrap_or(w.tick()))
-            }else if c.discovery{
-                format!("Studying {}",forbidden_name(w.seed(),c.speaker,c.domain))
-            }else{
-                format!("Petitioning {}",deity(w.seed(),c.domain))
+        let mut circles = self.circles.iter().collect::<Vec<_>>();
+        circles
+            .sort_by_key(|(id, c)| (!c.omen, !c.discovery, std::cmp::Reverse(c.resentment), **id));
+        let mut text = String::new();
+        let civ = w.civilizations();
+        let mut count = 0;
+        for (&town, c) in circles {
+            let Ok(index) = civ.workers().binary_search_by_key(&c.speaker, |a| a.id) else {
+                continue;
             };
-            let line=format!("{}|{}|{} · {} · {} {}\n",c.speaker,c.name,city,c.devotees.len(),
-                if c.devotees.len()==1 {"witness"}else{"witnesses"},activity);
-            let line=line.trim_end();
-            let row=format!("{line} {}\n",strain.motive());
-            if text.len()+row.len()>30*1024{break;}
+            let resident = &civ.workers()[index];
+            if resident.hp == 0 || resident.town != town || c.speaker == 0 || c.speaker > 16_777_215
+            {
+                continue;
+            }
+            let Some(t) = civ.towns().iter().find(|t| t.id == town) else {
+                continue;
+            };
+            let mut strain = Strain::read(w, t, c.speaker);
+            strain.mourning = w.mourning(c.speaker).is_some();
+            let city = w.town_name(town).unwrap_or_else(|| format!("Town {town}"));
+            let activity = if c.omen {
+                format!("Rite from tick {}", c.meeting_due.unwrap_or(w.tick()))
+            } else if c.discovery {
+                format!("Studying {}", forbidden_name(w.seed(), c.speaker, c.domain))
+            } else {
+                format!("Petitioning {}", deity(w.seed(), c.domain))
+            };
+            let line = format!(
+                "{}|{}|{} · {} {} · {}",
+                c.speaker,
+                c.name,
+                city,
+                c.devotees.len(),
+                if c.devotees.len() == 1 {
+                    "witness"
+                } else {
+                    "witnesses"
+                },
+                activity
+            );
+            let row = format!("{line} {}\n", strain.motive());
+            if text.len() + row.len() > 30 * 1024 {
+                break;
+            }
             text.push_str(&row);
-            count+=1;
-            if count==48{break;}
+            count += 1;
+            if count == 48 {
+                break;
+            }
         }
         text
     }
@@ -614,7 +639,16 @@ impl Pantheon {
             .collect::<Vec<_>>();
         notices.sort_by_key(|(id, c)| (!c.omen, std::cmp::Reverse(c.resentment), **id));
         if !notices.is_empty() {
-            let _ = writeln!(out, "\nHidden names · {} circles", notices.len());
+            let _ = writeln!(
+                out,
+                "\nHidden names · {} {}",
+                notices.len(),
+                if notices.len() == 1 {
+                    "circle"
+                } else {
+                    "circles"
+                }
+            );
             for (&id, c) in notices.into_iter().take(4) {
                 let city = w.town_name(id).unwrap_or_else(|| format!("Town {id}"));
                 let _ = writeln!(

@@ -15,6 +15,7 @@ pub mod checkpoint_sections;
 pub mod choir_stream;
 pub mod chronicle;
 pub mod civilizations;
+pub mod common_defense;
 mod crop_art;
 pub mod crop_plots;
 pub mod era_checkpoint;
