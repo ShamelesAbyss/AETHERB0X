@@ -300,8 +300,22 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             announce(enable?"Sound enabled":"Sound muted");
         });
     }
+    static final class FirstLightHint {
+        static final String WELCOME="First Light  ·  Press Play to wake the valley";
+
+        static String afterPlayback(String note,boolean started){
+            return started&&WELCOME.equals(note)?"First Light  ·  Menu → Find & follow":note;
+        }
+    }
+
+    private void updateFirstLightHint(boolean started){
+        String next=FirstLightHint.afterPlayback(baseNote,started);
+        if(!next.equals(baseNote))announce(next);
+    }
+
     private void updatePlay() {
         final boolean running=playing;
+        updateFirstLightHint(running);
         ui.post(()->{
             if(destroyed)return;
             play.setText(running?"Pause":"Play");
@@ -414,7 +428,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             try {
                 slots=new WorldSlots(getFilesDir());
                 announce(nativeHost==0?"Rust world or procedural atlas unavailable":
-                        slots.list().isEmpty()?(living?"First Light  ·  Press Play to wake the valley":"New world · not saved"):"Saved worlds  ·  World → Load");
+                        slots.list().isEmpty()?(living?FirstLightHint.WELCOME:"New world · not saved"):"Saved worlds  ·  World → Load");
             }catch(IOException unavailable) {
                 announce("World storage unavailable · gameplay remains temporary");
             }
@@ -567,6 +581,8 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                         announce(new String(outcome,StandardCharsets.UTF_8));
                     }
                 }
+                // A single step from Menu or the map dock can advance a paused world.
+                if(op==0||response==4)updateFirstLightHint(true);
                 if(response==5){
                     int token=inspectedTile(nativeHost);
                     if(token>0) {
