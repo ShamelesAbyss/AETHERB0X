@@ -96,6 +96,13 @@ impl CalamityTape {
             valid: ruleset == crate::Ruleset::V010,
         })
     }
+    #[cfg(test)]
+    fn new_v020_proof(side: u16) -> Result<Self, TapeError> {
+        let mut tape = Self::new_with_ruleset(side, crate::Ruleset::V020)?;
+        tape.valid = true;
+        Ok(tape)
+    }
+
     pub fn scene(&self) -> &Calamities {
         &self.scene
     }
@@ -170,8 +177,15 @@ impl CalamityTape {
     }
     pub fn burst(&mut self, id: u32, dx: i8, dy: i8) -> Result<u16, CalamityError> {
         let count = self.scene.burst(id, dx, dy)?;
-        // CAL1 does not define an aimed-burst frame opcode; fail closed rather
-        // than silently omitting a live projectile emission from tape replay.
+        #[cfg(test)]
+        if self.valid && self.ruleset == crate::Ruleset::V020 {
+            let mut f = vec![5, dx as u8, dy as u8];
+            num(&mut f, id.to_le_bytes());
+            num(&mut f, count.to_le_bytes());
+            self.push(f);
+            return Ok(count);
+        }
+        // CAL1 and the live V020 path must not omit a live emission.
         self.invalidate();
         Ok(count)
     }
@@ -201,6 +215,12 @@ impl CalamityTape {
             return Vec::new();
         }
         self.tick = tick;
+        #[cfg(test)]
+        if self.ruleset == crate::Ruleset::V020 && !defenders.is_empty() {
+            // CAL2 proof has no native defender input tape. Even a missed
+            // target is unsupported; never reconstruct by removing inputs.
+            self.invalidate();
+        }
         if self.valid && self.frames == 0 {
             let hits = self.scene.step_with_defenders(tick, terrain, defenders);
             if !hits.is_empty() {
@@ -214,9 +234,9 @@ impl CalamityTape {
             return self.scene.step_with_defenders(tick, terrain, defenders);
         }
         let cap = Capture::default();
-        let hits = self
-            .scene
-            .step_with_defenders(tick, |x, y| cap.observe(x, y, &terrain), defenders);
+        let hits =
+            self.scene
+                .step_with_defenders(tick, |x, y| cap.observe(x, y, &terrain), defenders);
         let mut f = vec![4];
         num(&mut f, tick.to_le_bytes());
         if hits.is_empty() && cap.finish(&mut f) {
@@ -245,7 +265,9 @@ impl CalamityTape {
         attack: u16,
         range: u32,
     ) -> Option<(u32, f32)> {
-        let out = self.scene.defender_strike(worker_x, worker_y, attack, range);
+        let out = self
+            .scene
+            .defender_strike(worker_x, worker_y, attack, range);
         if out.is_some() {
             self.invalidate();
         }
@@ -255,7 +277,19 @@ impl CalamityTape {
         if !self.valid || self.ruleset != crate::Ruleset::V010 {
             return Err(TapeError::UnsupportedHistory);
         }
-        let mut bytes = b"CAL1".to_vec();
+        self.encode_body(b"CAL1")
+    }
+
+    #[cfg(test)]
+    fn encode_v020_proof(&self) -> Result<Vec<u8>, TapeError> {
+        if !self.valid || self.ruleset != crate::Ruleset::V020 {
+            return Err(TapeError::UnsupportedHistory);
+        }
+        self.encode_body(b"CAL2")
+    }
+
+    fn encode_body(&self, magic: &[u8; 4]) -> Result<Vec<u8>, TapeError> {
+        let mut bytes = magic.to_vec();
         num(&mut bytes, self.side.to_le_bytes());
         num(&mut bytes, self.baseline.to_le_bytes());
         num(&mut bytes, self.tick.to_le_bytes());
@@ -268,6 +302,21 @@ impl CalamityTape {
     }
 
     pub fn decode(bytes: &[u8], side: u16, tick: u64) -> Result<Self, TapeError> {
+        Self::decode_body(bytes, side, tick, b"CAL1", || Self::new(side))
+    }
+
+    #[cfg(test)]
+    fn decode_v020_proof(bytes: &[u8], side: u16, tick: u64) -> Result<Self, TapeError> {
+        Self::decode_body(bytes, side, tick, b"CAL2", || Self::new_v020_proof(side))
+    }
+
+    fn decode_body(
+        bytes: &[u8],
+        side: u16,
+        tick: u64,
+        magic: &[u8; 4],
+        make: impl FnOnce() -> Result<Self, TapeError>,
+    ) -> Result<Self, TapeError> {
         if !(HEADER + FOOTER..=MAX_BYTES).contains(&bytes.len()) {
             return Err(TapeError::Invalid);
         }
@@ -276,7 +325,7 @@ impl CalamityTape {
             return Err(TapeError::Invalid);
         }
         let mut r = Reader(body);
-        if r.take(4)? != b"CAL1" || r.u16()? != side {
+        if r.take(4)? != magic || r.u16()? != side {
             return Err(TapeError::Invalid);
         }
         let baseline = r.u64()?;
@@ -287,7 +336,7 @@ impl CalamityTape {
         if frame_count > MAX_FRAMES {
             return Err(TapeError::UnsupportedHistory);
         }
-        let mut tape = Self::new(side)?;
+        let mut tape = make()?;
         tape.step(baseline, |_, _| None);
         let orig = r.0;
         for index in 0..frame_count {
@@ -339,6 +388,13 @@ impl CalamityTape {
                     tape.scene.step(t, |x, y| q.answer(x, y));
                     q.finish()?;
                     tape.tick = t;
+                }
+                #[cfg(test)]
+                5 if tape.ruleset == crate::Ruleset::V020 => {
+                    let (dx, dy, id, expected) = (r.u8()? as i8, r.u8()? as i8, r.u32()?, r.u16()?);
+                    if tape.scene.burst(id, dx, dy) != Ok(expected) {
+                        return Err(TapeError::Diverged);
+                    }
                 }
                 _ => return Err(TapeError::Invalid),
             }
@@ -479,6 +535,80 @@ mod tests {
         let len = b.len() - 4;
         let crc = crc32_ieee(&b[..len]);
         b[len..].copy_from_slice(&crc.to_le_bytes());
+    }
+
+    #[test]
+    fn v020_real_aimed_burst_resumes_native_cooldown_and_control_above_4096() {
+        const BASE: u64 = 4096;
+        let mut live = CalamityTape::new_v020_proof(48).unwrap();
+        live.step(BASE, terrain);
+        assert_eq!(live.frames, 0);
+        let actor = live
+            .summon(CalamityKind::Flintskitter, 24, 25, terrain)
+            .unwrap();
+        live.drive(actor, 1, 0).unwrap();
+        let burst_at = HEADER + live.log.len();
+        assert_eq!(live.burst(actor, 1, 0), Ok(3));
+        assert_eq!(live.burst(actor, 1, 0), Err(CalamityError::Cooldown));
+        assert_eq!(live.scene().encounters()[0].last_burst(), Some(BASE));
+        assert_eq!(live.scene().projectiles().len(), 3);
+        live.step(BASE + 1, terrain);
+        let bytes = live.encode_v020_proof().unwrap();
+        assert_eq!(&bytes[..4], b"CAL2");
+        assert_eq!(live.encode(), Err(TapeError::UnsupportedHistory));
+        assert!(CalamityTape::decode(&bytes, 48, BASE + 1).is_err());
+        assert!(CalamityTape::decode_v020_proof(&bytes, 48, BASE).is_err());
+        let mut forged = bytes.clone();
+        forged[burst_at + 7] ^= 1; // wrong recorded shot count, not a CRC failure
+        edit_crc(&mut forged);
+        assert!(matches!(
+            CalamityTape::decode_v020_proof(&forged, 48, BASE + 1),
+            Err(TapeError::Diverged)
+        ));
+
+        let mut cold = CalamityTape::decode_v020_proof(&bytes, 48, BASE + 1).unwrap();
+        assert_eq!(cold.encode_v020_proof().unwrap(), bytes);
+        for tape in [&mut live, &mut cold] {
+            assert_eq!(tape.burst(actor, 1, 0), Err(CalamityError::Cooldown));
+            tape.release(actor).unwrap();
+            assert_eq!(tape.burst(actor, 1, 0), Err(CalamityError::NotDriveable));
+        }
+        for tick in BASE + 2..=BASE + 6 {
+            live.step(tick, terrain);
+            cold.step(tick, terrain);
+            assert_eq!(
+                live.encode_v020_proof().unwrap(),
+                cold.encode_v020_proof().unwrap()
+            );
+            assert_eq!(live.scene().state_hash(), cold.scene().state_hash());
+        }
+        for tape in [&mut live, &mut cold] {
+            tape.drive(actor, 0, 1).unwrap();
+            assert_eq!(tape.burst(actor, 0, 1), Ok(3));
+            assert_eq!(tape.scene().encounters()[0].last_burst(), Some(BASE + 6));
+            tape.release(actor).unwrap();
+        }
+        let final_bytes = live.encode_v020_proof().unwrap();
+        assert_eq!(cold.encode_v020_proof().unwrap(), final_bytes);
+        assert_eq!(
+            CalamityTape::decode_v020_proof(&final_bytes, 48, BASE + 6)
+                .unwrap()
+                .encode_v020_proof()
+                .unwrap(),
+            final_bytes
+        );
+        let _ = cold.step_with_defenders(
+            BASE + 7,
+            terrain,
+            &[crate::calamities::DefenderTarget {
+                worker_id: 41,
+                town: 1,
+                x: 2.5,
+                y: 2.5,
+                radius: 0.42,
+            }],
+        );
+        assert_eq!(cold.encode_v020_proof(), Err(TapeError::UnsupportedHistory));
     }
 
     #[test]
