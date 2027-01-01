@@ -24,6 +24,7 @@ use std::{
 
 mod landfall;
 mod everbloom;
+mod field_notes;
 mod roaming;
 mod kinship;
 mod trade_winds;
@@ -237,6 +238,7 @@ fn board_atlas(seed: u64) -> Option<Rc<StudioAtlas>> {
 }
 
 pub struct Host {
+    visits: Vec<field_notes::Visit>,
     pantheon: aetherbox::pantheon::Pantheon,
     owner: ThreadId,
     world: World,
@@ -339,6 +341,7 @@ pub extern "C" fn ab_android_create_sized(
             let mut ui=WorldUi::compact();
             ui.set_paused(true);
             return Box::into_raw(Box::new(Host {
+                visits: Vec::new(),
                 pantheon: Default::default(),
                 owner:thread::current().id(), world, atlas, ui, journal, camera:None, following:None, roaming:None, inspected:None,
                 selected_creature:None,auxiliary_watch:None,prepared_export:Vec::new(),prepared_checkpoint:Vec::new(),paint_gesture:None,passive_pan:None,
@@ -376,6 +379,7 @@ pub extern "C" fn ab_android_create_sized(
             return ptr::null_mut();
         }
         Box::into_raw(Box::new(Host {
+            visits: Vec::new(),
             pantheon: Default::default(),
             owner: thread::current().id(),
             world,
@@ -413,6 +417,7 @@ pub unsafe extern "C" fn ab_android_reopen(data: *const u8, len: usize) -> *mut 
             return ptr::null_mut();
         };
         Box::into_raw(Box::new(Host {
+            visits: Vec::new(),
             pantheon: Default::default(),
             owner: thread::current().id(),
             world,
@@ -479,6 +484,7 @@ pub unsafe extern "C" fn ab_android_reopen_local(
 fn restored_host(journal: Journal, world: World) -> *mut Host {
     let Some(atlas) = board_atlas(world.seed()) else { return ptr::null_mut(); };
     Box::into_raw(Box::new(Host {
+        visits: Vec::new(),
         pantheon: Default::default(),
         owner: thread::current().id(), world, atlas, ui: WorldUi::compact(), journal,
         camera: None, following: None, roaming: None, inspected: None, selected_creature: None, auxiliary_watch: None, prepared_export: Vec::new(),
@@ -668,6 +674,7 @@ pub unsafe extern "C" fn ab_android_prepare_export(p: *mut Host, kind: u32) -> u
             11 => Some(census::summary(&host.world).into_bytes()),
             12 => Some(host.pantheon.account(&host.world).into_bytes()),
             13 => Some(host.pantheon.speakers(&host.world).into_bytes()),
+            15 => Some(host.field_notes()),
             14 => {
                 let w=&host.world;
                 let mut text=String::new();
@@ -974,6 +981,9 @@ fn inspection_subject(world:&World, anchor_x:u16, anchor_y:u16, watched:Option<I
                     .filter(|(_,n)|*n!=0).map(|(kind,n)|format!("{} {n}",kind.name()))
                     .collect::<Vec<_>>().join("  ·  ");
                 if !peoples.is_empty(){let _=writeln!(out,"{peoples}");}
+                if let Some(fair) = aetherbox::presentation::harvest::at(world, town.id) {
+                    let _ = writeln!(out, "{}", fair.caption(world));
+                }
                 let capital=world.capital_of(town.id);
                 let seats=world.realm_size(town.id);
                 if seats>1 {
@@ -1590,6 +1600,8 @@ pub unsafe extern "C" fn ab_android_action(
                 host.ui.observe(value==1.);
                 1
             }
+            19 if value.fract() == 0. && (0.0..6.).contains(&value) =>
+                i32::from(host.visit(pane, value as usize)),
             18 if value.fract()==0. && (1.0..=5.0).contains(&value) => i32::from(host.start_roaming(pane,value as u8)),
             12 if value.fract()==0. && value.abs()<=16_777_215. => {
                 if !host.navigate(pane,value as i32){return 0;}

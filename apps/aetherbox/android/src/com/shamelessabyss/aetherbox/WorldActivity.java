@@ -81,7 +81,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private static final float ZOOM_STEP=1.55f;
     private long nextWatchMs;
     private volatile float toolScale;
-    private static final int OBSERVE=11, NAVIGATE=12, TOOL_SCALE=13, ROAM=18;
+    private static final int OBSERVE=11, NAVIGATE=12, TOOL_SCALE=13, ROAM=18, VISIT=19;
     private static native int[] terrainPreview(long seed,int index,int side);
     private boolean down, drag, scaled, uiSurface;
     private boolean brushDragEnabled, brushGesture;
@@ -486,7 +486,8 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         atlas.setOnLongClickListener(v->{toggleObservation();return true;});
         button(simRow,"+","Zoom in",false,()->centerZoom(ZOOM_STEP));
         button(simRow,"Menu","Simulation and world tools menu",false,this::showMore);
-        watch=button(simRow,"Watch","Watch the world fullscreen",false,this::toggleObservation);
+        watch=button(simRow,"Watch","Watch the world fullscreen. Hold for Field notes.",false,this::toggleObservation);
+        watch.setOnLongClickListener(v->{showFieldNotes();return true;});
         watchRow=controlRail(root);
         watchRow.setVisibility(android.view.View.GONE);
         watchPlay=button(watchRow,"Play","Play simulation",true,this::togglePlayback);
@@ -889,10 +890,59 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         }
     };
 
+    private void showFieldNotes(){
+        final long revision=worldRevision;
+        work.post(()->{
+            if(!active()||studioOpen||storagePending||revision!=worldRevision)return;
+            byte[] bytes=prepareExport(nativeHost,15);
+            if(bytes!=null&&bytes.length>32768)return;
+            String[] labels=(bytes==null||bytes.length==0)?new String[0]
+                :new String(bytes,StandardCharsets.UTF_8).split("\n");
+            ui.post(()->{
+                if(!foreground||destroyed||storagePending||studioOpen||revision!=worldRevision)return;
+                if(labels.length==0){
+                    showReport("Field notes","Nothing to visit just yet. Give the world time to grow or start an Everbloom valley.");
+                    return;
+                }
+                new AlertDialog.Builder(this).setTitle("Field notes · Choose a view")
+                    .setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_list_item_1,labels){
+                        @Override public android.view.View getView(int position,android.view.View convert,android.view.ViewGroup parent){
+                            TextView row=(TextView)super.getView(position,convert,parent);
+                            row.setLayoutParams(new android.widget.AbsListView.LayoutParams(-1,-2));
+                            row.setSingleLine(false);
+                            row.setMaxLines(6);
+                            row.setTextSize(16);
+                            row.setPadding(dp(22),dp(12),dp(22),dp(12));
+                            return row;
+                        }
+                    },(dialog,row)->visitNote(revision,row,labels[row]))
+                    .setNegativeButton("Close",null).show();
+            });
+        });
+    }
+
+    private void visitNote(long revision,int row,String label){
+        stopDrift();
+        work.post(()->{
+            if(!active()||studioOpen||storagePending||revision!=worldRevision)return;
+            if(action(nativeHost,VISIT,0,0,row)!=1){
+                announce("That moment has passed · Reopen Field notes");
+                return;
+            }
+            trailResident=0;
+            trailStitch=null;
+            announce(label);
+            changed();
+        });
+    }
+
     private void chooseTour(){
         new AlertDialog.Builder(this).setTitle("Where should we look?")
             .setItems(new String[]{"Across the world","Gardens & wildlife","Families & villages",
-                "Ships & caravans","Armies & monsters"},(dialog,index)->toggleObservation(index+1))
+                "Ships & caravans","Armies & monsters","Field notes…"},(dialog,index)->{
+                    if(index==5)showFieldNotes();
+                    else toggleObservation(index+1);
+                })
             .setNegativeButton("Close",null).show();
     }
     private void toggleObservation(){toggleObservation(0);}
