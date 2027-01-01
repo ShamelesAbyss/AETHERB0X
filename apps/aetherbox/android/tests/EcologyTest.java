@@ -31,6 +31,10 @@ public final class EcologyTest {
                 if(w.at[i]!=w.origin[i])moved++;
             }
             assert moved==w.moved && moved>0;
+            assert new SurfaceChart(later,21,end).wildlife==w;
+            byte[] changed=later.clone();
+            changed[16]++;
+            assert new SurfaceChart(changed,21,end).wildlife.elapsed==0;
             assert new SurfaceChart(initial,21,end).wildlife.moved==0;
             int base=40+side*side;
             for(int n:new int[]{0,15,39,base-1,initial.length-1,initial.length+1})

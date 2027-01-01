@@ -3,6 +3,7 @@ package com.shamelessabyss.aetherbox;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.Arrays;
 import java.util.Locale;
 
 /** One observation of the whole board, including tiles outside every realm. */
@@ -120,8 +121,17 @@ final class SurfaceChart {
         counts = new int[ecology ? HABITAT.length : mire ? MIRE.length : BIOMES.length];
         b.get(cells);
         boolean compare = ecology && previous!=null && previous.side==side && previous.tick<tick;
-        wildlife = ecology ? new Wildlife(b, side, counters, compare ? previous.wildlife : null,
+        Wildlife current = ecology ? new Wildlife(b, side, counters, compare ? previous.wildlife : null,
             compare ? tick-previous.tick : 0) : null;
+        // Contrast, tint and other display settings can request the same
+        // paused observation again. Keep its previous movement window only
+        // if no same-tick intervention changed the roster or counters.
+        Wildlife prior = ecology && previous!=null && previous.side==side && previous.tick==tick
+            ? previous.wildlife : null;
+        wildlife = prior!=null && Arrays.equals(current.ids,prior.ids)
+            && Arrays.equals(current.at,prior.at) && Arrays.equals(current.energy,prior.energy)
+            && Arrays.equals(current.totals,prior.totals) && Arrays.equals(current.low,prior.low)
+            && Arrays.equals(current.losses,prior.losses) ? prior : current;
         for (int i = 0; i < cells.length; i++) {
             int code = cells[i] & 255;
             if (mire) {
