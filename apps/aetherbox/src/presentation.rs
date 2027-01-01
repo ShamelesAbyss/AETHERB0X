@@ -8,6 +8,7 @@ pub(crate) mod architecture;
 pub(crate) mod battle;
 pub(crate) mod bloom;
 pub use bloom::garden_view;
+pub mod harvest;
 pub(crate) mod countryside;
 pub(crate) mod figures;
 mod monsters;
@@ -275,6 +276,7 @@ fn world_frame_with_facing(
             crate::caravan_art::append(state, camera, pane, &mut frame);
         }
         crate::harbor_delivery_art::append(state, camera, pane, progress, &mut frame);
+        harvest::append(state, studio, camera, pane, progress, &mut frame);
         append_banners(state, camera, pane, progress, &mut frame);
         append_charters(state, camera, pane, &mut frame);
         append_clouds(state, camera, pane, &mut frame);
