@@ -8,6 +8,9 @@ use crate::{
 };
 use eidolith::{entropy::EntropyMaterial, nexus::crc32_ieee};
 
+#[path = "frontier_rollover.rs"]
+pub mod rollover;
+
 pub const MAX_COMMANDS: usize = 8192;
 pub const MAX_TICK: u64 = 65_536;
 pub const MAX_CELL_STEPS: u64 = 67_108_864;
@@ -335,6 +338,7 @@ struct Entry {
 
 #[derive(Debug)]
 pub struct Journal {
+    anchor: Option<rollover::Anchor>,
     seed: u64,
     preset: Preset,
     side: u16,
@@ -386,6 +390,7 @@ impl Journal {
     {
         check_budget(side, 0, frontier)?;
         Ok(Self {
+            anchor: None,
             seed,
             preset,
             side,
@@ -433,6 +438,7 @@ impl Journal {
 
     /// Read-only explicit ceiling of this replay-only save envelope.
     pub fn replay_ticks_remaining(&self) -> u64 {
+        if self.is_rolling() { return rollover::LAST_TICK.saturating_sub(self.tick); }
         let cell_steps = u64::from(self.side).pow(2);
         let steps = if self.frontier { FRONTIER_CELL_STEPS } else { MAX_CELL_STEPS };
         MAX_TICK
@@ -461,6 +467,7 @@ impl Journal {
     /// this API so the journal retains the full history.
     pub fn commit(&mut self, world: &mut World, command: Command) -> Result<Receipt, JournalError> {
         self.same_session(world)?;
+        if self.is_rolling() { return self.commit_rolling(world,command); }
         let new_imports = self.imports + usize::from(matches!(&command, Command::Import { .. }));
         if self.entries.len() == MAX_COMMANDS
             || encoded_len(self.entries.len() + 1, new_imports) > MAX_BYTES
@@ -483,6 +490,7 @@ impl Journal {
 
     pub fn advance(&mut self, world: &mut World) -> Result<(), JournalError> {
         self.same_session(world)?;
+        if self.is_rolling() { return self.advance_rolling(world); }
         check_budget(
             self.side,
             self.tick.checked_add(1).ok_or(JournalError::Limit)?,
@@ -494,7 +502,10 @@ impl Journal {
         Ok(())
     }
 
+    /// A private rolling owner cannot export a complete ABJ. Return an
+    /// invalid, zero-length buffer so the portable writer fails closed.
     pub fn encode(&self) -> Vec<u8> {
+        if self.is_rolling() { return Vec::new(); }
         let mut out = Vec::with_capacity(encoded_len(self.entries.len(), self.imports));
         out.extend_from_slice(journal_magic(self.ruleset, &self.entries, self.imports, self.frontier));
         out.extend_from_slice(&self.seed.to_le_bytes());
@@ -662,6 +673,7 @@ impl Journal {
             return Err(JournalError::Envelope);
         }
         Ok(Self {
+            anchor: None,
             seed,
             preset,
             side,
