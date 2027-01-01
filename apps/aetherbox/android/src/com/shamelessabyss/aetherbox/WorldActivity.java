@@ -56,6 +56,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private Handler work;
     private SurfaceView board;
     private LinearLayout rootLayout;
+    private final PlayerControls controls=new PlayerControls();
     private TextView status;
     private Button play, studioPoseButton, watch, watchPlay, watchNormal, watchSpeed;
     private TextView watchTick;
@@ -462,13 +463,28 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             return watching&&!previous.startsWith(SPEED)?previous:SPEED+selected;
         }
 
-        static int bottomInset(int safe,int navigation,int tappable,int smallestWidthDp){
-            // On tablets the taskbar buttons can straddle the advertised inset.
-            // Android may retain a tappable region even with navigation hidden
-            // in Watch. Reserve extra room only above visible navigation buttons.
-            if(smallestWidthDp<600||navigation==0||tappable==0)return safe;
-            return Math.max(safe,navigation+(Math.min(navigation,tappable)+1)/2);
+        // Scoped to this activity. An ordinary phone never enters tablet mode.
+        private boolean tabletButtons;
+
+        int bottomInset(int safe,int navigation,int tappable,int smallestWidthDp){
+            // Android may retain a tappable region even with navigation hidden in Watch.
+            if(navigation==0||tappable==0)return safe;
+            boolean tablet=smallestWidthDp>=600;
+            if(tablet)tabletButtons=true;
+            if(!tabletButtons)return safe;
+            // The taskbar straddles its inset on large displays. After folding,
+            // the old taskbar can still handle an entire row above the phone bar.
+            int row=Math.min(navigation,tappable);
+            return Math.max(safe,navigation+(tablet?(row+1)/2:row));
         }
+    }
+
+    // Both the game and the atlas have bottom actions. Keep any larger IME inset.
+    int controlBottom(WindowInsets insets,int safe){
+        return controls.bottomInset(safe,
+                insets.getInsets(WindowInsets.Type.navigationBars()).bottom,
+                insets.getInsets(WindowInsets.Type.tappableElement()).bottom,
+                getResources().getConfiguration().smallestScreenWidthDp);
     }
 
     private void selectSpeed(int index){
@@ -545,11 +561,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
                 // Watch hides all top controls. Map pixels may reach behind a
                 // camera cutout there. Keep the time strip inside safe edges.
-                int navigation=insets.getInsets(WindowInsets.Type.navigationBars()).bottom;
-                int taps=insets.getInsets(WindowInsets.Type.tappableElement()).bottom;
-                int bottom=PlayerControls.bottomInset(bars.bottom,navigation,taps,
-                        v.getResources().getConfiguration().smallestScreenWidthDp);
-                v.setPadding(bars.left,observing?0:bars.top,bars.right,bottom);
+                v.setPadding(bars.left,observing?0:bars.top,bars.right,controlBottom(insets,bars.bottom));
             }
             return insets;
         });
