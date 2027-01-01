@@ -21,6 +21,45 @@ use std::{
     thread::{self, ThreadId},
 };
 
+mod landfall;
+#[cfg(test)]
+mod omnigenesis_tests;
+#[cfg(test)]
+mod film;
+fn preset_by_index(index:u32) -> Option<Preset> {
+    [Preset::Continents, Preset::Archipelago, Preset::Ring, Preset::BoxWorld,
+        Preset::Wasteland, Preset::Custom, Preset::Watershed].get(index as usize).copied()
+}
+
+/// Terrain-only preview. No Host, atlas, slot, or random stream is touched.
+/// # Safety
+/// Output must be aligned, writable, exclusive and hold exactly side² pixels.
+#[no_mangle]
+pub unsafe extern "C" fn ab_android_preview(seed:u64,index:u32,side:u32,out:*mut u32,cap:usize)->bool {
+    boundary(false,||{
+        let Some(preset)=preset_by_index(index) else {return false};
+        if !matches!(side,64|96|128) || out.is_null() || cap!=(side*side) as usize {return false;}
+        let cells=aetherbox::terrain::build(seed,preset,side as u16);
+        if cells.len()!=cap {return false}
+        let target=unsafe {slice::from_raw_parts_mut(out,cap)};
+        for (i,(pixel,c)) in target.iter_mut().zip(&cells).enumerate() {
+            let rgb: u32 = if c.lava_mu>0 {0xf27444}
+                else if c.ice_mu>0 {0xe3f2e9}
+                else if c.water_mu>0 {match c.water_mu {
+                    0..=120=>0x6fd0c8,121..=470=>0x359ea8,471..=1200=>0x206087,_=>0x163858
+                }} else if c.material.is_foundation() {0x898693}
+                else if c.vegetation_mu>480 {0x266b4c}
+                else if c.vegetation_mu>120 {0x649451}
+                else if c.vegetation_mu>0 {0xbbbd6b}
+                else {0xe5ca90};
+            let shade=if i<side as usize || c.water_mu>0 {0}
+                else {((c.elevation_cm-cells[i-side as usize].elevation_cm)/2).clamp(-44,44)};
+            let tint=|v:u32|((v&255) as i32 + shade).clamp(0,255) as u32;
+            *pixel=0xff000000 | (tint(rgb>>16)<<16) | (tint(rgb>>8)<<8) | tint(rgb);
+        }
+        true
+    })
+}
 mod paint_gesture;
 mod survey_worker;
 #[cfg(test)]
@@ -176,6 +215,7 @@ pub struct Host {
     ui: WorldUi,
     journal: Journal,
     camera: Option<Camera>,
+    following: Option<InspectionSubject>,
     inspected: Option<[u16; 2]>,
     selected_creature: Option<u64>,
     auxiliary_watch: Option<InspectionSubject>,
@@ -232,7 +272,11 @@ pub extern "C" fn ab_android_create_sized(
         } else {
             aetherbox::Ruleset::V010
         };
-        let raw_preset = preset & !RULESET_V020_FLAG;
+        // Selectors 6–8 are the old Android starters. Selector 9 maps to
+        // ABJ preset 6. The optional landfall bit only adds ordinary commands.
+        let landfall = preset == (0x200 | RULESET_V020_FLAG | 9);
+        if landfall && ecology { return ptr::null_mut(); }
+        let raw_preset = if landfall { 9 } else { preset & !RULESET_V020_FLAG };
         // App-private picker shortcuts, never Preset or portable ABJ codes.
         if (6..=8).contains(&raw_preset) {
             use aetherbox::{harbor_pact,three_hearths,wildsong};
@@ -249,12 +293,12 @@ pub extern "C" fn ab_android_create_sized(
             let mut ui=WorldUi::compact();
             ui.set_paused(true);
             return Box::into_raw(Box::new(Host {
-                owner:thread::current().id(), world, atlas, ui, journal, camera:None, inspected:None,
+                owner:thread::current().id(), world, atlas, ui, journal, camera:None, following:None, inspected:None,
                 selected_creature:None,auxiliary_watch:None,prepared_export:Vec::new(),prepared_checkpoint:Vec::new(),paint_gesture:None,passive_pan:None,
             }));
         }
-        let Some(preset) = [Preset::Continents, Preset::Archipelago, Preset::Ring, Preset::BoxWorld, Preset::Wasteland, Preset::Custom]
-            .get(raw_preset as usize).copied() else { return ptr::null_mut() };
+        let Some(preset) = preset_by_index(if raw_preset == 9 {6} else {raw_preset})
+            else {return ptr::null_mut()};
         let side = match side { 64 | 96 | 128 => side as u16, _ => return ptr::null_mut() };
         let Ok(mut world) = World::new_with_ruleset(seed, preset, side, ruleset) else {
             return ptr::null_mut();
@@ -265,6 +309,10 @@ pub extern "C" fn ab_android_create_sized(
         let Ok(mut journal) = Journal::new_with_ruleset(seed, preset, side, ruleset) else {
             return ptr::null_mut();
         };
+        if landfall {
+            if !landfall::settle(&mut world,&mut journal) {return ptr::null_mut();}
+            let _=world.take_sound_events();
+        }
         if ecology && !matches!(
             journal.commit(&mut world, Command::Populate { requested: 10_000 }),
             Ok(Receipt::Populated(admitted)) if admitted > 0
@@ -277,7 +325,7 @@ pub extern "C" fn ab_android_create_sized(
             atlas,
             ui: WorldUi::compact(),
             journal,
-            camera: None,
+            camera: None, following: None,
             inspected: None,
             selected_creature: None,
             auxiliary_watch: None,
@@ -313,7 +361,7 @@ pub unsafe extern "C" fn ab_android_reopen(data: *const u8, len: usize) -> *mut 
             atlas,
             ui: WorldUi::compact(),
             journal,
-            camera: None,
+            camera: None, following: None,
             inspected: None,
             selected_creature: None,
             auxiliary_watch: None,
@@ -349,7 +397,7 @@ pub unsafe extern "C" fn ab_android_reopen_local(
         let Ok(atlas) = StudioAtlas::bake(world.seed()) else { return ptr::null_mut(); };
         Box::into_raw(Box::new(Host {
             owner: thread::current().id(), world, atlas, ui: WorldUi::compact(), journal,
-            camera: None, inspected: None, selected_creature: None, auxiliary_watch: None, prepared_export: Vec::new(),
+            camera: None, following: None, inspected: None, selected_creature: None, auxiliary_watch: None, prepared_export: Vec::new(),
             prepared_checkpoint: Vec::new(), paint_gesture: None, passive_pan: None,
         }))
     })
@@ -526,6 +574,8 @@ pub unsafe extern "C" fn ab_android_prepare_export(p: *mut Host, kind: u32) -> u
                     host.world.seed(), host.world.tick(), host.journal.replay_ticks_remaining(), body);
                 (text.len() <= CHRONICLE_BYTES).then(|| text.into_bytes())
             }
+            7 => Some(host.world.chronicle_for_journal(&host.journal).into_bytes()),
+            8 => Some(host.directory().into_bytes()),
             HISTORY_CSV => observatory::chronicle_csv(&host.world, CHRONICLE_BYTES)
                 .ok().map(String::into_bytes),
             LAST_OUTCOME_TEXT => host.ui.last_outcome().map(|o| {
@@ -1141,6 +1191,12 @@ pub unsafe extern "C" fn ab_android_frame(
         if floats.is_null() || flags.is_null() || !(1..=MAX_QUADS).contains(&cap) {
             return 0;
         }
+        if let Some(subject)=host.following {
+            if let Some(tile)=host.follow_position(subject) {
+                let side=host.world.side();
+                host.camera(pane).focus(side,pane,tile,None);
+            } else {host.following=None;}
+        }
         let camera = *host.camera(pane);
         let mut packets = host.ui.frame_budgeted(&mut host.world, &host.atlas, camera, pane);
         let selection = host.ui.paint_selection();
@@ -1222,6 +1278,11 @@ pub unsafe extern "C" fn ab_android_action(
             host.cancel_touch_drag();
             return if action==8 {paint_gesture::DISCARDED} else {0};
         }
+        if host.ui.observing() && matches!(action,3|6..=8) {
+            host.cancel_touch_drag();
+            return 0;
+        }
+        if matches!(action,1|3|4|6) { host.following=None; }
         if (6..=8).contains(&action) {
             let camera=*host.camera(pane);
             let point=[x,y];
@@ -1321,6 +1382,15 @@ pub unsafe extern "C" fn ab_android_action(
             }
             5 => {
                 host.ui.set_paused(value == 0.0);
+                1
+            }
+            11 if value==0. || value==1. => {
+                host.ui.observe(value==1.);
+                1
+            }
+            12 if value.fract()==0. && value.abs()<=16_777_215. => i32::from(host.navigate(pane,value as i32)),
+            13 if (0.0..=2.8).contains(&value) => {
+                host.ui.tool_scale((value>0.).then_some(value));
                 1
             }
             _ => 0,

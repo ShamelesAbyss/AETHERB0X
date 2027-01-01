@@ -153,6 +153,9 @@ fn world_frame_with_facing(
         pane,
         Some(studio),
         crate::studio_view::GroundDetail {
+            tide: (pressure < 3).then(|| crate::studio_view::Tide::new(
+                state.seed(), state.tick(), progress, state.age(),
+            )),
             relief: pressure < 2,
             paths: if pressure < 3 {
                 state.road_trails()
@@ -1349,6 +1352,7 @@ pub struct ActionOutcome {
 /// as the scripted/headless host, so menu actions survive save/reopen.
 pub struct WorldUi {
     hud: crate::hud::Hud,
+    observing: bool,
     paused: bool,
     layer: crate::political::PoliticalLayer,
     selected_town: Option<u32>,
@@ -1370,6 +1374,7 @@ impl Default for WorldUi {
     fn default() -> Self {
         Self {
             hud: crate::hud::Hud::default(),
+            observing: false,
             paused: true,
             layer: crate::political::PoliticalLayer::Off,
             selected_town: None,
@@ -1602,6 +1607,17 @@ impl WorldUi {
         // the transient migrant selection, without changing the FFI.
         self.hud.cancel_migrant();
         self.wardglint_cue = None;
+    }
+
+    pub fn observe(&mut self, enabled: bool) {
+        self.observing = enabled;
+        if enabled { self.hud.set_dock_expanded(false); }
+    }
+
+    pub fn observing(&self) -> bool { self.observing }
+
+    pub fn tool_scale(&mut self, scale: Option<f32>) {
+        self.hud.set_accessibility_scale(scale);
     }
 
     pub fn set_paused(&mut self, paused: bool) {
@@ -1871,6 +1887,10 @@ impl WorldUi {
                     }
                 }
             }
+        }
+        if self.observing {
+            quads.truncate(crate::view::MAX_FRAME_QUADS);
+            return quads;
         }
         let mut hud = self.hud;
         hud.set_age_cycle_enabled(state.age_cycle().is_some());

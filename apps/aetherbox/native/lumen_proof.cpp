@@ -5,7 +5,10 @@
 #define VK_NO_PROTOTYPES
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
 #include <windows.h>
+#include <io.h>
+#include <fcntl.h>
 #else
 #include <dlfcn.h>
 #endif
@@ -16,7 +19,10 @@
 #include <fstream>
 #include <limits>
 #include <memory>
+#include <algorithm>
+#if defined(__linux__)
 #include "sound_sink.hpp"
+#endif
 #include <thread>
 #include <stdexcept>
 #include <cstdint>
@@ -36,7 +42,6 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <signal.h>
-#include <algorithm>
 #include <cerrno>
 #include <sstream>
 #endif
@@ -176,6 +181,8 @@ int main(int argc, char** argv) try {
     const char* ppm_path = argc > 2 ? argv[2] : nullptr;
     std::vector<const char*> extensions;
     bool headless = false;
+    unsigned filmFrames = 0;
+    std::string filmRoot;
 #if defined(__linux__)
     std::unique_ptr<LiveWorld> live;
     const bool headless_ecology = argc >= 2 && std::string(argv[1]) == "--headless-ecology-wsi";
@@ -212,9 +219,31 @@ int main(int argc, char** argv) try {
         if (atlas.rgba.empty()) throw std::runtime_error("Studio proof requires an actual procedural atlas");
     } else
 #endif
-    {
+    if (argc == 4 && std::string(argv[1]) == "--film") {
+        // Consume an Android-host test take. The atlas is two LE dimensions
+        // followed by exactly width*height RGBA8 texels, shared by all frames.
+        char* end = nullptr;
+        const auto count = std::strtoul(argv[3], &end, 10);
+        if (!end || *end || !count || count > 360) throw std::runtime_error("invalid film length");
+        filmFrames = static_cast<unsigned>(count);
+        filmRoot = std::string(argv[2]) + "/";
+        std::ifstream in(filmRoot + "atlas.rgba", std::ios::binary);
+        uint8_t header[8]{};
+        if (!in.read(reinterpret_cast<char*>(header), 8)) throw std::runtime_error("missing atlas header");
+        atlas.width = le32(header);
+        atlas.height = le32(header + 4);
+        if (!atlas.width || !atlas.height || atlas.width > 1024 || atlas.height > 1024)
+            throw std::runtime_error("invalid film atlas size");
+        atlas.rgba.resize(atlas.width * atlas.height * 4);
+        if (!in.read(reinterpret_cast<char*>(atlas.rgba.data()), atlas.rgba.size()) ||
+            in.peek() != std::char_traits<char>::eof()) throw std::runtime_error("invalid film texture");
+#ifdef _WIN32
+        if (_setmode(_fileno(stdout), _O_BINARY) == -1) throw std::runtime_error("cannot open binary stream");
+#endif
+    } else {
         if (argc != 3 && !(argc == 4 && std::string(argv[3]) == "--validate-only")) {
             std::fprintf(stderr, "usage: aetherbox-lumen-proof <frame.abq1> <output.ppm> [--validate-only]\n"
+                                 "       aetherbox-lumen-proof --film <take-directory> <1..360> > frames.rgba\n"
                                  "       aetherbox-lumen-proof --live <aetherbox-executable> [seed] [preset] (Linux)\n"
                                  "       aetherbox-lumen-proof --headless-wsi <aetherbox-executable> [seed] [preset] (Linux)\n"
                                  "       aetherbox-lumen-proof --headless-ecology-wsi <aetherbox-executable> [seed] [preset] (Linux)\n"
@@ -879,6 +908,22 @@ int main(int argc, char** argv) try {
 #endif
 
     std::vector<uint8_t> pixels;
+    if (filmFrames) {
+        for (unsigned i = 0; i < filmFrames; ++i) {
+            std::ifstream in(filmRoot + std::to_string(i) + ".abq1", std::ios::binary);
+            packet = readPacket(in, true);
+            if (packet.width != 960 || packet.height != 960 ||
+                !std::any_of(packet.quads.begin(),packet.quads.end(),[](const auto& q){ return q.flags == 2u; }))
+                throw std::runtime_error("invalid or untextured film frame");
+            renderSize(rp, pl, ds, pipe, pixels, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE);
+            if (pixels.size() != 960u * 960u * 4u ||
+                std::fwrite(pixels.data(), 1, pixels.size(), stdout) != pixels.size())
+                throw std::runtime_error("film readback failure");
+        }
+        if (std::fflush(stdout) != 0) throw std::runtime_error("film flush failure");
+        std::fprintf(stderr, "AETHERB0X_LUMEN_FILM device=\"%s\" frames=%u size=960x960 offscreen=1 panel=unmeasured\n",
+                     props.deviceName, filmFrames);
+    } else {
     renderSize(rp, pl, ds, pipe, pixels, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE);
     size_t colored = 0;
     for (size_t i = 0; i < pixels.size(); i += 4) {
@@ -905,6 +950,7 @@ int main(int argc, char** argv) try {
                 "pipeline_compile_us=%lld bytes_read=%zu nonclear_px=%zu textured_quads=%zu atlas_bytes=%zu texture_delta_px=%zu wsi=not_attempted panel=unmeasured\n",
                 props.deviceName, static_cast<unsigned>(props.deviceType), packet.width, packet.height,
                 packet.quads.size(), static_cast<long long>(compile_us), pixels.size(), colored, textured, atlas.rgba.size(), texture_delta_pixels);
+    }
 
     destroyPipeline(rp, dsl, dp, pl, pipe, wi, wm, wv, ws);
     vkDestroyCommandPool(dev, pool, nullptr);

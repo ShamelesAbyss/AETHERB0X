@@ -1,3 +1,5 @@
+> **Current development** · [Operation Omnigenesis · First Light](apps/aetherbox/OMNIGENESIS.md) records build 5, the Android gameplay and upgrade checks, outstanding limitations and continuation steps. The original build 4 release handoff follows.
+
 # AETHERB0X handoff · v0.3.0 Living Worlds
 
 ## State at handoff

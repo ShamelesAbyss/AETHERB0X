@@ -798,24 +798,18 @@ fn ground(key: StudioFrame, seed: u64) -> ImageRgba {
             let bevel = (noise(x - 1, y - 1, 4, 2) - noise(x + 1, y + 1, 4, 2)) / 9;
             let (base, tone, accent): ([i32; 3], i32, [i32; 3]) = match key {
                 StudioFrame::DeepWater | StudioFrame::Shallows => {
-                    // Gentle broad variation plus uncommon broken, horizontal glints;
-                    // no white cellular outlines and no false animated currents.
-                    let depth = key == StudioFrame::DeepWater;
-                    let drift = noise(x.div_euclid(2), y * 2, 8, 7);
-                    let sparkle =
-                        if drift + leaf > 57 && (x + 4 * y + h(0, 0, 8)).rem_euclid(31) < 2 {
-                            if depth {
-                                6
-                            } else {
-                                12
-                            }
-                        } else {
-                            0
-                        };
+                    // Split light on the shelf. Two folded noise contours make
+                    // broken caustic arcs; the moving sampler in studio_view
+                    // refracts them over the live depth and sediment tint.
+                    let deep = key == StudioFrame::DeepWater;
+                    let drift = noise(x + clump / 42, y * 2, 8, 7);
+                    let ridge = (24 - (drift + leaf / 2).abs()).max(0);
+                    let cross = (21 - (clump + short / 3).abs()).max(0);
+                    let glint = (ridge + cross) / if deep { 3 } else { 1 };
                     (
-                        if depth { [20, 65, 91] } else { [52, 107, 109] },
-                        clump / 22 + drift / 19 + micro / 49,
-                        [sparkle / 2, sparkle, sparkle],
+                        if deep { [58, 172, 191] } else { [143, 224, 205] },
+                        clump / 18 + drift / 15 + micro / 58,
+                        [glint, glint * 3 / 4, glint / 2],
                     )
                 }
                 StudioFrame::Sand => {
@@ -828,7 +822,7 @@ fn ground(key: StudioFrame, seed: u64) -> ImageRgba {
                         0
                     };
                     (
-                        [153, 128, 81],
+                        [243, 202, 135],
                         drift / 12 + short / 24 + micro / 32 + grit,
                         [2, 0, -2],
                     )
@@ -843,7 +837,7 @@ fn ground(key: StudioFrame, seed: u64) -> ImageRgba {
                         0
                     };
                     (
-                        [82, 111, 56],
+                        [131, 181, 96],
                         clump / 12 + leaf / 16 + micro / 26 + blades,
                         [clump / 26, leaf / 24, -clump / 19],
                     )
@@ -851,11 +845,11 @@ fn ground(key: StudioFrame, seed: u64) -> ImageRgba {
                 StudioFrame::Woodland => {
                     // Dark moss and small warm patches of fallen needles below
                     // the live counted tree layer. These are not tree sprites.
-                    let litter = (leaf + clump / 2 - 40).clamp(0, 72) / 4;
+                    let litter = (leaf + clump / 2 - 40).clamp(0, 72) / 7;
                     let shade = if short < -100 { -9 } else { 0 };
                     (
-                        [42, 73, 47],
-                        clump / 13 + leaf / 15 + bevel / 2 + micro / 24 + shade,
+                        [55, 127, 86],
+                        clump / 25 + leaf / 19 + bevel / 4 + micro / 22 + shade,
                         [litter + clump / 25, litter / 3, -litter / 3],
                     )
                 }
@@ -870,20 +864,20 @@ fn ground(key: StudioFrame, seed: u64) -> ImageRgba {
                         0
                     };
                     (
-                        [108, 112, 117],
+                        [155, 156, 169],
                         clump / 14 + leaf / 19 + stria / 17 + bevel + micro / 29 + facet,
                         [-clump / 32, 0, clump / 32],
                     )
                 }
                 StudioFrame::Snow => (
-                    [194, 212, 221],
+                    [226, 242, 248],
                     clump / 16 + leaf / 26 + micro / 36,
                     [0, 0, -clump / 30],
                 ),
                 StudioFrame::Lava => {
                     let ember = (leaf + clump / 2 + short / 4).max(0) / 3;
                     (
-                        [143, 53, 29],
+                        [215, 81, 32],
                         clump / 16 + leaf / 17 + micro / 34,
                         [ember, ember * 2, ember / 3],
                     )

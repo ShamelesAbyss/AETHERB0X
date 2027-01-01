@@ -1,4 +1,6 @@
-# AETHERB0X Android host (opt-in, compile only)
+# AETHERB0X Android host
+
+The [First Light checkpoint](../OMNIGENESIS.md) covers ARM64 builds, test signing, the emulator-only x86_64 target and gameplay evidence. The default build remains compile-only. See [journey.sh](tests/journey.sh) for the disposable Linux guest and [run.ps1](tests/instrumentation/run.ps1) for the Windows driver.
 
 This isolated host uses its own package `com.shamelessabyss.aetherbox`. Java hosts a
 SurfaceView, accessible controls, and input; it never paints the world. JNI passes the
@@ -258,3 +260,13 @@ authorized, use a disposable new world: launch the installed build, open
 the map appears, **Save world**, then **Load saved world** to verify the
 checkpoint opens. Record the exact APK and device for that result; do
 not infer it from host passes.
+
+### In Loving Memory of Ashlan Haley Rapponotti
+
+*June 21, 2003 – November 13, 2026*
+
+For the beautiful woman who listened to my passions, believed in me, and made my world a happier place simply by being part of it.
+
+Every creation, every discovery, and every milestone reached carries a piece of my heart dedicated to you.
+
+**Forever loved. Forever missed. Forever remembered.** 💜

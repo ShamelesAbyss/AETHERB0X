@@ -70,6 +70,13 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private volatile boolean requestedAudio;
     private volatile int audioRequest;
     private ScaleGestureDetector pinch;
+    private android.view.GestureDetector momentum;
+    private android.widget.OverScroller drift;
+    private int driftX, driftY;
+    private boolean observing;
+    private volatile float toolScale;
+    private static final int OBSERVE=11, NAVIGATE=12, TOOL_SCALE=13;
+    private static native int[] terrainPreview(long seed,int index,int side);
     private boolean down, drag, scaled, uiSurface;
     private boolean brushDragEnabled, brushGesture;
     private static final int BRUSH_BEGIN=6, BRUSH_MOVE=7, BRUSH_END=8, BRUSH_CANCEL=9;
@@ -322,6 +329,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        toolScale=getPreferences(MODE_PRIVATE).getFloat("toolScale",0f);
         setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC);
         audio=new SoundscapePlayer(this);
         audio.setEnabled(false);
@@ -364,7 +372,8 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         final Button zoomOut=button(simRow,"−","Zoom out. Touch and hold to fit the whole map.",
                 false,()->centerZoom(0.80f));
         zoomOut.setOnLongClickListener(v->{postInput(4,0,0,1);return true;});
-        button(simRow,"World","World: new, save, load, fit map",false,this::showWorldControls);
+        final Button atlas=button(simRow,"World","World menu. Hold to hide controls.",false,this::showWorldControls);
+        atlas.setOnLongClickListener(v->{toggleObservation();return true;});
         button(simRow,"+","Zoom in",false,()->centerZoom(1.25f));
         button(simRow,"Menu","Simulation and world tools menu",false,this::showMore);
         studioRow=controlRail(root);
@@ -372,6 +381,18 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         studioPoseButton=button(studioRow,"Pose · Idle A",null,false,this::chooseStudioPose);
         button(studioRow,"Back to world",null,true,
                 ()->work.post(()->leaveStudio("World resumed in pause · no specimen installed")));
+        drift=new android.widget.OverScroller(this);
+        momentum=new android.view.GestureDetector(this,new android.view.GestureDetector.SimpleOnGestureListener(){
+            @Override public boolean onDown(MotionEvent e){stopDrift();return true;}
+            @Override public boolean onFling(MotionEvent start,MotionEvent end,float vx,float vy){
+                if(!down||!drag||scaled||brushGesture||storagePending)return false;
+                driftX=driftY=0;
+                drift.fling(0,0,(int)(0.54f*vx),(int)(0.54f*vy),-width,width,-height,height);
+                board.postOnAnimation(glide);
+                return true;
+            }
+        });
+        momentum.setIsLongpressEnabled(false);
         pinch=new ScaleGestureDetector(this,new ScaleGestureDetector.SimpleOnScaleGestureListener() {
             @Override public boolean onScaleBegin(ScaleGestureDetector detector) {
                 cancelBrushGesture();
@@ -387,11 +408,13 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         work.post(()->{
             if(destroyed)return;
             choreographer=Choreographer.getInstance();
-            nativeHost=create(4507,0|0x100);
+            nativeHost=create(9181,0x309);
+            boolean living=nativeHost!=0;
+            if(!living)nativeHost=create(4507,0|0x100);
             try {
                 slots=new WorldSlots(getFilesDir());
                 announce(nativeHost==0?"Rust world or procedural atlas unavailable":
-                        slots.list().isEmpty()?"New world · not saved":"Checkpoints available · tap Load");
+                        slots.list().isEmpty()?(living?"First Light  ·  Press Play to wake the valley":"New world · not saved"):"Saved worlds  ·  World → Load");
             }catch(IOException unavailable) {
                 announce("World storage unavailable · gameplay remains temporary");
             }
@@ -449,7 +472,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private void showWorldControls() {
         if(storagePending||studioOpen||destroyed||!foreground)return;
         new AlertDialog.Builder(this).setTitle("World")
-                .setItems(new String[]{"New world","Starter worlds…","Save current world","Load saved world","Fit whole map","Export world backup…","Import world backup as new slot…"},
+                .setItems(new String[]{"New world","Starter worlds…","Save current world","Load saved world","Fit whole map","Export world backup…","Import world backup as new slot…","Chronicle","Find a town or follow a resident","Observe fullscreen"},
                         (d,index)->{
                             if(index==0)showNewWorld();
                             else if(index==1)showStarterWorlds();
@@ -458,6 +481,9 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                             else if(index==4)postInput(4,0,0,1);
                             else if(index==5)exportWorldBackup();
                             else if(index==6)chooseWorldBackup();
+                            else if(index==7)showAnnals();
+                            else if(index==8)showDirectory();
+                            else if(index==9)toggleObservation();
                         }).setNegativeButton("Close",null).show();
     }
 
@@ -589,13 +615,14 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         if(gesture==MotionEvent.ACTION_POINTER_DOWN||gesture==MotionEvent.ACTION_CANCEL)
             cancelBrushGesture();
         pinch.onTouchEvent(e);
+        momentum.onTouchEvent(e);
         final float x=e.getX(),y=e.getY();
         switch(gesture){
             case MotionEvent.ACTION_DOWN:
                 cancelBrushGesture();
                 down=true;drag=false;scaled=false;lastMoveMs=0;
                 startX=lastX=x;startY=lastY=y;
-                brushGesture=brushDragEnabled&&e.getPointerCount()==1;
+                brushGesture=!observing&&brushDragEnabled&&e.getPointerCount()==1;
                 if(brushGesture)postInput(BRUSH_BEGIN,px(x),py(y),1);
                 break;
             case MotionEvent.ACTION_POINTER_DOWN:
@@ -607,7 +634,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                     if(Math.hypot(x-startX,y-startY)>12f*getResources().getDisplayMetrics().density)drag=true;
                     if(drag&&e.getEventTime()-lastMoveMs>=16) {
                         if(brushGesture)postInput(BRUSH_MOVE,px(x),py(y),1);
-                        else if(!brushDragEnabled)postInput(1,px(x-lastX),py(y-lastY),1);
+                        else if(observing||!brushDragEnabled)postInput(1,px(x-lastX),py(y-lastY),1);
                         lastMoveMs=e.getEventTime();
                     }
                     if(!drag||e.getEventTime()==lastMoveMs){lastX=x;lastY=y;}
@@ -623,7 +650,10 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                         postInput(BRUSH_END,px(x),py(y),1);
                     }else{
                         cancelBrushGesture();
-                        if(!drag)postInput(3,px(x),py(y),1);
+                        if(!drag){
+                            if(observing)toggleObservation();
+                            else postInput(3,px(x),py(y),1);
+                        }
                     }
                 }else cancelBrushGesture();
                 down=false;
@@ -635,17 +665,154 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         return true;
     }
 
+    private void stopDrift(){
+        if(drift!=null)drift.abortAnimation();
+        if(board!=null)board.removeCallbacks(glide);
+    }
+
+    private final Runnable glide=new Runnable(){
+        @Override public void run(){
+            if(!uiSurface||!foreground||destroyed||down||storagePending||studioOpen)return;
+            if(!drift.computeScrollOffset())return;
+            int x=drift.getCurrX(),y=drift.getCurrY();
+            if(x!=driftX||y!=driftY)postInput(1,px(x-driftX),py(y-driftY),1);
+            driftX=x;driftY=y;
+            if(!drift.isFinished())board.postOnAnimation(this);
+        }
+    };
+
+    private void toggleObservation(){
+        if(!uiSurface||storagePending||studioOpen||destroyed)return;
+        stopDrift();
+        cancelBrushGesture();
+        final boolean hide=!observing;
+        final long revision=worldRevision;
+        work.post(()->{
+            if(!active()||studioOpen||revision!=worldRevision)return;
+            if(action(nativeHost,OBSERVE,0,0,hide?1:0)!=1)return;
+            changed();
+            ui.post(()->{
+                if(destroyed||revision!=worldRevision)return;
+                observing=hide;
+                int visibility=hide?android.view.View.GONE:android.view.View.VISIBLE;
+                simRow.setVisibility(visibility);
+                status.setVisibility(visibility);
+                if(android.os.Build.VERSION.SDK_INT>=30){
+                    android.view.WindowInsetsController bars=getWindow().getInsetsController();
+                    if(bars!=null){
+                        bars.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                        if(hide)bars.hide(WindowInsets.Type.systemBars());
+                        else bars.show(WindowInsets.Type.systemBars());
+                    }
+                }else{
+                    getWindow().getDecorView().setSystemUiVisibility(hide?
+                            android.view.View.SYSTEM_UI_FLAG_FULLSCREEN|android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|
+                            android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY:android.view.View.SYSTEM_UI_FLAG_VISIBLE);
+                }
+                board.setContentDescription(hide?"Observation mode. Tap once to restore controls.":"World map. Drag to pan, pinch to zoom.");
+                if(hide)android.widget.Toast.makeText(this,"Tap once to restore controls",android.widget.Toast.LENGTH_SHORT).show();
+            });
+        });
+    }
+
+    private void chooseToolScale(){
+        float[] values={0f,1f,1.6f,2.2f,2.8f};
+        int selected=0;
+        for(int i=1;i<values.length;i++)if(toolScale==values[i])selected=i;
+        new AlertDialog.Builder(this).setTitle("Map tools")
+            .setSingleChoiceItems(new String[]{"Automatic","Compact","Medium","Large","Largest that fits"},selected,(d,i)->{
+                toolScale=values[i];
+                getPreferences(MODE_PRIVATE).edit().putFloat("toolScale",toolScale).apply();
+                postInput(TOOL_SCALE,0,0,toolScale);
+                d.dismiss();
+            }).setNegativeButton("Close",null).show();
+    }
+
+    private void navigate(int key,String name,long revision){
+        stopDrift();
+        work.post(()->{
+            if(!active()||studioOpen||revision!=worldRevision)return;
+            if(action(nativeHost,NAVIGATE,0,0,key)==1){
+                announce(key>0?name:"Following "+name+" · drag to release");
+                changed();
+            }else announce("No single living subject here · try Find & follow");
+        });
+    }
+
+    // Bookmarks stay on this device. They are bound to the exact private slot,
+    // never to a seed or a portable file that may have forked independently.
+    private volatile int favorite;
+    private void showDirectory(){
+        work.post(()->{
+            if(!active()||studioOpen)return;
+            byte[] data=prepareExport(nativeHost,8);
+            if(data==null||data.length==0){announce("No towns yet · found one with Towns");return;}
+            long revision=worldRevision;
+            String body=new String(data,StandardCharsets.UTF_8);
+            ui.post(()->{
+                if(!foreground||destroyed||revision!=worldRevision||storagePending)return;
+                java.util.ArrayList<String> labels=new java.util.ArrayList<>();
+                java.util.ArrayList<Integer> keys=new java.util.ArrayList<>();
+                for(String row:body.split("\n")){
+                    int cut=row.indexOf('|');
+                    if(cut<=0)continue;
+                    int id=Integer.parseInt(row.substring(0,cut));
+                    int index=id==favorite?0:labels.size();
+                    String summary=row.substring(cut+1);
+                    if(id>0)summary=summary.replace("  ·  1 homes","  ·  1 home")
+                            .replace("  ·  1 residents","  ·  1 resident");
+                    labels.add(index,(id==favorite?"★  ":"")+summary);
+                    keys.add(index,id);
+                }
+                new AlertDialog.Builder(this).setTitle("Towns & residents")
+                  .setItems(labels.toArray(new String[0]),(d,i)->{
+                    int key=keys.get(i);
+                    String label=labels.get(i).replace("★  ","");
+                    if(key>0){navigate(key,label,revision);return;}
+                    final String name=label.split("  ·  ")[0];
+                    new AlertDialog.Builder(this).setTitle(name)
+                        .setMessage(label+"\n\nFollow keeps this resident in view. Drag the map to release. One favorite per world is kept with your next local save.")
+                        .setPositiveButton("Follow",(dlg,k)->navigate(key,name,revision))
+                        .setNeutralButton(key==favorite?"Unstar":"Favorite",(dlg,k)->{
+                            if(revision==worldRevision&&!storagePending){
+                                favorite=key==favorite?0:key;
+                                showDirectory();
+                            }
+                        }).setNegativeButton("Close",null).show();
+                  }).setNegativeButton("Close",null).show();
+            });
+        });
+    }
+
+    private void showAnnals(){
+        work.post(()->{
+            if(!active()||studioOpen)return;
+            long revision=worldRevision;
+            final byte[] data=prepareExport(nativeHost,7);
+            if(data==null||data.length==0){announce("History unavailable");return;}
+            String history=new String(data,StandardCharsets.UTF_8);
+            ui.post(()->{
+                if(!foreground||destroyed||revision!=worldRevision||storagePending)return;
+                new ChronicleReader(this,history).show(this::showDirectory,()->worldChronicle(false));
+            });
+        });
+    }
+
     private void showMore() {
         if(storagePending||studioOpen||destroyed||!foreground)return;
         new AlertDialog.Builder(this).setTitle("Menu")
             .setItems(new String[]{"Step one tick","Simulation speed",requestedAudio?"Mute sound":"Enable sound","World tools",
-                "Sound level: "+audio.soundLevel().label},
+                "Sound level: "+audio.soundLevel().label,"Observe fullscreen","Chronicle","Find & follow","Tool size"},
                     (d,index)->{
                         if(index==0)postInput(0,0,0,1);
                         else if(index==1)chooseSimulationSpeed();
                         else if(index==2)toggleAudio();
                         else if(index==3)showWorldTools();
                         else if(index==4)chooseSoundLevel();
+                        else if(index==5)toggleObservation();
+                        else if(index==6)showAnnals();
+                        else if(index==7)showDirectory();
+                        else if(index==8)chooseToolScale();
                     }).setNegativeButton("Close",null).show();
     }
 
@@ -784,6 +951,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     }
 
     @Override public void onBackPressed() {
+        if(observing){toggleObservation();return;}
         if(recoveringStudioRenderer)return;
         if(studioOpen){
             work.post(()->leaveStudio("Back to world · paused"));
@@ -923,6 +1091,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             scroll.addView(text);
             dialog=new AlertDialog.Builder(WorldActivity.this).setTitle("World inspector")
                     .setView(scroll).setPositiveButton("Close",null)
+                    .setNegativeButton("Follow",(d,i)->navigate(0,"Inspected life",revision))
                     .setNeutralButton("Survey strata",null).create();
             dialog.setOnDismissListener(d->stop());
         }
@@ -1234,7 +1403,13 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             final byte[] candidate=read;
             ui.post(()->{
                 readingWorldBackup=false;
-                if(!storageCurrent(epoch,revision,generation)||storagePending)return;
+                if(!storageCurrent(epoch,revision,generation)||storagePending){
+                    work.post(()->{
+                        if(!destroyed&&foreground&&worldRevision==revision)
+                            announce("Import interrupted · choose the backup again");
+                    });
+                    return;
+                }
                 cancelBrushGesture();
                 down=false;
                 storagePending=true;
@@ -1328,8 +1503,18 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         }
     }
 
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if(focused && returnedDocument!=null)dispatchReturnedDocument();
+    }
+
     private void dispatchReturnedDocument() {
         if(!foreground||destroyed||returnedDocument==null||pendingDocument==null||storagePending)return;
+        // The system picker commonly returns before SurfaceView has attached.
+        // Keep the original ticket and grant until the foreground window settles.
+        // Once the read starts, normal epoch, owner and world checks still apply.
+        if(pendingDocument.request==SAF_READ && pendingDocument.kind==WORLD_BACKUP
+                && (!uiSurface || !hasWindowFocus()))return;
         final Uri uri=returnedDocument;
         final DocumentTicket ticket=pendingDocument;
         returnedDocument=null;
@@ -1395,19 +1580,34 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         if(storagePending||destroyed||!foreground)return;
         LinearLayout form=new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
-        form.setPadding(20,12,20,4);
+        form.setPadding(dp(20),dp(8),dp(20),dp(8));
+        final android.widget.ImageView preview=new android.widget.ImageView(this);
+        preview.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+        preview.setBackgroundColor(0xff101d22);
+        preview.setContentDescription("Terrain preview");
+        form.addView(preview,new LinearLayout.LayoutParams(-1,Math.min(dp(176),getWindow().getDecorView().getHeight()/4)));
+        final TextView warning=new TextView(this);
+        warning.setText("Create replaces unsaved play. Saved worlds stay on the shelf.");
+        warning.setTextSize(13);
+        warning.setTextColor(0xffefcb89);
+        warning.setPadding(dp(4),dp(6),dp(4),dp(4));
+        form.addView(warning);
         final EditText seed=new EditText(this);
         seed.setSingleLine(true);
         seed.setHint("Seed (0 to 18446744073709551615)");
-        seed.setText("4507");
+        seed.setText("9181");
         seed.setInputType(InputType.TYPE_CLASS_NUMBER);
         seed.setFilters(new InputFilter[]{new InputFilter.LengthFilter(20)});
-        form.addView(seed);
+        final LinearLayout seedRow=new LinearLayout(this);
+        seedRow.addView(seed,new LinearLayout.LayoutParams(0,-2,2.3f));
+        button(seedRow,"Shuffle","Try a different seed",false,()->seed.setText(Long.toUnsignedString(java.util.concurrent.ThreadLocalRandom.current().nextLong())));
+        form.addView(seedRow);
         final Spinner presets=new Spinner(this);
         presets.setContentDescription("World preset");
         ArrayAdapter<String> items=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,WorldSlots.PRESETS);
         items.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         presets.setAdapter(items);
+        presets.setSelection(6);
         form.addView(presets);
         final Spinner sizes=new Spinner(this);
         sizes.setContentDescription("World size");
@@ -1417,8 +1617,13 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         sizeItems.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         sizes.setAdapter(sizeItems);
         form.addView(sizes);
+        final CheckBox arrivals=new CheckBox(this);
+        arrivals.setText("First Light · settlements & wildlife");
+        arrivals.setChecked(true);
+        form.addView(arrivals);
         final TextView sizeNote=new TextView(this);
-        sizeNote.setText("Automatic: 64 × 64 normally, 96 × 96 for Ecology. Larger maps have fewer replay ticks; see World Chronicle.");
+        sizeNote.setTextColor(0xffaadec7);
+        sizeNote.setPadding(dp(4),dp(4),dp(4),dp(6));
         form.addView(sizeNote);
         final CheckBox ecology=new CheckBox(this);
         ecology.setText("10k Ecology Mode · experimental");
@@ -1430,20 +1635,77 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         legacyRules.setText("Legacy v0.1.0 rules (official compatibility mode)");
         legacyRules.setChecked(false);
         form.addView(legacyRules);
+        class Preview implements android.widget.AdapterView.OnItemSelectedListener,android.text.TextWatcher {
+            boolean open=true;
+            int sequence;
+            final Runnable refresh=this::request;
+            void invalidate(){
+                ++sequence;
+                ui.removeCallbacks(refresh);
+                preview.setImageDrawable(null);
+                boolean river=presets.getSelectedItemPosition()==6;
+                arrivals.setVisibility(river?android.view.View.VISIBLE:android.view.View.GONE);
+                arrivals.setEnabled(!ecology.isChecked()&&!legacyRules.isChecked());
+                ecologyNote.setVisibility(ecology.isChecked()?android.view.View.VISIBLE:android.view.View.GONE);
+                int n=side();
+                int years=67108864/(n*n*32);
+                sizeNote.setText(n+" × "+n+" tiles  ·  "+years+" civic years of replay"+
+                    (river&&arrivals.isEnabled()&&arrivals.isChecked()?"\nRival settlements start near food and water. Councils can send settlers.":""));
+                if(open)ui.postDelayed(refresh,180);
+            }
+            int side(){
+                int choice=sizes.getSelectedItemPosition();
+                return choice<=0?(ecology.isChecked()?96:64):sides[choice];
+            }
+            void request(){
+                long value;
+                try{value=WorldSlots.parseSeed(seed.getText().toString());}
+                catch(NumberFormatException bad){return;}
+                int n=side(),index=presets.getSelectedItemPosition(),version=sequence;
+                work.post(()->{
+                    if(destroyed)return;
+                    int[] pixels=terrainPreview(value,index,n);
+                    if(pixels==null||pixels.length!=n*n)return;
+                    android.graphics.Bitmap image=android.graphics.Bitmap.createBitmap(pixels,n,n,android.graphics.Bitmap.Config.ARGB_8888);
+                    ui.post(()->{
+                        if(!open||destroyed||sequence!=version)return;
+                        android.graphics.drawable.BitmapDrawable map=new android.graphics.drawable.BitmapDrawable(getResources(),image);
+                        map.setFilterBitmap(false);
+                        preview.setImageDrawable(map);
+                        preview.setContentDescription(WorldSlots.PRESETS[index]+" terrain, "+n+" tiles across");
+                    });
+                });
+            }
+            public void onItemSelected(android.widget.AdapterView<?> parent,android.view.View item,int position,long id){invalidate();}
+            public void onNothingSelected(android.widget.AdapterView<?> parent){}
+            public void afterTextChanged(android.text.Editable s){invalidate();}
+            public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            public void onTextChanged(CharSequence s,int start,int before,int count){}
+        }
+        final Preview generator=new Preview();
+        presets.setOnItemSelectedListener(generator);
+        sizes.setOnItemSelectedListener(generator);
+        seed.addTextChangedListener(generator);
+        ecology.setOnCheckedChangeListener((b,on)->generator.invalidate());
+        legacyRules.setOnCheckedChangeListener((b,on)->generator.invalidate());
+        arrivals.setOnCheckedChangeListener((b,on)->generator.invalidate());
+        generator.invalidate();
         final android.widget.ScrollView scroll=new android.widget.ScrollView(this);
         scroll.addView(form);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("New world")
-                .setMessage("This replaces the current session. Existing saved checkpoints are untouched.")
                 .setView(scroll).setNegativeButton("Cancel",null)
-                .setNeutralButton("Starter worlds…",(d,which)->showStarterWorlds())
                 .setPositiveButton("Create",null).create();
+        dialog.setOnDismissListener(d->{generator.open=false;ui.removeCallbacks(generator.refresh);});
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             final long value;
             try{value=WorldSlots.parseSeed(seed.getText().toString());}
             catch(NumberFormatException invalid){seed.setError("Enter an unsigned 64-bit seed.");return;}
             final int preset=presets.getSelectedItemPosition();
-            final int encodedPreset=legacyRules.isChecked()?preset:(preset|0x100);
+            // Android selector 6 is the legacy Harbor Pact shortcut.
+            final int selector=preset==6?9:preset;
+            final boolean settle=preset==6&&arrivals.isEnabled()&&arrivals.isChecked();
+            final int encodedPreset=selector|(legacyRules.isChecked()?0:0x100)|(settle?0x200:0);
             final boolean mass=ecology.isChecked();
             final int choice=sizes.getSelectedItemPosition();
             final int side=choice<=0?(mass?96:64):sides[choice];
@@ -1452,8 +1714,9 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 announce("Creating "+WorldSlots.PRESETS[preset]+"…");
                 final int admitted=newWorld(nativeHost,value,encodedPreset,mass,side);
                 if(keepPreviousWorldOnFailure(admitted))return;
-                activeSlot=null;
+                activeSlot=null;favorite=0;
                 ++worldRevision;
+                if(hasSurface&&resumed)action(nativeHost,TOOL_SCALE,0,0,toolScale);
                 announce(WorldSlots.PRESETS[preset]+" · "+side+" × "+side+" · Seed "+Long.toUnsignedString(value)+
                         (mass?" · Ecology "+admitted+" admitted":"")+" · not saved");
             },"New world failed · previous world kept",generation))dialog.dismiss();
@@ -1492,8 +1755,9 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 .setPositiveButton("Start paused",(d,which)->queueStorage(()->{
                     final int admitted=newWorld(nativeHost,7433L,8,false,64);
                     if(keepPreviousWorldOnFailure(admitted))return;
-                    activeSlot=null;
+                    activeSlot=null;favorite=0;
                     ++worldRevision;
+                    if(hasSurface&&resumed)action(nativeHost,TOOL_SCALE,0,0,toolScale);
                     announce("Three Hearths · paused · Seed 7433 · inspect towns or press Play");
                 },"Three Hearths failed · previous world kept"))
                 .setNegativeButton("Cancel",null).show();
@@ -1506,8 +1770,9 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 .setPositiveButton("Start paused",(d,which)->queueStorage(()->{
                     final int admitted=newWorld(nativeHost,4507L,7,false,64);
                     if(keepPreviousWorldOnFailure(admitted))return;
-                    activeSlot=null;
+                    activeSlot=null;favorite=0;
                     ++worldRevision;
+                    if(hasSurface&&resumed)action(nativeHost,TOOL_SCALE,0,0,toolScale);
                     announce("Wildsong · paused · not saved · Play to watch the ecosystem");
                 },"Wildsong failed · previous world kept"))
                 .setNegativeButton("Cancel",null).show();
@@ -1520,8 +1785,9 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 .setPositiveButton("Start paused",(d,which)->queueStorage(()->{
                     final int admitted=newWorld(nativeHost,3L,6,false,32);
                     if(keepPreviousWorldOnFailure(admitted))return;
-                    activeSlot=null;
+                    activeSlot=null;favorite=0;
                     ++worldRevision;
+                    if(hasSurface&&resumed)action(nativeHost,TOOL_SCALE,0,0,toolScale);
                     announce("Harbor Pact · paused · not saved · Towns → Supply voyage → Verdant → Emberborn, then Play");
                 },"Harbor Pact failed · previous world kept"))
                 .setNegativeButton("Cancel",null).show();
@@ -1587,6 +1853,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             return false;
         }
         cancelBrushGesture();
+        stopDrift();
         storagePending=true;
         ui.post(this::closeInspector);
         down=false;
@@ -1632,7 +1899,9 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     }
     private void showOpenedSlot(String slot,boolean cached) {
         activeSlot=slot;
+        favorite=getPreferences(MODE_PRIVATE).getInt("star."+slot,0);
         ++worldRevision;
+        if(hasSurface&&resumed)action(nativeHost,TOOL_SCALE,0,0,toolScale);
         final int assigned=populationCount(nativeHost);
         final String what=assigned>0?"Saved ecology world reopened · "+assigned+" assigned":"Saved world reopened";
         announce(what+(cached?" · checkpoint":"")+" · paused");
@@ -1640,6 +1909,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private void requestPrivateLoad(String slot) {
         if(storagePending||recoveringStudioRenderer||destroyed||!foreground)return;
         cancelBrushGesture();
+        stopDrift();
         storagePending=true;
         ui.post(this::closeInspector);
         down=false;
@@ -1733,6 +2003,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             }
             if(!Arrays.equals(readExisting(file),bytes))throw new IOException("Save readback differs");
             activeSlot=id;
+            getPreferences(MODE_PRIVATE).edit().putInt("star."+id,favorite).apply();
             announce("World saved · paused");
             if(WorldSlots.validUuid(id)&&WorldSlots.canUseLocalCache(bytes)){
                 final byte[] payload=localCheckpoint(nativeHost);
@@ -1745,6 +2016,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     @Override public void surfaceCreated(SurfaceHolder holder) {}
     @Override public void surfaceChanged(SurfaceHolder holder,int format,int w,int h) {
         if(holder!=board.getHolder())return;
+        stopDrift();
         cancelBrushGesture();
         closeInspector();
         storageEpoch.incrementAndGet();
@@ -1762,11 +2034,14 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             surfaceGeneration=generation;
             hasSurface=nativeHost!=0&&screen.isValid()&&surface(nativeHost,screen,w,h);
             if(foreground&&resumed&&hasSurface&&!studioOpen&&!storagePending)audio.resume();
+            if(hasSurface&&resumed&&!studioOpen)action(nativeHost,TOOL_SCALE,0,0,toolScale);
+            if(hasSurface)ui.post(this::dispatchReturnedDocument);
             publishStatus();changed();
         });
     }
     @Override public void surfaceDestroyed(SurfaceHolder holder) {
         if(holder!=board.getHolder())return;
+        stopDrift();
         cancelBrushGesture();
         closeInspector();
         storageEpoch.incrementAndGet();
@@ -1793,6 +2068,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         dispatchReturnedDocument();
     }
     @Override protected void onPause(){
+        stopDrift();
         cancelBrushGesture();
         closeInspector();
         storageEpoch.incrementAndGet();

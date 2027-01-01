@@ -12,6 +12,7 @@ pub mod calamity_tape;
 pub mod caravan_art;
 pub mod checkpoint_sections;
 pub mod choir_stream;
+pub mod chronicle;
 pub mod civilizations;
 mod crop_art;
 pub mod crop_plots;
@@ -90,6 +91,7 @@ pub mod tornado_art;
 pub mod tornadoes;
 pub mod trait_book;
 pub mod trait_cards;
+mod valley_farms;
 pub mod view;
 pub mod voyage_wakes;
 pub mod wardglint;
@@ -291,6 +293,7 @@ pub struct World {
     sounds: VecDeque<soundscape::SoundEvent>,
     next_sound_id: u64,
     civilizations: civilizations::Civilizations,
+    annals: chronicle::Annals,
     previous_animals: BTreeMap<u64, (u16, u16)>,
     previous_exotics: BTreeMap<u32, (u16, u16)>,
     previous_boats: BTreeMap<u32, (u16, u16)>,
@@ -423,6 +426,7 @@ impl World {
             sounds: VecDeque::new(),
             next_sound_id: 1,
             civilizations: civilizations::Civilizations::new_with_ruleset(seed, side, ruleset),
+            annals: Default::default(),
             previous_animals: BTreeMap::new(),
             previous_exotics: BTreeMap::new(),
             previous_boats: BTreeMap::new(),
@@ -2207,6 +2211,7 @@ impl World {
         self.surface
             .set_cell(i32::from(input.x), i32::from(input.y), c)?;
         if c != old {
+            self.annals.note_edit(input);
             use soundscape::EventKind as E;
             let effect = match input.tool {
                 Tool::Rain | Tool::Quench => E::Water,
@@ -2234,6 +2239,8 @@ impl World {
 
     pub fn advance(&mut self) -> Result<(), WorldError> {
         self.nexus.check_thread_affinity()?;
+        // Close the current tick only after all of its commands have been applied.
+        self.close_chronicle_tick();
         let age = self.age;
         age.apply_age(self)?;
         self.biome_creep.step(&mut self.surface)?;
@@ -2408,6 +2415,7 @@ impl World {
         self.step_settlers(tick)?;
         self.step_crops(tick)?;
         self.prune_farmhands();
+        self.sow_valley_fields(tick);
         if tick % 8 == 0 {
             for town in self.civilizations.towns().to_vec() {
                 let survey = industry::WorkshopSurvey::sample(town.x, town.y, |x, y| {
@@ -2588,6 +2596,7 @@ impl World {
             Preset::BoxWorld => 3,
             Preset::Wasteland => 4,
             Preset::Custom => 5,
+            Preset::Watershed => 6,
         });
         out.extend_from_slice(&self.tick().to_le_bytes());
         out.extend_from_slice(&self.age.encode());

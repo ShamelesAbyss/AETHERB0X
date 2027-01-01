@@ -229,8 +229,12 @@ fn fold_camera_keeps_specimen_under_pinch_without_painting() {
         assert_eq!(host.action(2, focus, 0.5), 1);
     }
     assert_eq!(pick([10., 220.]), None, "minimum zoom includes map margin");
-    assert_eq!(pick([33., 93.]), Some([0, 0]));
-    assert_eq!(pick([287., 347.]), Some([63, 63]));
+    // At 54% overview a 64-square world spans 172.8 px, centred on
+    // (160,220). Check both margins as well as both corner tiles.
+    assert_eq!(pick([73., 133.]), None);
+    assert_eq!(pick([75., 135.]), Some([0, 0]));
+    assert_eq!(pick([245., 305.]), Some([63, 63]));
+    assert_eq!(pick([247., 307.]), None);
     assert_eq!(host.save(), before);
     assert_eq!(host.state(), state);
     assert!(unsafe { own(host.0).unwrap().world.bestiary().get(id).is_some() });

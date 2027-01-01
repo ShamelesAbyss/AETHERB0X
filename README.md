@@ -1,3 +1,7 @@
+# AETHERB0X · First Light
+
+Explore the [playable Android milestone](apps/aetherbox/OMNIGENESIS.md) and [game controls](apps/aetherbox/README.md). The Omnigenesis development branch builds on Living Worlds v0.3.0. The engine documentation below describes the pinned EIDOLITH release.
+
 <p align="center"><img src="docs/brand/zenith.svg" width="100%" alt="EIDOLITH — From mathematics, worlds emerge."></p>
 
 <p align="center">

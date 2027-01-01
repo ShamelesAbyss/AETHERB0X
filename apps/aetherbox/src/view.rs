@@ -9,9 +9,9 @@ pub const MAX_FRAME_QUADS: usize = 16_384;
 const AXIS_BUDGET: u16 = 120;
 // The full-world button fits exactly; pinch can pull back far enough to
 // frame the board. The close limit describes geometry, not sprite fidelity.
-const OVERVIEW_FIT_RATIO: f32 = 0.80;
-const CLOSE_TILE_PIXELS: f32 = 288.0;
-const CLOSE_VISIBLE_TILES: f32 = 5.0;
+const OVERVIEW_FIT_RATIO: f32 = 0.54;
+const CLOSE_TILE_PIXELS: f32 = 384.0;
+const CLOSE_VISIBLE_TILES: f32 = 3.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
@@ -70,6 +70,19 @@ impl Camera {
 
     pub(crate) fn pitch(self) -> f32 {
         self.pitch
+    }
+
+    /// Focus on a tile, framing a neighborhood on first arrival. Tracking
+    /// keeps the player's subsequent zoom and respects the same edge clamps.
+    pub fn focus(&mut self, side: u16, pane: [u16; 2], tile: [u16; 2], span: Option<f32>) {
+        if tile.iter().any(|&n| n >= side) { return; }
+        self.resize(side, pane);
+        if let Some(tiles) = span.filter(|v| v.is_finite() && *v > 0.) {
+            let [min, max] = Self::zoom_bounds(side, pane);
+            self.pitch = (f32::from(pane[0].min(pane[1])) / tiles).clamp(min, max);
+        }
+        self.center = tile.map(|n| f32::from(n) + 0.5);
+        self.clamp_center(side, pane);
     }
 
     /// Drag the board by a screen-space pixel delta.

@@ -1227,13 +1227,16 @@ fn apply(w: &mut World, e: Entry) -> Result<Receipt, JournalError> {
 }
 
 // The arrays below are ABJ1 wire definitions, not engine discriminants.
-const PRESETS: [Preset; 6] = [
+// Append-only. A pre-Watershed reader's checked lookup rejects index 6
+// before it constructs a world or replays any player actions.
+const PRESETS: [Preset; 7] = [
     Preset::Continents,
     Preset::Archipelago,
     Preset::Ring,
     Preset::BoxWorld,
     Preset::Wasteland,
     Preset::Custom,
+    Preset::Watershed,
 ];
 const TOOLS: [Tool; 8] = [
     Tool::Raise,

@@ -18,7 +18,7 @@ final class WorldSlots {
     static final int MAX_JOURNAL = 28 + 8192 * 32 + 4;
     static final int MAX_SLOTS = 32;
     static final String LEGACY = "legacy";
-    static final String[] PRESETS = {"Continents", "Archipelago", "Ring", "Box World", "Wasteland", "Custom"};
+    static final String[] PRESETS = {"Continents", "Archipelago", "Ring", "Box World", "Wasteland", "Custom", "Watershed"};
     private static final String SHELF = "aetherbox-realms";
     private static final String OLD = "aetherbox-world.abj1";
     private static final String SUFFIX = ".abj1";
