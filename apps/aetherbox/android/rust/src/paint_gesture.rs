@@ -1,12 +1,12 @@
 //! One buffered touch stroke. No tile is touched before a valid release.
 use aetherbox::{
-    journal::{Brush, Command, Journal, JournalError, Receipt},
+    journal::{Brush, Command, JournalError, Receipt},
     powers::{BrushShape, Direction, Power},
     paint_stroke::{PaintBatch, PaintStroke},
     presentation::{PaintSelection, WorldUi},
     skyfronts::{FrontKind, FrontSpec},
     view::Camera,
-    Tool, World,
+    Tool,
 };
 
 pub(super) const COMMITTED: i32 = 4;
@@ -77,14 +77,20 @@ impl Gesture {
         true
     }
 
-    pub(super) fn finish(self, journal: &mut Journal, world: &mut World, ui: &mut WorldUi) -> i32 {
+    /// A resolved gesture submits ordered intents to the live owner; it
+    /// never owns a world, a journal, or a speculative execution path.
+    pub(super) fn finish(
+        self,
+        commit: impl FnMut(Command) -> Result<Receipt, JournalError>,
+        ui: &mut WorldUi,
+    ) -> i32 {
         let Ok(batch) = self.stroke.finish() else {
             return DISCARDED;
         };
         if let PaintSelection::Skyfront(spec) = self.selection {
-            return cast_front(spec, self.anchor, self.tip, journal, world, ui);
+            return cast_front(spec, self.anchor, self.tip, commit, ui);
         }
-        let report = apply_batch(self.selection, batch, journal, world);
+        let report = apply_batch(self.selection, batch, commit);
         if let PaintSelection::Waterline { rain, .. } = self.selection {
             let name = if rain { "Rain line" } else { "Dry line" };
             // A saturated wet tile or already-dry tile may produce an
@@ -132,8 +138,7 @@ fn cast_front(
     spec: FrontSpec,
     anchor: [u16; 2],
     tip: [u16; 2],
-    journal: &mut Journal,
-    world: &mut World,
+    commit: impl FnOnce(Command) -> Result<Receipt, JournalError>,
     ui: &mut WorldUi,
 ) -> i32 {
     let Some((spec, label)) = aim_front(spec, anchor, tip) else {
@@ -141,7 +146,7 @@ fn cast_front(
         return DISCARDED;
     };
     let name = match spec.kind { FrontKind::Rain => "Rain front", FrontKind::Snow => "Snow front" };
-    match journal.commit(world, Command::Skyfront(spec)) {
+    match commit(Command::Skyfront(spec)) {
         Ok(Receipt::Skyfront(_)) => {
             ui.record_outcome(true, format!("{name}: {label} · {} strips", spec.steps));
             COMMITTED
@@ -175,8 +180,7 @@ impl BatchReport {
 fn apply_batch(
     selection: PaintSelection,
     batch: PaintBatch,
-    journal: &mut Journal,
-    world: &mut World,
+    mut commit: impl FnMut(Command) -> Result<Receipt, JournalError>,
 ) -> BatchReport {
     let mut report = BatchReport {
         accepted: 0,
@@ -200,7 +204,7 @@ fn apply_batch(
                 brush: Some(Brush { shape: BrushShape::Point, radius: 0, intensity }),
             },
         };
-        match journal.commit(world, command) {
+        match commit(command) {
             Ok(receipt) => {
                 report.accepted += 1;
                 if matches!(receipt, Receipt::Power(r) if r.changed > 0) {
@@ -217,7 +221,45 @@ fn apply_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aetherbox::{biome_brush::Profile, Preset};
+    use aetherbox::{biome_brush::Profile, journal::Journal, Preset, World};
+
+    #[test]
+    fn intent_sink_receives_ordered_candidates_and_stops_at_record_limit() {
+        let pane = [640, 640];
+        let camera = Camera::fit(64, pane);
+        let material = eidolith::entropy::EntropyMaterial::Soil;
+        let mut stroke = Gesture::start(
+            PaintSelection::Paint(material), camera, pane, [105., 105.], 64, [10, 10],
+        ).unwrap();
+        assert!(stroke.sample([145., 105.], [14, 10]));
+        let mut seen = Vec::new();
+        let rc = stroke.finish(
+            |command| {
+                let Command::Terrain { x, y, tool: Tool::Paint(picked) } = command else {
+                    panic!("wrong command passed to authority");
+                };
+                assert_eq!(picked, material);
+                seen.push((x, y));
+                match x {
+                    11 => Err(JournalError::CommandRejected),
+                    13 => Err(JournalError::Limit),
+                    _ => Ok(Receipt::Terrain),
+                }
+            },
+            &mut WorldUi::default(),
+        );
+        assert_eq!(rc, PARTIAL);
+        assert_eq!(seen, [(10, 10), (11, 10), (12, 10), (13, 10)]);
+
+        let mut invalid = Gesture::start(
+            PaintSelection::Paint(material), camera, pane, [105., 105.], 64, [10, 10],
+        ).unwrap();
+        assert!(!invalid.sample([455., 105.], [45, 10]));
+        assert_eq!(
+            invalid.finish(|_| panic!("invalid gesture sent a command"), &mut WorldUi::default()),
+            DISCARDED,
+        );
+    }
 
     #[test]
     fn release_commits_unique_connected_native_commands_and_replays_exactly() {
@@ -236,7 +278,10 @@ mod tests {
         assert!(!drag.matches(PaintSelection::Biome(Profile::WhisperGlade), cam, pane));
         assert!(!drag.matches(tool, cam, [640, 639]));
         assert_eq!(j.encode(), before);
-        assert_eq!(drag.finish(&mut j, &mut w, &mut WorldUi::default()), COMMITTED);
+        assert_eq!(
+            drag.finish(|command| j.commit(&mut w, command), &mut WorldUi::default()),
+            COMMITTED,
+        );
         assert_eq!(j.encode().len() - before.len(), 4 * 32);
         for xy in 25..=28 {
             assert_eq!(w.cell(xy, xy).unwrap().material, material);
@@ -272,8 +317,7 @@ mod tests {
             apply_batch(
                 PaintSelection::Biome(Profile::WhisperGlade),
                 batch,
-                &mut j,
-                &mut w
+                |command| j.commit(&mut w, command),
             ).status(),
             PARTIAL
         );

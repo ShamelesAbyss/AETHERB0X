@@ -1258,7 +1258,10 @@ pub unsafe extern "C" fn ab_android_action(
                 if pending.matches(selection,camera,pane)
                     && host.ui.paint_gesture_segment_clear(pane,pending.previous(),point)
                     && pending.sample(point,tile) {
-                    if action==8 {return pending.finish(&mut host.journal,&mut host.world,&mut host.ui);}
+                    if action==8 {
+                        let (journal,world,ui)=(&mut host.journal,&mut host.world,&mut host.ui);
+                        return pending.finish(|command| journal.commit(world,command),ui);
+                    }
                     host.paint_gesture=Some(pending);
                     return 0;
                 }
