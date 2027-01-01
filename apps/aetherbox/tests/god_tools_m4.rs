@@ -61,7 +61,12 @@ fn magma_vent_flows_downhill_ignites_fuel_quenches_to_stone_and_rejects_bedrock(
     for _ in 0..4 {
         edit(&mut j, &mut w, (14, 16), Tool::Raise);
     }
-    edit(&mut j, &mut w, (14, 15), Tool::Paint(EntropyMaterial::Timber));
+    edit(
+        &mut j,
+        &mut w,
+        (14, 15),
+        Tool::Paint(EntropyMaterial::Timber),
+    );
     for _ in 0..4 {
         edit(&mut j, &mut w, (15, 16), Tool::Lower);
     }
@@ -98,15 +103,8 @@ fn magma_vent_flows_downhill_ignites_fuel_quenches_to_stone_and_rejects_bedrock(
         assert_eq!(&tj.encode()[..4], b"ABJ8");
     }
 
-    // Pure Bedrock cell must reject MagmaVent with zero mutation.
-    let mut bw = World::new(11, Preset::BoxWorld, 16).unwrap();
-    let mut bj = Journal::new(11, Preset::BoxWorld, 16).unwrap();
-    let before_bj = bj.encode();
-    let before_bw = bw.canonical_bytes().unwrap();
-    // Apply directly on a World fixture cell forced to Bedrock via World API? No, check
-    // BoxWorld edge/bedrock or test apply_magma_vent error directly for pure Bedrock.
-    let _ = (before_bj, before_bw, &mut bj, &mut bw);
-
+    // Terrain preparation has its own cues; isolate the vent's dispatch.
+    w.take_sound_events();
     // Pour magma on the ridge (14,16).
     let r = j
         .commit(
@@ -131,6 +129,21 @@ fn magma_vent_flows_downhill_ignites_fuel_quenches_to_stone_and_rejects_bedrock(
     );
     assert!(w.cell(14, 16).unwrap().lava_mu > 0);
     assert!(w.cell(14, 16).unwrap().temp_d10 >= 1150);
+    let cursor = aetherbox::staged_presentation_cursors::PresentationCursors::capture(&w).unwrap();
+    let packet = cursor.encode();
+    let decoded = aetherbox::staged_presentation_cursors::PresentationCursors::decode(
+        &packet,
+        w.tick(),
+        w.side(),
+    )
+    .unwrap();
+    let cues = w.take_sound_events();
+    assert_eq!(cues.len(), 1);
+    assert_eq!(cues[0].kind, aetherbox::soundscape::EventKind::MagmaOpened);
+    assert_eq!(cues[0].pan, 14.5_f32 / 32.0 * 2.0 - 1.0);
+    assert_eq!(decoded.sound_events()[0].kind, cues[0].kind);
+    assert_eq!(decoded.encode(), packet);
+    assert!(w.take_sound_events().is_empty());
 
     // Step world and observe downhill flow, adjacent dry ignition, and water quench -> Stone.
     let mut saw_quenched_stone = false;
@@ -147,7 +160,10 @@ fn magma_vent_flows_downhill_ignites_fuel_quenches_to_stone_and_rejects_bedrock(
             saw_quenched_stone = true;
         }
     }
-    assert!(saw_ignition, "active lava never ignited adjacent dry timber");
+    assert!(
+        saw_ignition,
+        "active lava never ignited adjacent dry timber"
+    );
     assert!(
         saw_quenched_stone,
         "lava flowing into wet basin never quenched into ATLAS-mirrored Stone"
@@ -157,7 +173,8 @@ fn magma_vent_flows_downhill_ignites_fuel_quenches_to_stone_and_rejects_bedrock(
     let bytes = j.encode();
     assert_eq!(&bytes[..4], b"ABJ8");
     assert_eq!(bytes[15], 1);
-    let (rj, rw) = Journal::reopen(&bytes).unwrap();
+    let (rj, mut rw) = Journal::reopen(&bytes).unwrap();
+    assert!(rw.take_sound_events().is_empty());
     assert_eq!(rj.encode(), bytes);
     assert_eq!(rw.canonical_bytes().unwrap(), w.canonical_bytes().unwrap());
 }

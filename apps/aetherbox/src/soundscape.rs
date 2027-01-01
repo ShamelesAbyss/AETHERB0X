@@ -28,6 +28,7 @@ pub enum EventKind {
     Conflict,
     SiltSettled,
     SiegeLaunched,
+    MagmaOpened,
     Creature { species: u32, individual: u64 },
 }
 
@@ -147,6 +148,33 @@ fn play(seed: u64, e: SoundEvent, pan: f32) -> (AudioBusId, Vec<f32>) {
             base ^ 0x5349_4547_4557_414b,
         );
         stamp_stereo(&mut clip, &splash, 62, 0.60);
+        return (AudioBusId::WorldSfx, clip);
+    }
+    if e.kind == EventKind::MagmaOpened {
+        // Low molten pressure followed by two dry rock cracks. No stock
+        // clip and no score: the layers are original SONORA resonances.
+        let base = seed ^ e.id;
+        let mut magma = path(pan);
+        magma.brightness = 0.25;
+        let mut stone = path(pan);
+        stone.brightness = 0.74;
+        let mut clip = synthesize_modal_impact(MaterialId::Volcanic, 0.89, magma, 335, base);
+        let first = synthesize_modal_impact(
+            MaterialId::AncientStone,
+            0.52,
+            stone,
+            109,
+            base ^ 0x4d41_474d_415f_3031,
+        );
+        let second = synthesize_modal_impact(
+            MaterialId::AncientStone,
+            0.32,
+            stone,
+            71,
+            base ^ 0x4d41_474d_415f_3032,
+        );
+        stamp_stereo(&mut clip, &first, 36, 0.54);
+        stamp_stereo(&mut clip, &second, 123, 0.40);
         return (AudioBusId::WorldSfx, clip);
     }
     let material = match e.kind {
@@ -325,6 +353,7 @@ mod tests {
             Trade,
             Conflict,
             SiegeLaunched,
+            MagmaOpened,
             Creature {
                 species: 3,
                 individual: 12,

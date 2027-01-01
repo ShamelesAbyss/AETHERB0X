@@ -931,7 +931,7 @@ pub fn apply_magma_vent(
     if changed == 0 {
         return Err(WorldError::MagmaRejected);
     }
-    world.note_sound(x, crate::soundscape::EventKind::Conflict);
+    world.note_sound(x, crate::soundscape::EventKind::MagmaOpened);
     world.record_fx([x, y], crate::world_fx::FxKind::Cinder, 1, None);
     Ok(PowerReceipt {
         changed,
@@ -1220,6 +1220,22 @@ mod tests {
             .unwrap()
             .elevation_cm
             > 0));
+    }
+
+    #[test]
+    fn bedrock_magma_refusal_leaves_ground_and_cue_queue_untouched() {
+        let mut w = World::new_with_ruleset(404, crate::Preset::BoxWorld, 16, crate::Ruleset::V020)
+            .unwrap();
+        let mut floor = w.cell(8, 8).unwrap();
+        floor.material = EntropyMaterial::Bedrock;
+        w.surface.set_cell(8, 8, floor).unwrap();
+        let before = w.canonical_bytes().unwrap();
+        assert!(matches!(
+            w.apply_magma_vent(8, 8, BrushShape::Point, 0, Intensity::Steady),
+            Err(WorldError::MagmaRejected)
+        ));
+        assert_eq!(w.canonical_bytes().unwrap(), before);
+        assert!(w.take_sound_events().is_empty());
     }
 
     #[test]
