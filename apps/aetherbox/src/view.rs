@@ -101,6 +101,31 @@ impl Camera {
         self.clamp_center(side, pane);
     }
 
+    /// Approach a moving subject in display time. Widen the lens while
+    /// crossing the map so a distant jump does not race past at street scale.
+    pub fn glide(&mut self, side: u16, pane: [u16; 2], tile: [u16; 2], span: f32, dt: f32) {
+        if pane.contains(&0) || tile.iter().any(|&n| n >= side)
+            || !span.is_finite() || span <= 0. || !dt.is_finite() || dt <= 0.
+        {
+            return;
+        }
+        self.resize(side, pane);
+        let goal = tile.map(|n| f32::from(n) + 0.5);
+        let distance = (self.center[0] - goal[0]).abs().max((self.center[1] - goal[1]).abs());
+        let dt = dt.min(0.25);
+        let [min, max] = self.zoom_bounds(side, pane);
+        let lens = f32::from(pane[0].min(pane[1])) / span.max((distance * 1.6).min(f32::from(side)));
+        let pitch = lens.clamp(min, max);
+        let zoom_rate = if pitch < self.pitch { 9.0 } else { 3.0 };
+        self.pitch *= ((pitch / self.pitch).ln() * (1.0 - (-zoom_rate * dt).exp())).exp();
+        let speed = if distance > span { 1.9 } else { 5.2 };
+        let weight = 1.0 - (-speed * dt).exp();
+        for (current, target) in self.center.iter_mut().zip(goal) {
+            *current += (target - *current) * weight;
+        }
+        self.clamp_center(side, pane);
+    }
+
     /// Drag the board by a screen-space pixel delta.
     pub fn pan(&mut self, side: u16, pane: [u16; 2], delta: [f32; 2]) {
         if delta.iter().all(|axis| axis.is_finite()) {

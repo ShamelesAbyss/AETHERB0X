@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A local spectator camera. The director owns no world state or random stream.
+use super::{Camera, Host, World};
+use std::time::Instant;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Subject {
+    Resident(u32),
+    Town(u32),
+    Harvest(u32, u16, u16),
+    Caravan(u32),
+    Voyage(u32, u32, u32),
+    Beast(u32),
+    Wild(u64),
+    Standard(u32),
+}
+impl Subject {
+    fn target(self, w: &World) -> Option<([u16; 2], f32)> {
+        let c = w.civilizations();
+        let (point, span) = match self {
+            Self::Resident(id) | Self::Standard(id) => {
+                let index = c.workers().binary_search_by_key(&id, |a| a.id).ok()?;
+                let a = &c.workers()[index];
+                if a.hp == 0 {
+                    return None;
+                }
+                (
+                    [a.x, a.y],
+                    if matches!(self, Self::Standard(_)) {
+                        11.
+                    } else {
+                        6.5
+                    },
+                )
+            }
+            Self::Town(id) => {
+                let t = c.towns().iter().find(|t| t.id == id && t.residents > 0)?;
+                ([t.x, t.y], 14.)
+            }
+            Self::Harvest(town, x, y) => {
+                c.fields()
+                    .iter()
+                    .find(|f| f.town == town && f.x == x && f.y == y)?;
+                ([x, y], 8.)
+            }
+            Self::Voyage(a, b, id) => {
+                let v = c
+                    .voyages()
+                    .iter()
+                    .find(|v| (v.origin, v.destination, v.passenger) == (a, b, id))?;
+                ([v.position.0, v.position.1], 12.)
+            }
+            Self::Caravan(id) => {
+                let v = c.caravans().iter().find(|v| v.id == id)?;
+                ([v.position.0, v.position.1], 9.)
+            }
+            Self::Beast(id) => {
+                let e = w
+                    .calamities()
+                    .encounters()
+                    .iter()
+                    .find(|e| e.boss.id == id && e.boss.hp > 0.)?;
+                let mut bounds = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+                for p in e.boss.parts.iter().filter(|p| !p.broken) {
+                    bounds[0] = bounds[0].min(p.world_x);
+                    bounds[1] = bounds[1].min(p.world_y);
+                    bounds[2] = bounds[2].max(p.world_x);
+                    bounds[3] = bounds[3].max(p.world_y);
+                }
+                let [l, t, r, b] = bounds;
+                if r < l || b < t {
+                    return None;
+                }
+                (
+                    [((l + r) * 0.5) as u16, ((t + b) * 0.5) as u16],
+                    ((r - l).max(b - t) * 1.6 + 4.).clamp(10., 25.),
+                )
+            }
+            Self::Wild(id) => {
+                let a = w.bestiary().get(id).filter(|a| a.health > 0)?;
+                ([a.x, a.y], 6.)
+            }
+        };
+        point.iter().all(|&n| n < w.side()).then_some((point, span))
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Roaming {
+    focus: Option<Subject>,
+    next: usize,
+    pass: usize,
+    age: f32,
+    last: Option<Instant>,
+}
+impl Roaming {
+    // Change subject only after a complete shot, or if its original actor has left.
+    // The selection pass borrows slices, even on the largest maps.
+    fn choose(&mut self, w: &World) -> Option<([u16; 2], f32)> {
+        use Subject::*;
+        let c = w.civilizations();
+        for _ in 0..8 {
+            let k = self.next;
+            let n = self.pass;
+            self.next = (k + 1) % 8;
+            if self.next == 0 {
+                self.pass = self.pass.wrapping_add(1);
+            }
+            let subject = match k {
+                0 => w
+                    .calamities()
+                    .encounters()
+                    .iter()
+                    .rev()
+                    .find(|e| e.boss.hp > 0.)
+                    .map(|e| Beast(e.boss.id)),
+                1 => c
+                    .towns()
+                    .get(n % c.towns().len().max(1))
+                    .map(|t| Town(t.id)),
+                2 => c
+                    .voyages()
+                    .get(n % c.voyages().len().max(1))
+                    .map(|v| Voyage(v.origin, v.destination, v.passenger)),
+                3 => c
+                    .fields()
+                    .get(n % c.fields().len().max(1))
+                    .map(|f| Harvest(f.town, f.x, f.y)),
+                4 => c
+                    .campaigns()
+                    .get(n % c.campaigns().len().max(1))
+                    .and_then(|a| a.roster.first().copied())
+                    .map(Standard),
+                5 => c
+                    .caravans()
+                    .get(n % c.caravans().len().max(1))
+                    .map(|v| Caravan(v.id)),
+                6 => w
+                    .bestiary()
+                    .individuals()
+                    .filter(|a| a.health > 0)
+                    .take(128)
+                    .enumerate()
+                    .min_by_key(|(i, _)| i.wrapping_sub(n % 128) % 128)
+                    .map(|(_, a)| Wild(a.id)),
+                _ => c
+                    .workers()
+                    .get(n % c.workers().len().max(1))
+                    .map(|a| Resident(a.id)),
+            };
+            if let Some(a) = subject {
+                if let Some(shot) = a.target(w) {
+                    self.focus = Some(a);
+                    self.age = 0.;
+                    return Some(shot);
+                }
+            }
+        }
+        self.focus = None;
+        None
+    }
+    fn step(&mut self, w: &World, cam: &mut Camera, pane: [u16; 2], now: Instant) {
+        // A pause, lost surface or app switch must not skip the whole tour.
+        let dt = self.last.replace(now).map_or(0., |t| {
+            now.saturating_duration_since(t).as_secs_f32().min(0.25)
+        });
+        self.age += dt;
+        let mut target = self.focus.and_then(|a| a.target(w));
+        if target.is_none() || self.age >= 7.5 {
+            target = self.choose(w);
+        }
+        if let Some((tile, span)) = target {
+            cam.glide(w.side(), pane, tile, span, dt);
+        }
+    }
+}
+impl Host {
+    pub(super) fn start_roaming(&mut self, pane: [u16; 2]) -> bool {
+        if !self.ui.observing() {
+            return false;
+        }
+        let mut tour = Roaming::default();
+        let Some((point, span)) = tour.choose(&self.world) else {
+            return false;
+        };
+        self.following = None;
+        tour.last = Some(Instant::now());
+        let side = self.world.side();
+        self.camera(pane).focus(side, pane, point, Some(span));
+        self.roaming = Some(tour);
+        true
+    }
+    pub(super) fn tour_frame(&mut self, pane: [u16; 2], now: Instant) {
+        if let (Some(t), Some(c)) = (&mut self.roaming, &mut self.camera) {
+            t.step(&self.world, c, pane, now);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+
+    use crate::{
+        ab_android_action, ab_android_create_sized, ab_android_destroy, own, FRONTIER_FLAG,
+        RULESET_V020_FLAG,
+    };
+    use std::time::Duration;
+    #[test]
+    fn camera_visits_real_subjects_and_lets_go_without_an_edit() {
+        let p = ab_android_create_sized(
+            584,
+            FRONTIER_FLAG | RULESET_V020_FLAG | 0x200 | 9,
+            false,
+            64,
+        );
+        assert!(!p.is_null());
+        unsafe {
+            let send = |op, value| ab_android_action(p, 720, 1440, op, 360., 720., value);
+            assert_eq!(send(18, 1.), 0);
+            assert_eq!(send(11, 1.), 1);
+            let before = own(p).unwrap().world.canonical_bytes().unwrap();
+            let journal = own(p).unwrap().journal.encode();
+            assert_eq!(send(18, 1.), 1);
+            let h = own(p).unwrap();
+            let tour = h.roaming.as_ref().unwrap();
+            let start = tour.last.unwrap();
+            let first = tour.focus.unwrap();
+            let (tile, _) = first.target(&h.world).unwrap();
+            assert_eq!(
+                h.camera.unwrap().hit(64, [720, 1440], [360., 720.]),
+                Some(tile)
+            );
+            for k in 1..=42 {
+                let pane = if k < 20 { [720, 1440] } else { [1200, 900] };
+                h.tour_frame(pane, start + Duration::from_millis(220 * k));
+            }
+            assert_ne!(h.roaming.as_ref().unwrap().focus, Some(first));
+            for (op, val) in [(1, 1.), (2, 1.5), (4, 1.), (14, 1.), (11, 0.)] {
+                assert_eq!(send(18, 1.), 1);
+                assert_eq!(send(op, val), 1);
+                assert!(own(p).unwrap().roaming.is_none());
+            }
+            let h = own(p).unwrap();
+            assert_eq!(journal, h.journal.encode());
+            assert!(before == h.world.canonical_bytes().unwrap());
+            ab_android_destroy(p);
+        }
+    }
+}

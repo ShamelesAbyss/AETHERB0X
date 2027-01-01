@@ -23,6 +23,7 @@ use std::{
 };
 
 mod landfall;
+mod roaming;
 mod kinship;
 mod trade_winds;
 #[cfg(test)]
@@ -243,6 +244,7 @@ pub struct Host {
     journal: Journal,
     camera: Option<Camera>,
     following: Option<InspectionSubject>,
+    roaming: Option<roaming::Roaming>,
     inspected: Option<[u16; 2]>,
     selected_creature: Option<u64>,
     auxiliary_watch: Option<InspectionSubject>,
@@ -328,7 +330,7 @@ pub extern "C" fn ab_android_create_sized(
             ui.set_paused(true);
             return Box::into_raw(Box::new(Host {
                 pantheon: Default::default(),
-                owner:thread::current().id(), world, atlas, ui, journal, camera:None, following:None, inspected:None,
+                owner:thread::current().id(), world, atlas, ui, journal, camera:None, following:None, roaming:None, inspected:None,
                 selected_creature:None,auxiliary_watch:None,prepared_export:Vec::new(),prepared_checkpoint:Vec::new(),paint_gesture:None,passive_pan:None,
             }));
         }
@@ -365,7 +367,7 @@ pub extern "C" fn ab_android_create_sized(
             atlas,
             ui: WorldUi::compact(),
             journal,
-            camera: None, following: None,
+            camera: None, following: None, roaming: None,
             inspected: None,
             selected_creature: None,
             auxiliary_watch: None,
@@ -402,7 +404,7 @@ pub unsafe extern "C" fn ab_android_reopen(data: *const u8, len: usize) -> *mut 
             atlas,
             ui: WorldUi::compact(),
             journal,
-            camera: None, following: None,
+            camera: None, following: None, roaming: None,
             inspected: None,
             selected_creature: None,
             auxiliary_watch: None,
@@ -464,7 +466,7 @@ fn restored_host(journal: Journal, world: World) -> *mut Host {
     Box::into_raw(Box::new(Host {
         pantheon: Default::default(),
         owner: thread::current().id(), world, atlas, ui: WorldUi::compact(), journal,
-        camera: None, following: None, inspected: None, selected_creature: None, auxiliary_watch: None, prepared_export: Vec::new(),
+        camera: None, following: None, roaming: None, inspected: None, selected_creature: None, auxiliary_watch: None, prepared_export: Vec::new(),
         prepared_checkpoint: Vec::new(), paint_gesture: None, passive_pan: None,
     }))
 }
@@ -1346,6 +1348,7 @@ pub unsafe extern "C" fn ab_android_frame(
             return 0;
         }
         let mut marked = None;
+        if host.roaming.is_some(){host.tour_frame(pane,std::time::Instant::now());}
         if let Some(subject)=host.following {
             if let Some(tile)=host.follow_position(subject) {
                 if let InspectionSubject::Worker(id) = subject { marked = Some((id, tile)); }
@@ -1442,6 +1445,7 @@ pub unsafe extern "C" fn ab_android_action(
             return 0;
         }
         if matches!(action,1|3|4|6) { host.following=None; }
+        if matches!(action,1|3|4|6) || (action==2 && value>0.) {host.roaming=None;}
         if (6..=8).contains(&action) {
             let camera=*host.camera(pane);
             let point=[x,y];
@@ -1551,10 +1555,16 @@ pub unsafe extern "C" fn ab_android_action(
                 1
             }
             11 if value==0. || value==1. => {
+                host.roaming=None;
                 host.ui.observe(value==1.);
                 1
             }
-            12 if value.fract()==0. && value.abs()<=16_777_215. => i32::from(host.navigate(pane,value as i32)),
+            18 if value==1. => i32::from(host.start_roaming(pane)),
+            12 if value.fract()==0. && value.abs()<=16_777_215. => {
+                if !host.navigate(pane,value as i32){return 0;}
+                host.roaming=None;
+                1
+            }
             13 if (0.0..=2.8).contains(&value) => {
                 host.ui.tool_scale((value>0.).then_some(value));
                 1
@@ -1566,6 +1576,7 @@ pub unsafe extern "C" fn ab_android_action(
                     return 0;
                 };
                 host.following = None;
+                host.roaming=None;
                 host.camera(pane).focus(side, pane, tile, Some(7.0));
                 1
             }

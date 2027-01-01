@@ -81,7 +81,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private static final float ZOOM_STEP=1.55f;
     private long nextWatchMs;
     private volatile float toolScale;
-    private static final int OBSERVE=11, NAVIGATE=12, TOOL_SCALE=13;
+    private static final int OBSERVE=11, NAVIGATE=12, TOOL_SCALE=13, ROAM=18;
     private static native int[] terrainPreview(long seed,int index,int side);
     private boolean down, drag, scaled, uiSurface;
     private boolean brushDragEnabled, brushGesture;
@@ -889,7 +889,8 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         }
     };
 
-    private void toggleObservation(){
+    private void toggleObservation(){toggleObservation(false);}
+    private void toggleObservation(boolean guided){
         if(!uiSurface||storagePending||studioOpen||destroyed)return;
         cancelWatchTap();
         stopDrift();
@@ -899,6 +900,8 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         work.post(()->{
             if(!active()||studioOpen||revision!=worldRevision)return;
             if(action(nativeHost,OBSERVE,0,0,hide?1:0)!=1)return;
+            final boolean touring=hide&&guided&&action(nativeHost,ROAM,0,0,1)==1;
+            if(touring)trailResident=0;
             changed();
             ui.post(()->{
                 if(destroyed||revision!=worldRevision)return;
@@ -921,8 +924,10 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                             android.view.View.SYSTEM_UI_FLAG_FULLSCREEN|android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|
                             android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY:android.view.View.SYSTEM_UI_FLAG_VISIBLE);
                 }
-                board.setContentDescription(hide?"Observation mode. Double tap to focus. Tap once to restore controls.":"World map. Drag to pan, pinch to zoom.");
-                if(hide)android.widget.Toast.makeText(this,"Double tap to focus · Tap once for controls",android.widget.Toast.LENGTH_SHORT).show();
+                String hint=touring?"World tour · Play to travel · Drag to take over":
+                    guided?"No subjects yet · Drag to explore":"Double tap to focus · Tap once for controls";
+                board.setContentDescription(hide?hint+". Tap once to restore controls.":"World map. Drag to pan, pinch to zoom.");
+                if(hide)android.widget.Toast.makeText(this,hint,android.widget.Toast.LENGTH_SHORT).show();
             });
         });
     }
@@ -1083,7 +1088,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         if(storagePending||studioOpen||destroyed||!foreground)return;
         new AlertDialog.Builder(this).setTitle("Menu")
             .setItems(new String[]{"Step one tick","Simulation speed",requestedAudio?"Mute sound":"Enable sound","World tools",
-                "Sound level: "+audio.soundLevel().label,"Observe fullscreen","Chronicle","Find & follow","Tool size","The Pantheon"},
+                "Sound level: "+audio.soundLevel().label,"Observe fullscreen","Chronicle","Find & follow","Tool size","The Pantheon","World tour"},
                     (d,index)->{
                         if(index==0)postInput(0,0,0,1);
                         else if(index==1)chooseSimulationSpeed();
@@ -1095,6 +1100,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                         else if(index==7)showDirectory();
                         else if(index==8)chooseToolScale();
                         else if(index==9)showPantheon();
+                        else if(index==10)toggleObservation(true);
                     }).setNegativeButton("Close",null).show();
     }
 
