@@ -179,7 +179,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private static native int action(long host,int operation,float x,float y,float value);
     private static native byte[] snapshot(long host);
     private static native boolean restore(long host,byte[] bytes);
-    private static native byte[] localCheckpoint(long host);
+    private static native byte[] localCheckpoint(long host,byte[] importedJournal);
     private static native boolean prepareLocalCheckpoint(long host,byte[] abj,byte[] payload);
     private static native byte[][] capturePrivate(long host,boolean enroll,long generation);
     private static native boolean preparePrivate(long host,byte[] base,byte[] tail);
@@ -1758,21 +1758,29 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             }
             if(status!=WorldSlots.CheckpointStatus.READY)throw new IOException("Backup shape rejected");
             announce("Validating world backup · existing saves untouched…");
-            // Current world and renderer remain untouched. Even a valid new
-            // candidate is disposed, never committed or used as private cache.
+            // Always replay untrusted bytes. Preserve the resulting state only
+            // after a canonical round trip. Never install it over the live world.
             final long owner=nativeHost;
             final boolean accepted;
+            byte[] replayed=null;
             try {
                 accepted=prepareJournalRestore(owner,bytes);
+                if(accepted&&storageCurrent(epoch,revision,generation)
+                        &&bytes[3]=='F'&&WorldSlots.canUseLocalCache(bytes)){
+                    try { replayed=localCheckpoint(owner,bytes); }
+                    catch(OutOfMemoryError optionalCopy){ /* keep the verified journal */ }
+                }
             } finally {
                 finishLocalCheckpoint(owner,false);
             }
             if(!storageCurrent(epoch,revision,generation))return;
             if(!accepted)throw new IOException("Native replay rejected");
+            final byte[] payload=replayed;
+            final LocalCheckpointStore cache=payload==null?null:checkpointCache();
             publishing=submit(checkpointIo,()->{
                 String result;
                 try{
-                    result=writeFreshWorldBackup(epoch,revision,generation,bytes)
+                    result=writeFreshWorldBackup(epoch,revision,generation,bytes,cache,payload)
                             ?"World backup imported into a new Realm Shelf slot · current world unchanged"
                             :"Import interrupted · choose the backup again";
                 }catch(FreshSlotCleanup failure){
@@ -1801,7 +1809,8 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         ui.post(this::dispatchReturnedDocument);
     }
 
-    private boolean writeFreshWorldBackup(long epoch,long revision,int generation,byte[] bytes)
+    private boolean writeFreshWorldBackup(long epoch,long revision,int generation,byte[] bytes,
+            LocalCheckpointStore cache,byte[] payload)
             throws IOException {
         if(!storageCurrent(epoch,revision,generation))return false;
         final WorldSlots from=slots;
@@ -1827,6 +1836,12 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             stream=null;
             if(!Arrays.equals(from.read(id).bytes,bytes))throw new IOException("Backup readback differs");
             verified=true;
+            // The authoritative journal is now durable. Even a missing key or a
+            // failed optional write must leave the new slot readable by replay.
+            if(cache!=null&&payload!=null){
+                try { cache.write(id,bytes,payload); }
+                catch(OutOfMemoryError|RuntimeException unavailable){ /* best effort */ }
+            }
             return true;
         } finally {
             if(!verified){
@@ -2388,7 +2403,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private byte[] captureCheckpoint(byte[] journal,boolean verifyJournal){
         try{
             if(verifyJournal&&!Arrays.equals(snapshot(nativeHost),journal))return null;
-            return localCheckpoint(nativeHost);
+            return localCheckpoint(nativeHost,null);
         }catch(OutOfMemoryError noRoomForOptionalCopy){
             return null;
         }

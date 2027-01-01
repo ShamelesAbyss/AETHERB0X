@@ -197,18 +197,22 @@ A named local save still commits the regular ABJ file first and verifies it
 by readback. A separate optional cache goes under the application's
 no-backup directory. Its app-only AndroidKeyStore HMAC binds the exact
 canonical slot UUID, the matching ABJ bytes and a bounded native payload.
-Neither the cache nor its authentication key participates in SAF import or
-export. Missing, invalid, interrupted, or stale caches fall back to the
+No cache or authentication key can be imported or exported. Missing, invalid, interrupted, or stale caches fall back to the
 original bounded ABJ replay. The journal action/tick ceiling is unchanged.
 
 ABJ1 and ABJ2 retain their ABC1 frame and ACP1 payload. Frontier ABJF uses
 ABC2. Its HMAC covers the header (including slot, journal digest and lengths)
 and the SHA-256 digest of the complete AFP1 payload, up to 32 MiB. The game
 checks the embedded ABJF and payload before accepting a candidate. A rejected
-cache or unsupported state, such as an active boss encounter, uses replay.
+cache or unsupported state uses replay.
 After successful replay the owner can replace the disposable cache if the
 live journal still matches the slot byte for byte. Imports always validate
-by replay and create a separate slot.
+by replay and create a separate slot. The Frontier import can capture its
+own replay result before disposing of the temporary world. Its journal
+must round-trip byte for byte. Only after the fresh slot commits and reads
+back correctly does the storage worker write an authenticated checkpoint
+for that new UUID. This avoids a second replay on the first local load.
+The current world and its own save slot are never replaced by an import.
 
 Journal and cache writes run on a bounded storage worker separate from
 document providers. Native capture and restore run on the world owner while

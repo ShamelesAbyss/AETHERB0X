@@ -283,14 +283,29 @@ extern "C" JNIEXPORT jboolean JNICALL APP(restore)(JNIEnv* env,jclass,jlong key,
 }
 
 
-extern "C" JNIEXPORT jbyteArray JNICALL APP(localCheckpoint)(JNIEnv* env,jclass,jlong key) {
+extern "C" JNIEXPORT jbyteArray JNICALL APP(localCheckpoint)(JNIEnv* env,jclass,jlong key,jbyteArray imported) {
     auto* h=host(key);
     if (!h || h->gallery_pose>=0 || h->fallback_renderer) return nullptr;
     try {
-        const size_t n=ab_android_prepare_checkpoint(h->world);
+        AppWorld* source=h->world;
+        if(imported) {
+            // Only a completed native replay may seed a NEW slot. Never use the
+            // running world if validation was cancelled or normalized the file.
+            source=h->pending_local.get();
+            const auto len=env->GetArrayLength(imported);
+            if(!source || len<32 || static_cast<size_t>(len)>kMaxJournal)return nullptr;
+            const size_t size=static_cast<size_t>(len);
+            if(ab_android_save(source,nullptr,0)!=size)return nullptr;
+            std::vector<uint8_t> original(size), canonical(size);
+            env->GetByteArrayRegion(imported,0,len,reinterpret_cast<jbyte*>(original.data()));
+            if(env->ExceptionCheck() || std::memcmp(original.data(),"ABJF",4)!=0 ||
+               ab_android_save(source,canonical.data(),size)!=size || original!=canonical)
+                return nullptr;
+        }
+        const size_t n=ab_android_prepare_checkpoint(source);
         if(n<12 || n>kMaxAfp1)return nullptr;
         std::vector<uint8_t> body(n);
-        if(ab_android_take_checkpoint(h->world,body.data(),n)!=n ||
+        if(ab_android_take_checkpoint(source,body.data(),n)!=n ||
            !(validCheckpoint(body.data(),n,true)||validCheckpoint(body.data(),n,false)))return nullptr;
         auto out=env->NewByteArray(static_cast<jsize>(n));
         if(!out)return nullptr;
