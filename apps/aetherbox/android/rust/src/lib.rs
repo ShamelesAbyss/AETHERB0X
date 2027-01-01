@@ -27,6 +27,7 @@ mod everbloom;
 mod field_notes;
 mod roaming;
 mod chart;
+mod corruption;
 mod kinship;
 mod trade_winds;
 #[cfg(test)]
