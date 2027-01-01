@@ -136,6 +136,7 @@ pub(super) fn rendezvous_step(
         || actor.id == leader.worker_id
         || civ.cortex.stable_id(actor.brain) != Ok(u64::from(worker))
         || civ.worker_away(worker)
+        || civ.is_hauling(worker)
         || other_transport(civ, source, worker)
         || !peaceful_and_fed(civ, town)
         || town.food < MIGRATION_FOOD + u16::from(town.residents) * 2

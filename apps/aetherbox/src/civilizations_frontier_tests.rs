@@ -144,6 +144,18 @@ fn settle(side: u16, count: u16, through: u64) -> Civilizations {
     }
     println!("tick {through}, towns {}, workers {}, homes {}, fields {}, lanes {}, gathered {spent}, digest {:016x}",c.towns.len(),c.workers.len(),c.buildings().len(),c.fields().len(),c.lanes().len(),c.state_hash());
     assert!(spent > 0);
+    for job in [Job::Forage, Job::Fell, Job::Quarry] {
+        let counts = c.freight(job).unwrap();
+        let carrying: u64 = c
+            .workers
+            .iter()
+            .filter_map(|w| c.task(w.id))
+            .filter(|a| a.job == job && a.role == CivicRole::Deliver)
+            .map(|a| u64::from(a.units))
+            .sum();
+        assert!(counts.delivered > 0, "{job:?}");
+        assert_eq!(counts.collected, counts.delivered + counts.lost + carrying);
+    }
     c
 }
 
@@ -210,4 +222,105 @@ fn a_void_around_a_town_never_becomes_free_housing() {
     assert_eq!(c.towns[0].wood, 80);
     assert_eq!(c.towns[0].stone, 80);
     assert!(c.construction(1).is_none() && c.fields().is_empty());
+}
+
+#[test]
+fn an_isolated_hall_without_food_really_loses_its_people() {
+    let mut c = Civilizations::new_with_frontier(7, 32, Ruleset::V020, true);
+    let barren = |_, _| {
+        Some(EntropyCell {
+            material: EntropyMaterial::Sand,
+            ..Default::default()
+        })
+    };
+    c.found(Culture::Verdant, 16, 16, barren).unwrap();
+    for tick in 1..=40 {
+        c.step(tick, barren);
+    }
+    assert_eq!((c.towns[0].food, c.towns[0].hungry_ticks), (0, 16));
+    assert!(c.workers.iter().all(|w| w.hp < 100));
+    for tick in 41..=112 {
+        c.step(tick, barren);
+    }
+    assert!(c.workers.is_empty() && c.fields().is_empty());
+    assert_eq!(c.population(1), 0);
+    assert_eq!(c.freight(Job::Forage).unwrap(), CivicFreight::default());
+}
+
+#[test]
+fn a_harvest_has_one_owner_until_physical_delivery_or_loss() {
+    use std::cell::Cell;
+    for death in [false, true] {
+        let mut c = Civilizations::new_with_frontier(17, 32, Ruleset::V020, true);
+        let stock = Cell::new(15u16);
+        let ground = |x, y| {
+            Some(EntropyCell {
+                material: EntropyMaterial::Soil,
+                vegetation_mu: if (x, y) == (18, 16) { stock.get() } else { 0 },
+                ..Default::default()
+            })
+        };
+        c.found(Culture::Verdant, 16, 16, ground).unwrap();
+        let gather = |x, y, job, want: u16| {
+            assert_eq!((x, y, job), (18, 16, Job::Forage));
+            let debit = want.min(stock.get() / 5);
+            stock.set(stock.get() - 5 * debit);
+            debit
+        };
+        for tick in 1..=3 {
+            c.step_measured(tick, ground, |_| Default::default(), gather);
+        }
+        assert_eq!(stock.get(), 0);
+        assert_eq!(c.towns[0].food, 18);
+        let carrier = c.workers.iter().position(|w| c.is_hauling(w.id)).unwrap();
+        let worker = c.workers[carrier];
+        assert_eq!((worker.x, worker.y), (18, 16));
+        assert_eq!(
+            c.task(worker.id),
+            Some(CivicTask {
+                role: CivicRole::Deliver,
+                job: Job::Forage,
+                target: (16, 16),
+                units: 3
+            })
+        );
+        let digest = c.state_hash();
+        c.frontier
+            .as_mut()
+            .unwrap()
+            .tasks
+            .get_mut(&worker.id)
+            .unwrap()
+            .units = 2;
+        assert_ne!(digest, c.state_hash());
+        c.frontier
+            .as_mut()
+            .unwrap()
+            .tasks
+            .get_mut(&worker.id)
+            .unwrap()
+            .units = 3;
+        if death {
+            c.workers[carrier].hp = 0;
+        }
+        c.step_measured(4, ground, |_| Default::default(), gather);
+        assert_eq!(c.towns[0].food, 18);
+        if !death {
+            assert_eq!((c.workers[carrier].x, c.workers[carrier].y), (17, 16));
+            assert!(c.is_hauling(worker.id));
+        }
+        c.step_measured(5, ground, |_| Default::default(), gather);
+        assert!(!c.is_hauling(worker.id));
+        assert_eq!(c.towns[0].food, if death { 18 } else { 21 });
+        assert_eq!(
+            c.freight(Job::Forage),
+            Some(CivicFreight {
+                collected: 3,
+                delivered: if death { 0 } else { 3 },
+                lost: if death { 3 } else { 0 }
+            })
+        );
+        c.step_measured(6, ground, |_| Default::default(), gather);
+        assert_eq!(c.towns[0].food, if death { 18 } else { 21 });
+    }
 }
