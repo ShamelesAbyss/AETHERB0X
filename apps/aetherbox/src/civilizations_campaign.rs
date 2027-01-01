@@ -106,7 +106,7 @@ impl Civilizations {
             let pressure=t.culture.territorial_pressure();
             if self.grievances[i][j]<pressure.grievance_trigger || t.residents<8 || other.residents<3 || u16::from(t.residents)*2<u16::from(other.residents){continue;}
             let Some(ruler)=self.leader(t.id).map(|v|v.worker_id)else{continue};
-            let mut ready:Vec<_>=self.workers.iter().filter(|w|w.town==t.id && w.hp>=70 && w.id!=ruler && !self.worker_away(w.id)).collect();
+            let mut ready:Vec<_>=self.workers.iter().filter(|w|w.town==t.id && w.hp>=70 && w.id!=ruler && !self.worker_away(w.id) && !self.is_hauling(w.id)).collect();
             ready.sort_by_key(|w|(w.job!=Job::Patrol,distance((w.x,w.y),(t.x,t.y)),w.id));
             let roster:Vec<_>=ready.into_iter().take(usize::from(t.residents)/4).map(|w|w.id).collect();
             if roster.len()<2{continue;}

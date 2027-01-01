@@ -7,7 +7,8 @@ pub(super) fn summary(world:&World)->String {
     let civ=world.civilizations();
     let live:Vec<_>=civ.towns().iter().filter(|t|t.residents>0).collect();
     let capitals:BTreeSet<_>=live.iter().map(|t|world.capital_of(t.id)).collect();
-    let (births,losses,contacts,trades,declarations)=world.civic_totals();
+    let (births,losses,_,trades,declarations)=world.civic_totals();
+    let contacts=civ.known_pairs();
     let mut wars=0;
     for (i,a) in live.iter().enumerate(){
         for b in &live[i+1..]{
@@ -61,7 +62,8 @@ mod tests {
                 }
                 let w=&host.world;
                 let c=w.civilizations();
-                let (_,_,contacts,_,wars)=w.civic_totals();
+                let (_,_,_,_,wars)=w.civic_totals();
+                let contacts=c.known_pairs();
                 let strikes=c.events().any(|e|e.kind==aetherbox::civilizations::EventKind::Strike);
                 let counts=[c.towns().iter().filter(|t|t.residents>0).count(),c.workers().len(),c.voyages().len()];
                 for (a,b) in peak.iter_mut().zip(counts){*a=(*a).max(b);}
@@ -69,8 +71,14 @@ mod tests {
                 for (a,b) in first.iter_mut().zip([house,c.towns().len()>initial,contacts>0,wars>0,strikes,w.migration_status().is_some()]){
                     if b && *a==0 && tick!=0{*a=tick;}
                 }
-                if tick%64==0 || tick==limit{
+                if tick%64==0 || tick==limit || c.campaigns().iter().any(|a|a.ordered==tick || a.first_contact==Some(tick)){
                     writeln!(report,"seed={seed} terrain={preset} {}",summary(w)).unwrap();
+                }
+                if seed==9181 {
+                    for a in c.campaigns(){
+                        let positions:Vec<_>=c.workers().iter().filter(|v|a.roster.contains(&v.id)).map(|v|(v.id,v.x,v.y,v.hp)).collect();
+                        writeln!(report,"column tick={tick} {}->{} ruler={} cause={:?} {:?} food={} citizens={positions:?} strike={:?}",a.origin,a.target,a.ruler,a.cause,a.phase,a.food,a.first_contact).unwrap();
+                    }
                 }
                 if seed==9181 && tick==0 {fs::write(dir.join("baseline.abj"),host.journal.encode()).unwrap();}
                 if tick>0 && probe==0 && (strikes||w.migration_status().is_some()||tick==limit) && seed==9181{
