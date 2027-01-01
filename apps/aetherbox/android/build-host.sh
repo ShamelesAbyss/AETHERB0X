@@ -40,7 +40,7 @@ mapfile -d '' classes < <(find "$out/classes" -type f -name '*.class' -print0)
 "$tools/llvm-readelf" -lW "$out/libaetherbox_android.so" | awk '/LOAD/ {seen=1; print; if ($NF!="0x4000") fail=1} END {exit (!seen || fail)}'
 exports=$("$tools/llvm-nm" --dynamic --defined-only "$out/libaetherbox_android.so" | grep ' Java_com_shamelessabyss_aetherbox_')
 printf '%s\n' "$exports"
-[[ $(printf '%s\n' "$exports" | wc -l) -eq 29 ]] || { echo "Unexpected AETHERB0X JNI export count (expected 29)" >&2; exit 1; }
+[[ $(printf '%s\n' "$exports" | wc -l) -eq 31 ]] || { echo "Unexpected AETHERB0X JNI export count (expected 31)" >&2; exit 1; }
 grep -q '_WorldActivity_inspectorReport$' <<< "$exports"
 grep -q '_WorldActivity_surveyReport$' <<< "$exports"
 grep -q '_WorldActivity_specimenStudio$' <<< "$exports"

@@ -71,6 +71,15 @@ frames and mixed generations, preserved the original portable slot and
 continued through 8195 commands at one tick. The original ABJ tick and
 command budgets remain in force on ordinary imports.
 
+The clock endurance run advanced a 64 × 64 Wasteland, seed 33, from
+zero through tick 65541. It reached the old cutoff at 65536, crossed it,
+accepted a rain command, compacted again, reopened and advanced with
+exact continuation. Every 8192 ticks and again at 65537 through 65540
+the test compared canonical bytes, inhabitants and civic hash before
+installing the cold owner. Sampled bases used 234978 to 235170 bytes,
+with 52-byte tails. The complete run took 118.82 seconds on this host.
+This was an unpopulated clock test, separate from the developed world.
+
 ## Reproduction
 
 Run these commands from the game crate. For the developed-world run,

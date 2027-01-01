@@ -66,6 +66,7 @@ pub unsafe extern "C" fn ab_android_preview(seed:u64,index:u32,side:u32,out:*mut
 }
 mod paint_gesture;
 mod survey_worker;
+mod rolling_abi;
 #[cfg(test)]
 mod siltweave_abi;
 #[cfg(test)]
@@ -450,13 +451,17 @@ pub unsafe extern "C" fn ab_android_reopen_local(
         if world.is_frontier() != frontier || journal.encode() != journal_bytes {
             return ptr::null_mut();
         }
-        let Some(atlas) = board_atlas(world.seed()) else { return ptr::null_mut(); };
-        Box::into_raw(Box::new(Host {
-            owner: thread::current().id(), world, atlas, ui: WorldUi::compact(), journal,
-            camera: None, following: None, inspected: None, selected_creature: None, auxiliary_watch: None, prepared_export: Vec::new(),
-            prepared_checkpoint: Vec::new(), paint_gesture: None, passive_pan: None,
-        }))
+        restored_host(journal,world)
     })
+}
+
+fn restored_host(journal: Journal, world: World) -> *mut Host {
+    let Some(atlas) = board_atlas(world.seed()) else { return ptr::null_mut(); };
+    Box::into_raw(Box::new(Host {
+        owner: thread::current().id(), world, atlas, ui: WorldUi::compact(), journal,
+        camera: None, following: None, inspected: None, selected_creature: None, auxiliary_watch: None, prepared_export: Vec::new(),
+        prepared_checkpoint: Vec::new(), paint_gesture: None, passive_pan: None,
+    }))
 }
 
 /// # Safety
