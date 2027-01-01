@@ -91,6 +91,7 @@ pub mod siltweave;
 pub mod tide_call;
 pub mod tornado_art;
 pub mod tornadoes;
+pub mod trade_winds;
 pub mod trait_book;
 pub mod trait_cards;
 mod valley_farms;
