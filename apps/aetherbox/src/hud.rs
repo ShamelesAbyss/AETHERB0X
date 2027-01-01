@@ -2792,6 +2792,11 @@ impl Hud {
             .map_or(f32::from(pane[1]), |layout| f32::from(layout.backing.y))
     }
 
+    pub(crate) fn backing_bounds(self, pane: [u16; 2]) -> Option<[u16; 4]> {
+        let Rect { x, y, w, h } = self.layout(pane)?.backing;
+        Some([x, y, x + w, y + h])
+    }
+
     /// Conservative clipping against the exact visible backing bounds.
     /// A segment touching the panel edge is blocked, including corner grazes.
     pub(crate) fn intersects_segment(self, pane: [u16; 2], a: [f32; 2], b: [f32; 2]) -> bool {

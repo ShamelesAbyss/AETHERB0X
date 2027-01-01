@@ -10,11 +10,13 @@ use aetherbox::{
 #[derive(Default)]
 pub(super) struct Atlas {
     lens: [f32; 4],
+    pane: [u16; 2],
     pub seat: u32,
 }
 
 impl Atlas {
     pub fn project(&mut self, camera: Camera, pane: [u16; 2]) {
+        self.pane = pane;
         let [x, y] = camera.origin(pane);
         let p = camera.pitch();
         self.lens = [
@@ -24,13 +26,16 @@ impl Atlas {
             p / pane[1] as f32,
         ];
     }
-    pub fn lens(&self, w: &World) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(28);
+    pub fn lens(&self, w: &World, ui: &aetherbox::presentation::WorldUi) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(44);
         for f in self.lens {
             bytes.extend(f.to_le_bytes());
         }
         bytes.extend(w.tick().to_le_bytes());
         bytes.extend(u32::from(w.side()).to_le_bytes());
+        for f in ui.dock_bounds(self.pane) {
+            bytes.extend(f.to_le_bytes());
+        }
         bytes
     }
 }
@@ -47,6 +52,37 @@ fn text(buf: &mut Vec<u8>, s: &str) {
 
 fn crown(w: &World, id: u32) -> u32 {
     w.capital_of(w.protector_of(id).unwrap_or(id))
+}
+
+/// BIO1 is a private, read-only map observation. Only the Biomes lens pays for
+/// a full survey. Use the live renderer's classification, including unclaimed
+/// cells and terrain changed by the player while time is stopped.
+pub(super) fn biomes(w: &World) -> Option<Vec<u8>> {
+    use aetherbox::studio::StudioFrame as Frame;
+
+    let side = w.side();
+    let mut buf = Vec::with_capacity(16 + usize::from(side).pow(2));
+    buf.extend(*b"BIO1");
+    buf.extend(u32::from(side).to_le_bytes());
+    buf.extend(w.tick().to_le_bytes());
+    for y in 0..side {
+        for x in 0..side {
+            // Stable wire values shared with SurfaceChart, independent of atlas order.
+            buf.push(match Frame::terrain(&w.cell(x, y)?) {
+                Frame::DeepWater => 0,
+                Frame::Shallows => 1,
+                Frame::Sand => 2,
+                Frame::Meadow => 3,
+                Frame::Woodland => 4,
+                Frame::Stone => 5,
+                Frame::Snow => 6,
+                Frame::Ash => 7,
+                Frame::Lava => 8,
+                _ => return None,
+            });
+        }
+    }
+    Some(buf)
 }
 
 fn ties(w: &World, seat: u32, id: u32) -> u32 {

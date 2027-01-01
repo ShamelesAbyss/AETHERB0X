@@ -155,9 +155,21 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     };
     private DominionView chart;
     private LinearLayout mapBar;
-    private Button mapButton;
+    private Button mapButton,legendButton;
     private long lastSurvey=-1, surveyedRevision=-1, nextSurvey;
-    private int surveyedSeat=-1;
+    private long surveyedReceipts=-1;
+    private int surveyedSeat=-1,surveyedKind=-1;
+
+    private void updateLegend(){
+        legendButton.setVisibility(chart.surfaceLayer()?android.view.View.VISIBLE:android.view.View.GONE);
+        if(chart.surfaceLayer()){
+            String title=chart.legendTitle();
+            if(!title.contentEquals(legendButton.getText())){
+                legendButton.setText(title);
+                legendButton.setContentDescription("Biome legend · "+title);
+            }
+        }
+    }
 
     private void surveyMap() {
         if (chart==null || !chart.enabled() || studioOpen || !active())return;
@@ -165,22 +177,29 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         int seat=chart.seat;
         if (revision!=surveyedRevision)seat=0;
         byte[] lens=prepareExport(nativeHost,17);
-        if(lens==null||lens.length!=28)return;
+        if(lens==null||lens.length!=44)return;
         long tick=java.nio.ByteBuffer.wrap(lens).order(java.nio.ByteOrder.LITTLE_ENDIAN).getLong(16);
         long now=SystemClock.uptimeMillis();
-        boolean forced=chart.refresh.getAndSet(false)||seat!=surveyedSeat||revision!=surveyedRevision;
+        int kind=chart.exportKind();
+        boolean forced=chart.refresh.getAndSet(false)||seat!=surveyedSeat||revision!=surveyedRevision
+            ||kind!=surveyedKind||surveyedReceipts!=gameplayReceipts;
         boolean sample=forced||(tick!=lastSurvey&&now>=nextSurvey);
-        if(forced&&action(nativeHost,20,0,0,seat)!=1){
+        if(forced&&kind==16&&action(nativeHost,20,0,0,seat)!=1){
             action(nativeHost,20,0,0,0);
         }
-        byte[] survey=sample?prepareExport(nativeHost,16):null;
+        byte[] survey=sample?prepareExport(nativeHost,kind):null;
         if(sample){
             nextSurvey=now+550;
-            if(survey!=null){lastSurvey=tick;surveyedRevision=revision;surveyedSeat=seat;}
+            if(survey!=null){
+                lastSurvey=tick;surveyedRevision=revision;surveyedSeat=seat;
+                surveyedKind=kind;surveyedReceipts=gameplayReceipts;
+            }
         }
         ui.post(()->{
-            if(!destroyed&&revision==worldRevision&&chart.enabled()&&!studioOpen)
+            if(!destroyed&&revision==worldRevision&&chart.enabled()&&!studioOpen&&kind==chart.exportKind()){
                 chart.accept(revision,lens,survey);
+                if(sample)updateLegend();
+            }
         });
     }
 
@@ -511,6 +530,8 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         mapBar=new LinearLayout(this);
         mapBar.setGravity(Gravity.CENTER_VERTICAL);
         mapBar.addView(status,new LinearLayout.LayoutParams(0,-2,1f));
+        legendButton=button(mapBar,"Legend","Biome legend",false,()->chart.showLegend());
+        legendButton.setLayoutParams(new LinearLayout.LayoutParams(dp(88),dp(46)));
         mapButton=button(mapBar,"Map","Map modes and borders",true,()->chart.choose());
         mapButton.setLayoutParams(new LinearLayout.LayoutParams(dp(76),dp(46)));
         root.addView(mapBar,new LinearLayout.LayoutParams(-1,-2));
@@ -518,8 +539,9 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         board.setContentDescription("World map. Drag to pan, pinch to zoom. Tap the game toolbar to choose powers.");
         android.widget.FrameLayout viewport=new android.widget.FrameLayout(this);
         viewport.addView(board,new android.widget.FrameLayout.LayoutParams(-1,-1));
-        chart=new DominionView(this,()->work.post(()->{if(active())changed();}),
+        chart=new DominionView(this,()->{updateLegend();work.post(()->{if(active())changed();});},
                 (town,name,revision)->navigate(town,name,revision));
+        updateLegend();
         viewport.addView(chart,new android.widget.FrameLayout.LayoutParams(-1,-1));
         root.addView(viewport,new LinearLayout.LayoutParams(-1,0,1f));
         simRow=controlRail(root);
@@ -1370,6 +1392,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             if(destroyed)return;
             simRow.setVisibility(open?android.view.View.GONE:android.view.View.VISIBLE);
             mapButton.setEnabled(!open);
+            legendButton.setEnabled(!open);
             chart.setVisibility(open||observing?android.view.View.GONE:android.view.View.VISIBLE);
             studioRow.setVisibility(open?android.view.View.VISIBLE:android.view.View.GONE);
             studioPoseButton.setText("Pose · "+SPECIMEN_POSES[pose]);
