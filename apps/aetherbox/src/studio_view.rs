@@ -34,15 +34,15 @@ pub struct StudioOverlay {
 }
 
 #[derive(Clone, Copy)]
-struct Drawing {
-    bounds: [f32; 4],
-    uv: [f32; 4],
-    color: [f32; 4],
+pub(crate) struct Drawing {
+    pub bounds: [f32; 4],
+    pub uv: [f32; 4],
+    pub color: [f32; 4],
 }
 impl Drawing {
     /// Clip positions and UVs together. Reversing U correctly reflects a
     /// sprite and a clipped texture remains a crop, never a stretch.
-    fn clipped(self, pane: [u16; 2]) -> Option<LumenQuadInstance> {
+    pub(crate) fn clipped(self, pane: [u16; 2]) -> Option<LumenQuadInstance> {
         let [l, t, r, b] = self.bounds;
         let [ul, vt, ur, vb] = self.uv;
         let x0 = l.max(0.);
@@ -416,6 +416,7 @@ pub fn build_studio_frame(
         studio,
         GroundDetail {
             streets: None,
+            garden: None,
             tide: None,
             relief: true,
             paths: None,
@@ -428,6 +429,7 @@ pub fn build_studio_frame(
 
 pub(crate) struct GroundDetail<'a> {
     pub streets: Option<&'a crate::presentation::settlement::Streets>,
+    pub garden: Option<crate::presentation::bloom::Garden<'a>>,
     pub tide: Option<Tide>,
     pub relief: bool,
     pub paths: Option<&'a crate::road_traffic::RoadTraffic>,
@@ -685,15 +687,15 @@ pub(crate) fn build_studio_frame_with_relief(
         });
         sprites.truncate(quota);
     }
-    let left = quota - sprites.len();
-    flora.truncate(left);
+    let remaining = quota - sprites.len();
+    flora.truncate(remaining);
     flora.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     sprites.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     // Flatten the actual atlas silhouette about its foot, retaining the
     // clipped UV span. Shadows only consume spare sprite slots. In particular
     // a crowded settlement can never discard a person to admit a shadow.
     if detail.relief && detail.tide.is_some() && pitch >= 15.0 {
-        let mut budget = (left - flora.len()).min(if frontier { 512 } else { 160 });
+        let mut budget = (remaining - flora.len()).min(if frontier { 512 } else { 160 });
         let mut feet_in_shadow = std::collections::BTreeSet::new();
         for &(feet, id, q) in sprites.iter().chain(&flora) {
             if budget == 0 {
@@ -723,8 +725,18 @@ pub(crate) fn build_studio_frame_with_relief(
             }
         }
     }
-    // Keep the interactive inhabitants readable even at the foot of a canopy.
+    // Fund both layers only from spare slots, after people and their shadows.
+    let garden = match (detail.garden, detail.streets) {
+        (Some(garden), Some(streets)) if stride == 1 && detail.relief => {
+            let spare = 12_550usize.saturating_sub(ground.len() + flora.len() + sprites.len());
+            garden.draw(streets, [left, top, right, bottom], spare, |x, y| grid.get(x, y))
+        }
+        _ => Default::default(),
+    };
+    ground.extend(garden.rooted);
     ground.extend(flora.into_iter().map(|(_, _, q)| q));
+    // Keep the interactive inhabitants readable even at the foot of a canopy.
+    ground.extend(garden.airborne);
     let mut fittings = 700;
     let mut standards = Vec::new();
     // Soldiers cross roads and courtyards. At city scale they should stay
@@ -922,6 +934,7 @@ mod native_silt_bank_tests {
                 Some(&atlas),
                 GroundDetail {
                     streets: None,
+                    garden: None,
                     tide: None,
                     relief: enabled,
                     paths: None,

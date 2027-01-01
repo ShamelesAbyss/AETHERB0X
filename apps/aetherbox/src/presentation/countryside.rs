@@ -111,10 +111,10 @@ pub(crate) fn detail(
         }
         F::Stone if odds < 6400 => (F::Scree, 0.81 + 0.63 * scatter),
         F::Sand if pitch > 18. && c.vegetation_mu > 0 && odds < 6500 => (F::DuneGrass, 0.89),
-        F::Meadow if pitch > 12. && c.vegetation_mu > 0 && odds < 8000 => (
-            if h % 4 == 0 { F::Bloom } else { F::Tuft },
-            0.55 + scatter * 0.58 + breeze,
-        ),
+        F::Meadow if pitch > 12. && c.vegetation_mu > 0 && odds < 5500 => {
+            tint = [0.65, 0.97, 0.68, 0.9];
+            (F::DuneGrass, 0.55 + scatter * 0.58 + breeze)
+        }
         F::Shallows if wet_ground(&c) && pitch > 9. && odds < 28000 => {
             tint = [0.69, 0.96, 1., 0.54 + breeze * 4.];
             (F::Ripple, 0.68)
