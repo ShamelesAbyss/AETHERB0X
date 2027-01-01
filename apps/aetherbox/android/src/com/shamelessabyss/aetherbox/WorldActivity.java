@@ -569,9 +569,11 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         work.post(()->{
             if(destroyed)return;
             choreographer=Choreographer.getInstance();
-            nativeHost=create(9181,0x709);
+            // Fresh sessions use the same sovereign Watershed as the picker.
+            // The restore path always takes its rules from the saved journal.
+            nativeHost=create(9181,0x2709);
             boolean living=nativeHost!=0;
-            if(!living)nativeHost=create(4507,0x500);
+            if(!living)nativeHost=create(4507,0x2500);
             try {
                 slots=new WorldSlots(getFilesDir());
                 announce(nativeHost==0?"Rust world or procedural atlas unavailable":

@@ -68,6 +68,8 @@ final class DominionView extends View {
         mode=prefs.getInt("layer",AUTO);
         if(mode<0||mode>=MODES.length)mode=AUTO;
         options=prefs.getInt("options",NAMES|EDGES|POP|ARMIES|TREATIES|DEST);
+        setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
+        setContentDescription("Political map. Choose Map for display modes and a list of courts.");
         opacity=prefs.getInt("opacity",33);
         paint.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
         setWillNotDraw(false);
@@ -298,7 +300,9 @@ final class DominionView extends View {
             if(!(mode==CITIES||zoom>6||t.court()||mode==STORES||mode==PEOPLE))continue;
             boolean realm=t.court()&&mode!=CITIES;
             String label=(t.court()?"♛ ":"")+t.name;
-            if(mode==SPECIES)label+=" · "+t.species();
+            if(mode==SPECIES)label+=" · "+t.species()+(has(POP)?" · "+t.people:"");
+            else if((mode==AUTO||mode==KINGDOMS)&&realm&&map.courts.size()<=6&&getWidth()>=px(340))
+                label+=" · "+t.species()+(has(POP)?" · "+t.subjects:"");
             else if(mode==CULTURE)label+=" · "+t.tradition;
             else if(mode==STORES)label+=" · "+t.food;
             else if(mode==DIPLOMACY&&has(TREATIES)&&seat>0)label+=" · "+DominionChart.TIES[t.tie];
@@ -384,7 +388,7 @@ final class DominionView extends View {
                 +(king.ruler.isEmpty()?"":"\nRuled by "+king.ruler),PAPER,16));
         }
         p.addView(paragraph(t.name+" · "+t.tradition,0xff99dcc8,15));
-        p.addView(paragraph(t.people+" residents · "+t.homes+" homes\n"+t.food+" food in store"
+        p.addView(paragraph(t.people+" residents · "+t.homes+(t.homes==1?" home":" homes")+"\n"+t.food+" food in store"
             +(t.hungry>0?" · Hunger":"")+"\n"+t.area+" land tiles"
             +(t.disputed>0?" · "+t.disputed+" disputed":"")+(t.occupied>0?" · Occupied":""),PAPER,15));
         StringBuilder peoples=new StringBuilder();
@@ -412,6 +416,12 @@ final class DominionView extends View {
         p.addView(paragraph("Choose a flag to open its court. Stripes mark disputed or occupied land.",PAPER,14));
         final AlertDialog dialog=new AlertDialog.Builder(getContext()).setView(sheet(p))
             .setNegativeButton("Close",null).setNeutralButton("Display",(a,b)->settings()).create();
+        if(map!=null&&enabled()&&!map.courts.isEmpty()){
+            TextView all=paragraph("♛   Royal courts · "+map.courts.size(),GOLD,16);
+            all.setGravity(Gravity.CENTER_VERTICAL);all.setMinHeight(px(48));
+            all.setOnClickListener(v->{dialog.dismiss();listCourts();});
+            p.addView(all);
+        }
         for(int i=0;i<MODES.length;i++){
             final int choice=i;
             TextView cell=paragraph((i==mode?"◆  ":"    ")+MODES[i]+(KEY[i].isEmpty()?"":"\n     "+KEY[i]),
@@ -423,6 +433,24 @@ final class DominionView extends View {
         }
         dialog.show();
     }
+    private void listCourts(){
+        if(map==null)return;
+        final long epoch=revision;
+        ArrayList<Town> courts=new ArrayList<>(map.courts.values());
+        Collections.sort(courts,(a,b)->Integer.compare(b.subjects,a.subjects));
+        String[] labels=new String[courts.size()];
+        for(int i=0;i<courts.size();i++){
+            Town t=courts.get(i);
+            labels[i]=t.name+" · "+t.species()+" · "+t.subjects;
+        }
+        new AlertDialog.Builder(getContext()).setTitle("Royal courts")
+            .setItems(labels,(dialog,i)->{
+                if(epoch!=revision||map==null)return;
+                Town court=map.courts.get(courts.get(i).id);
+                if(court!=null)detail(court,null);
+            }).setNegativeButton("Close",null).show();
+    }
+
     private void settings(){
         LinearLayout p=panel();
         TextView title=paragraph("Territory tint · "+opacity+"%",GOLD,17);
@@ -446,6 +474,10 @@ final class DominionView extends View {
             p.addView(check);
         }
         p.addView(paragraph("Gold hatching · disputed land\nViolet hatching · occupation\n↑ or ↓ · change in settlements\n! · hunger",GOLD,14));
+        for(int i=0;i<DominionChart.TIES.length;i++){
+            TextView tie=paragraph("◆   "+DominionChart.TIES[i],has(SAFE_COLORS)?SAFE[i]:TIES[i],14);
+            p.addView(tie);
+        }
         new AlertDialog.Builder(getContext()).setView(sheet(p)).setPositiveButton("Done",null)
             .setNegativeButton("Map",(a,i)->choose()).show();
     }
