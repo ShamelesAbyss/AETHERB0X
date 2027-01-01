@@ -450,9 +450,9 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         work.post(()->{
             if(destroyed)return;
             choreographer=Choreographer.getInstance();
-            nativeHost=create(9181,0x309);
+            nativeHost=create(9181,0x709);
             boolean living=nativeHost!=0;
-            if(!living)nativeHost=create(4507,0|0x100);
+            if(!living)nativeHost=create(4507,0x500);
             try {
                 slots=new WorldSlots(getFilesDir());
                 announce(nativeHost==0?"Rust world or procedural atlas unavailable":
@@ -1726,14 +1726,14 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         form.addView(presets);
         final Spinner sizes=new Spinner(this);
         sizes.setContentDescription("World size");
-        final int[] sides={0,64,96,128};
+        final int[] sides={0,64,96,128,256};
         ArrayAdapter<String> sizeItems=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,
-                new String[]{"Automatic size","Standard · 64 × 64","Expanded · 96 × 96","Wide · 128 × 128"});
+                new String[]{"Automatic size","Standard · 64 × 64","Expanded · 96 × 96","Wide · 128 × 128","Frontier · 256 × 256"});
         sizeItems.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         sizes.setAdapter(sizeItems);
         form.addView(sizes);
         final CheckBox arrivals=new CheckBox(this);
-        arrivals.setText("First Light · settlements & wildlife");
+        arrivals.setText("Living World · towns and wildlife");
         arrivals.setChecked(true);
         form.addView(arrivals);
         final TextView sizeNote=new TextView(this);
@@ -1759,13 +1759,15 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 ui.removeCallbacks(refresh);
                 preview.setImageDrawable(null);
                 boolean river=presets.getSelectedItemPosition()==6;
-                arrivals.setVisibility(river?android.view.View.VISIBLE:android.view.View.GONE);
+                arrivals.setVisibility(android.view.View.VISIBLE);
                 arrivals.setEnabled(!ecology.isChecked()&&!legacyRules.isChecked());
                 ecologyNote.setVisibility(ecology.isChecked()?android.view.View.VISIBLE:android.view.View.GONE);
                 int n=side();
-                int years=67108864/(n*n*32);
+                boolean frontier=!legacyRules.isChecked();
+                int years=Math.min(2048,(frontier?536870912:67108864)/(n*n*32));
                 sizeNote.setText(n+" × "+n+" tiles  ·  "+years+" civic years of replay"+
-                    (river&&arrivals.isEnabled()&&arrivals.isChecked()?"\nRival settlements start near food and water. Councils can send settlers.":""));
+                    (arrivals.isEnabled()&&arrivals.isChecked()?"\nCouncils can build, trade and settle.":"\nEmpty sandbox · place your own founders.")+
+                    (n==256?"\nLarge worlds take longer to run and reopen.":""));
                 if(open)ui.postDelayed(refresh,180);
             }
             int side(){
@@ -1802,7 +1804,10 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         sizes.setOnItemSelectedListener(generator);
         seed.addTextChangedListener(generator);
         ecology.setOnCheckedChangeListener((b,on)->generator.invalidate());
-        legacyRules.setOnCheckedChangeListener((b,on)->generator.invalidate());
+        legacyRules.setOnCheckedChangeListener((b,on)->{
+            if(on&&generator.side()==256)sizes.setSelection(3);
+            generator.invalidate();
+        });
         arrivals.setOnCheckedChangeListener((b,on)->generator.invalidate());
         generator.invalidate();
         final android.widget.ScrollView scroll=new android.widget.ScrollView(this);
@@ -1819,11 +1824,15 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             final int preset=presets.getSelectedItemPosition();
             // Android selector 6 is the legacy Harbor Pact shortcut.
             final int selector=preset==6?9:preset;
-            final boolean settle=preset==6&&arrivals.isEnabled()&&arrivals.isChecked();
-            final int encodedPreset=selector|(legacyRules.isChecked()?0:0x100)|(settle?0x200:0);
+            final boolean settle=arrivals.isEnabled()&&arrivals.isChecked();
+            final int encodedPreset=selector|(legacyRules.isChecked()?0:0x500)|(settle?0x200:0);
             final boolean mass=ecology.isChecked();
             final int choice=sizes.getSelectedItemPosition();
             final int side=choice<=0?(mass?96:64):sides[choice];
+            if(legacyRules.isChecked()&&side==256){
+                sizeNote.setText("Choose 128 × 128 or smaller for legacy rules.");
+                return;
+            }
             final int generation=requestedGeneration;
             if(queueStorage(()->{
                 announce("Creating "+WorldSlots.PRESETS[preset]+"…");

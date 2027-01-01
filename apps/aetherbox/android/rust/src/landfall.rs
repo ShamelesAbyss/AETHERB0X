@@ -29,7 +29,8 @@ pub(super) fn settle(world: &mut World, journal: &mut Journal) -> bool {
     }
     sites.sort_unstable_by(|a,b| b.cmp(a));
     let mut homes: Vec<(u16,u16)> = Vec::new();
-    for culture in [Culture::Verdant, Culture::Stonekin, Culture::Emberborn] {
+    let peoples = [Culture::Verdant, Culture::Stonekin, Culture::Emberborn, Culture::Dawnfolk];
+    for &culture in peoples.iter().take(if world.is_frontier(){4}else{3}) {
         let best = sites.iter().filter(|&&(_,x,y)| homes.iter()
             .all(|&(i,j)| x.abs_diff(i)+y.abs_diff(j)>=6))
             .max_by_key(|&&(s,x,y)| {

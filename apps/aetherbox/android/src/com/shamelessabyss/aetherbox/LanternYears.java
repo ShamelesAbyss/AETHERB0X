@@ -13,10 +13,10 @@ import java.util.List;
 final class LanternYears {
     final List<PatternAtlas.Town> towns = new ArrayList<>();
     final List<Memory> changes = new ArrayList<>();
-    final int[] present = new int[13];
+    final int[] present = new int[256];
     final boolean truncated;
     final Person root;
-    private final int[] now = new int[13];
+    private final int[] now = new int[256];
     private int step;
 
     LanternYears(FamilyBook book, PatternAtlas atlas) {

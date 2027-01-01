@@ -249,10 +249,12 @@ public final class PlayerJourney extends Instrumentation {
             ByteBuffer b=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
             if(b.getLong(4)!=seed)continue;
             check(found==null,"Ambiguous test slot");
-            check(b.getInt(0)==0x384a4241, "Expected ABJ8"); // A B J 8
+            boolean frontier=seed==9181;
+            check(b.getInt(0)==(frontier?0x464a4241:0x384a4241)
+                    &&(bytes[15]&255)==(frontier?129:1),"Wrong simulation rules in save");
             check(b.getShort(12)==64,"Unexpected world side");
             int commands=b.getInt(24);
-            check(commands>0 && bytes.length==32+commands*32,"Incorrect ABJ8 size");
+            check(commands>0 && bytes.length==32+commands*32,"Incorrect journal size");
             CRC32 crc=new CRC32();crc.update(bytes,0,bytes.length-4);
             check(b.getInt(bytes.length-4)==(int)crc.getValue(),"Save CRC mismatch");
             long tick=b.getLong(16);

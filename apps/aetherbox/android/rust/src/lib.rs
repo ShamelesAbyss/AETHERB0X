@@ -280,9 +280,10 @@ pub extern "C" fn ab_android_create_sized(
         let frontier = preset & FRONTIER_FLAG != 0;
         if frontier && ruleset != aetherbox::Ruleset::V020 {return ptr::null_mut();}
         let preset=preset & !FRONTIER_FLAG;
-        let landfall = preset == (0x200 | RULESET_V020_FLAG | 9);
+        let landfall = preset == (0x200 | RULESET_V020_FLAG | 9)
+            || (frontier && (0x300..=0x305).contains(&preset));
         if landfall && ecology { return ptr::null_mut(); }
-        let raw_preset = if landfall { 9 } else { preset & !RULESET_V020_FLAG };
+        let raw_preset = if landfall { preset & 255 } else { preset & !RULESET_V020_FLAG };
         // App-private picker shortcuts, never Preset or portable ABJ codes.
         if (6..=8).contains(&raw_preset) {
             use aetherbox::{harbor_pact,three_hearths,wildsong};
@@ -832,7 +833,18 @@ fn inspection_subject(world:&World, anchor_x:u16, anchor_y:u16, watched:Option<I
                 "Unfortified".into()
             };
             let _=write!(out,"\nTown {:?} #{} · {stage}\nResidents: {}  ·  Houses: {} (next: {hw}w/{hs}s)\nReserves: food {}, wood {}, stone {}\nWorkshop: {}  ·  Hunger: {} ticks\nDefense: {fort_label}\n",
-                town.culture,town.id,town.residents,town.houses,town.food,town.wood,town.stone,tier,town.hungry_ticks);
+                town.culture,town.id,civ.population(town.id),civ.house_count(town.id),town.food,town.wood,town.stone,tier,town.hungry_ticks);
+            if world.is_frontier() {
+                let capital=world.capital_of(town.id);
+                let seats=world.realm_size(town.id);
+                if seats>1 {
+                    let name=world.town_name(capital).unwrap_or_else(||format!("#{capital}"));
+                    let _=writeln!(out,"Kingdom of {name} · {seats} towns");
+                }
+                if let Some(lord)=world.protector_of(town.id){
+                    let _=writeln!(out,"Hall held by town #{lord}");
+                }
+            }
             if let Some(leader) = civ.leader(town.id) {
                 let lname = aetherbox::civilizations::worker_name(leader.worker_id, town.culture);
                 let tenure = world.tick().saturating_sub(leader.since_tick);
