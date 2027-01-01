@@ -166,18 +166,23 @@ def check_elf(data):
     check(loads, "ELF has no loadable segments")
 
 
-def check_android(badging, verification, name):
+def check_manifest(badging, name):
     match = re.search(r"^package: name='([^']+)' versionCode='([0-9]+)' versionName='([^']+)'", badging, re.M)
     check(match and match[1] == PACKAGE and match[3] == name, "Unexpected package or version")
     check([s.strip() for s in re.findall(r"^native-code:(.*)$", badging, re.M)] == ["'arm64-v8a'"]
           and re.search(r"^(?:minSdkVersion|sdkVersion):'26'$", badging, re.M) and "targetSdkVersion:'35'" in badging.splitlines()
           and "uses-feature: name='android.hardware.vulkan.level' version='1'" in badging,
           "Unexpected ABI or Android requirements")
+    return int(match[2])
+
+
+def check_android(badging, verification, name):
+    code = check_manifest(badging, name)
     check("Number of signers: 1" in verification.splitlines()
           and "Signer #1 certificate SHA-256 digest: " + CERT in verification.splitlines()
           and all(re.search(r"^Verified using v" + v + r" scheme .+: true$", verification, re.M)
                   for v in ("2", "3")), "Production certificate or signature scheme mismatch")
-    return int(match[2])
+    return code
 
 
 def inspect_apk(file, name):
