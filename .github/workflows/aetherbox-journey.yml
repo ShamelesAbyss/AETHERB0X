@@ -127,11 +127,11 @@ jobs:
           apk=aetherbox-host-unsigned-static.apk
           # Preserve the historical 4→5 QA script. Apply only the version
           # assertions for this pair in the temporary emulator workspace.
-          pair="$RUNNER_TEMP/tests/upgrade-5-to-6.sh"
-          sed -e 's/ baseline 4$/ baseline 5/' -e 's/ candidate 5$/ candidate 6/' \
+          pair="$RUNNER_TEMP/tests/upgrade-5-to-7.sh"
+          sed -e 's/ baseline 4$/ baseline 5/' -e 's/ candidate 5$/ candidate 7/' \
             "$instr/sign-upgrade.sh" >"$pair"
           grep -Fx 'sign_test "$baseline" baseline 5' "$pair"
-          grep -Fx 'sign_test "$candidate" candidate 6' "$pair"
+          grep -Fx 'sign_test "$candidate" candidate 7' "$pair"
           bash "$pair" "$RUNNER_TEMP/baseline/$apk" "$RUNNER_TEMP/candidate/$apk" "$RUNNER_TEMP/tests"
       - name: Grant only this runner user access to KVM
         run: |
