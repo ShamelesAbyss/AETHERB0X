@@ -35,12 +35,12 @@ final class AtlasFolio extends FrameLayout {
     private final Bitmap[] samples=new Bitmap[ForgeChart.CANVAS+1];
     private final ImageView[] swatches=new ImageView[samples.length];
     private final AtlasMap map;
-    private final LinearLayout stack,top,sheet,controls;
-    private final FrameLayout window;
-    private final ScrollView pages;
-    private final TextView title,summary,notice;
-    private final Button back,shuffle,create,details;
-    private final LinearLayout families,scales,founders;
+    private LinearLayout stack,top,sheet,controls;
+    private FrameLayout window;
+    private ScrollView pages;
+    private TextView title,summary,notice;
+    private Button back,shuffle,create,details;
+    private LinearLayout families,scales,founders;
     private List<WorldCovers.Card> saved=Collections.emptyList();
     private ForgeChart.Request request;
     private ForgeChart shown;
@@ -67,6 +67,14 @@ final class AtlasFolio extends FrameLayout {
             }
             return insets;
         });
+        map=new AtlasMap(host,this::visit);
+        buildControls();
+        setVisibility(GONE);
+    }
+
+    private int layoutDensity;
+    private void buildControls(){
+        layoutDensity=getResources().getConfiguration().densityDpi;
         LinearLayout page=column();
         addView(page,new FrameLayout.LayoutParams(FULL,FULL));
         top=rail(page);
@@ -75,7 +83,7 @@ final class AtlasFolio extends FrameLayout {
         page.addView(notice);
         stack=column();page.addView(stack,new LinearLayout.LayoutParams(FULL,0,1));
         window=new FrameLayout(host);stack.addView(window);
-        map=new AtlasMap(host,this::visit);window.addView(map,new FrameLayout.LayoutParams(FULL,FULL));
+        window.addView(map,new FrameLayout.LayoutParams(FULL,FULL));
         Button fit=action("Fit","Fit map",map::fit);
         FrameLayout.LayoutParams corner=new FrameLayout.LayoutParams(AUTO,AUTO,Gravity.END|Gravity.BOTTOM);
         corner.setMargins(dp(8),dp(8),dp(8),dp(8));window.addView(fit,corner);
@@ -106,7 +114,42 @@ final class AtlasFolio extends FrameLayout {
         footer.addView(details,weight(1));
         footer.addView(create,weight(1.1f));
         families=row();scales=row();founders=row();
-        setVisibility(GONE);
+    }
+
+    @Override protected void onConfigurationChanged(android.content.res.Configuration config){
+        super.onConfigurationChanged(config);
+        if(layoutDensity==config.densityDpi)return;
+        // The Activity survives display switches. Reinflate the dp/sp controls
+        // at their new density without generating another world, losing the
+        // camera or overwriting an uncommitted seed in Options.
+        String note=notice.getText().toString();
+        String edit=expanded&&!shelf&&seed!=null?seed.getText().toString():null;
+        int caret=edit==null?0:seed.getSelectionStart();
+        window.removeView(map);
+        removeAllViews();
+        seed=null;compare=null;
+        java.util.Arrays.fill(swatches,null);
+        buildControls();
+        if(getVisibility()==VISIBLE&&request!=null){
+            details.setText(expanded||comparing?"Atlas":"Options");
+            switchPage(shelf);
+            if(edit!=null&&seed!=null){
+                seed.setText(edit);
+                seed.setSelection(Math.max(0,Math.min(caret,edit.length())));
+            }
+            notice(note);
+        }
+        requestApplyInsets();
+    }
+
+    @Override protected void onSizeChanged(int w,int h,int oldWidth,int oldHeight){
+        super.onSizeChanged(w,h,oldWidth,oldHeight);
+        if(ready()&&!shelf&&!expanded&&!comparing)revealChoices();
+    }
+
+    private void revealChoices(){
+        reveal(families,request.family);
+        for(int i=0;i<ForgeChart.SIZES.length;i++)if(request.side==ForgeChart.SIZES[i])reveal(scales,i);
     }
     private int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
     private LinearLayout.LayoutParams weight(float f){
@@ -494,10 +537,7 @@ final class AtlasFolio extends FrameLayout {
         if(shelf)return;
         map.display(ready()?shown:null,high);
         if(comparing){recentCharts();return;}
-        if(!expanded&&ready()){
-            reveal(families,request.family);
-            for(int i=0;i<ForgeChart.SIZES.length;i++)if(request.side==ForgeChart.SIZES[i])reveal(scales,i);
-        }
+        if(!expanded&&ready())revealChoices();
         if(expanded)return;
         int n=request.side;
         title.setText(ready()?shown.name:failed?"Chart unavailable":"Charting…");

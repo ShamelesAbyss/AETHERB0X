@@ -23,7 +23,7 @@ final class AtlasMap extends View {
     private final RectF shore=new RectF(),sky=new RectF();
     private final GestureDetector gesture;
     private final ScaleGestureDetector scale;
-    private final float dp;
+    private float dp;
     private ForgeChart chart;
     private Bitmap island;
     private boolean contrast;
@@ -77,6 +77,11 @@ final class AtlasMap extends View {
     @Override public boolean performClick(){super.performClick();fit();return true;}
     @Override public boolean onTouchEvent(MotionEvent event){
         scale.onTouchEvent(event);gesture.onTouchEvent(event);return true;
+    }
+    @Override protected void onConfigurationChanged(android.content.res.Configuration config){
+        super.onConfigurationChanged(config);
+        dp=getResources().getDisplayMetrics().density;
+        invalidate();
     }
     void display(ForgeChart next,boolean highContrast){
         if(chart!=next){
