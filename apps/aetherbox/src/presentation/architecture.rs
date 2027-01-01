@@ -102,6 +102,9 @@ pub(crate) fn paving(
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Detail {
+    Dormer {
+        culture: Culture,
+    },
     Hall {
         stage: SettlementStage,
         tier: WorkshopTier,
@@ -134,8 +137,13 @@ impl Detail {
                 stone: paid.is_some_and(|s| s.stone_paid > 0),
             });
         }
-        if b.kind != CivicBuildingKind::Hall {
-            return None;
+        if b.kind == CivicBuildingKind::House {
+            // A lived-in attic is a projection of the household roster.
+            // Travellers retain their beds, so a trade trip cannot unbuild it.
+            let (residents, _) = civ.occupancy(b.town, b.ordinal)?;
+            let cell = state.cell(b.x, b.y)?;
+            return (residents >= 3 && !cell.burning && cell.lava_mu == 0 && cell.water_mu <= 32)
+                .then_some(Self::Dormer { culture });
         }
         let tier = state.industry().tier(b.town);
         let stage = civ.town_stage(b.town, tier)?;
@@ -154,6 +162,23 @@ impl Detail {
     fn layers(self, mut add: impl FnMut(F, [f32; 4], [f32; 4])) {
         let frame = super::settlement::regional_frame;
         match self {
+            Detail::Dormer { culture } => {
+                // Crop one 16 px quadrant and tuck its sill into the roof.
+                // Keep the existing flue and the worker's feet unobstructed.
+                let (sheet, x, y, left, top) = match culture {
+                    Culture::Dawnfolk => (F::TownDormers, 0., 0., 4., -8.),
+                    Culture::Stonekin => (F::TownDormers, 16., 0., 5., -6.),
+                    Culture::Emberborn => (F::TownDormers, 0., 16., 5., -8.),
+                    Culture::Verdant => (F::GroveDormers, 0., 0., 6., -8.),
+                    Culture::Mycelial => (F::GroveDormers, 16., 0., 6., -7.),
+                    Culture::Rivetkin => (F::GroveDormers, 0., 16., 5., -7.),
+                };
+                add(
+                    sheet,
+                    [x, y, x + 16., y + 16.],
+                    [left, top, left + 20., top + 20.],
+                );
+            }
             Detail::Hall {
                 stage,
                 culture,
@@ -279,6 +304,120 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn dormers_are_guttered_distinct_at_half_size_and_attached_to_every_roof() {
+        let mut profiles = std::collections::BTreeSet::new();
+        for culture in Culture::PEOPLES {
+            let mut layers = Vec::new();
+            Detail::Dormer { culture }.layers(|k, src, dst| layers.push((k, src, dst)));
+            let &[(key, src, dst)] = layers.as_slice() else {
+                panic!("expected one attic quad for {culture:?}")
+            };
+            let [l, t, r, b] = src.map(|v| v as usize);
+            assert_eq!((r - l, b - t), (16, 16));
+            let sheet = woodcut::paint(key);
+            let solid = |x, y| sheet.get(l + x, t + y)[3] != 0;
+            for i in 0..16 {
+                assert!(!solid(i, 0) && !solid(i, 15) && !solid(0, i) && !solid(15, i));
+            }
+            for dx in 0..2 {
+                for dy in 0..2 {
+                    let mut mask = 0u64;
+                    for y in 0..8 {
+                        for x in 0..8 {
+                            if solid(x * 2 + dx, y * 2 + dy) {
+                                mask |= 1 << (8 * y + x);
+                            }
+                        }
+                    }
+                    assert!(profiles.insert((dx, dy, mask)), "duplicate {culture:?}");
+                }
+            }
+            let [left, top, right, bottom] = dst.map(|v| v as i32);
+            for variant in 1..=3 {
+                let base =
+                    woodcut::paint(super::super::settlement::regional_frame(culture, variant));
+                let mut overlap = 0;
+                for y in 0..bottom {
+                    for x in left..right {
+                        let u = ((x - left) * 16 / (right - left)) as usize;
+                        let v = ((y - top) * 16 / (bottom - top)) as usize;
+                        if solid(u, v) && base.get(x as usize, y as usize)[3] != 0 {
+                            overlap += 1;
+                        }
+                    }
+                }
+                assert!(
+                    overlap >= 4,
+                    "floating {culture:?} dormer on roof {variant}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn occupied_attics_follow_real_beds_and_only_appear_nearby() {
+        use super::super::settlement::Streets;
+        use crate::view::Camera;
+
+        let mut w = World::new_dominion(9181, Preset::Watershed, 64, true, true).unwrap();
+        let mut j = Journal::new_dominion(9181, Preset::Watershed, 64, true, true).unwrap();
+        j.commit(
+            &mut w,
+            Command::Found {
+                x: 31,
+                y: 33,
+                culture: Culture::Rivetkin,
+            },
+        )
+        .unwrap();
+        let mut small = false;
+        for _ in 0..128 {
+            j.advance(&mut w).unwrap();
+            let civ = w.civilizations();
+            for &house in civ
+                .buildings()
+                .iter()
+                .filter(|b| b.kind == CivicBuildingKind::House)
+            {
+                let detail = Detail::at(&w, house);
+                if house.stage.is_some() {
+                    assert!(matches!(detail, Some(Detail::Work { .. })));
+                    continue;
+                }
+                if civ.occupancy(house.town, house.ordinal).unwrap().0 < 3 {
+                    assert!(detail.is_none());
+                    small = true;
+                    continue;
+                }
+                assert!(matches!(
+                    detail,
+                    Some(Detail::Dormer {
+                        culture: Culture::Rivetkin
+                    })
+                ));
+                let before = w.canonical_bytes().unwrap();
+                let pane = [540, 960];
+                let mut cam = Camera::explore(w.side(), pane);
+                for (span, near) in [(64., false), (12., true)] {
+                    cam.focus(w.side(), pane, [house.x, house.y], Some(span));
+                    let streets = Streets::project(&w, cam, pane);
+                    let count = streets
+                        .architecture
+                        .values()
+                        .filter(|d| matches!(d, Detail::Dormer { .. }))
+                        .count();
+                    assert_eq!(count > 0, near);
+                    assert!(count <= 24);
+                }
+                assert_eq!(before, w.canonical_bytes().unwrap());
+                assert!(small);
+                return;
+            }
+        }
+        panic!("no three-person household");
     }
 
     #[test]

@@ -253,6 +253,8 @@ pub enum StudioFrame {
     Pea60,
     Pea80,
     Pea100,
+    TownDormers,
+    GroveDormers,
 }
 
 const NAMES: &[&str] = &[
@@ -478,6 +480,8 @@ const NAMES: &[&str] = &[
     "pea60",
     "pea80",
     "pea100",
+    "towndormers",
+    "grovedormers",
 ];
 
 /// Four-frame procedural animation set (2 idle + 2 locomotion frames) sharing one
@@ -491,7 +495,7 @@ pub struct LivingFrames {
 }
 
 impl StudioFrame {
-    pub const ALL: [Self; 222] = [
+    pub const ALL: [Self; 224] = [
         Self::DeepWater,
         Self::Shallows,
         Self::Sand,
@@ -714,6 +718,8 @@ impl StudioFrame {
         Self::Pea60,
         Self::Pea80,
         Self::Pea100,
+        Self::TownDormers,
+        Self::GroveDormers,
     ];
 
     pub(crate) fn edge_to_edge(self)->bool{
@@ -2748,7 +2754,7 @@ mod tests {
     #[test]
     fn living_bestiary_frames_have_distinct_silhouettes_motion_and_life_stages() {
         let atlas = StudioAtlas::bake(6209).unwrap();
-        assert_eq!(StudioFrame::ALL.len(), 222);
+        assert_eq!(StudioFrame::ALL.len(), 224);
         assert!(atlas.image.width <= 1024 && atlas.image.height <= 1024);
         let mask = |key| {
             let [x, y, w, h] = atlas.rect(key);
