@@ -235,6 +235,7 @@ fn board_atlas(seed: u64) -> Option<Rc<StudioAtlas>> {
 }
 
 pub struct Host {
+    pantheon: aetherbox::pantheon::Pantheon,
     owner: ThreadId,
     world: World,
     atlas: Rc<StudioAtlas>,
@@ -326,6 +327,7 @@ pub extern "C" fn ab_android_create_sized(
             let mut ui=WorldUi::compact();
             ui.set_paused(true);
             return Box::into_raw(Box::new(Host {
+                pantheon: Default::default(),
                 owner:thread::current().id(), world, atlas, ui, journal, camera:None, following:None, inspected:None,
                 selected_creature:None,auxiliary_watch:None,prepared_export:Vec::new(),prepared_checkpoint:Vec::new(),paint_gesture:None,passive_pan:None,
             }));
@@ -357,6 +359,7 @@ pub extern "C" fn ab_android_create_sized(
             return ptr::null_mut();
         }
         Box::into_raw(Box::new(Host {
+            pantheon: Default::default(),
             owner: thread::current().id(),
             world,
             atlas,
@@ -393,6 +396,7 @@ pub unsafe extern "C" fn ab_android_reopen(data: *const u8, len: usize) -> *mut 
             return ptr::null_mut();
         };
         Box::into_raw(Box::new(Host {
+            pantheon: Default::default(),
             owner: thread::current().id(),
             world,
             atlas,
@@ -458,6 +462,7 @@ pub unsafe extern "C" fn ab_android_reopen_local(
 fn restored_host(journal: Journal, world: World) -> *mut Host {
     let Some(atlas) = board_atlas(world.seed()) else { return ptr::null_mut(); };
     Box::into_raw(Box::new(Host {
+        pantheon: Default::default(),
         owner: thread::current().id(), world, atlas, ui: WorldUi::compact(), journal,
         camera: None, following: None, inspected: None, selected_creature: None, auxiliary_watch: None, prepared_export: Vec::new(),
         prepared_checkpoint: Vec::new(), paint_gesture: None, passive_pan: None,
@@ -644,6 +649,7 @@ pub unsafe extern "C" fn ab_android_prepare_export(p: *mut Host, kind: u32) -> u
             9 => kinship::snapshot(host),
             10 => trade_winds::snapshot(&host.world),
             11 => Some(census::summary(&host.world).into_bytes()),
+            12 => Some(host.pantheon.account(&host.world).into_bytes()),
             HISTORY_CSV => observatory::chronicle_csv(&host.world, CHRONICLE_BYTES)
                 .ok().map(String::into_bytes),
             LAST_OUTCOME_TEXT => host.ui.last_outcome().map(|o| {
@@ -929,6 +935,14 @@ fn inspection_subject(world:&World, anchor_x:u16, anchor_y:u16, watched:Option<I
             let _=write!(out,"\nTown {:?} #{} · {stage}\nResidents: {}  ·  Houses: {} (next: {hw}w/{hs}s)\nReserves: food {}, wood {}, stone {}\nWorkshop: {}  ·  Hunger: {} ticks\nDefense: {fort_label}\n",
                 town.culture,town.id,civ.population(town.id),civ.house_count(town.id),town.food,town.wood,town.stone,tier,town.hungry_ticks);
             if world.is_frontier() {
+                let mut count=[0usize;4];
+                for a in civ.workers().iter().filter(|a|a.town==town.id && a.hp>0) {
+                    if let Some(kind)=world.lineage(a.id) { count[kind as usize]+=1; }
+                }
+                let peoples=aetherbox::lineage::Lineage::ALL.into_iter().zip(count)
+                    .filter(|(_,n)|*n!=0).map(|(kind,n)|format!("{} {n}",kind.name()))
+                    .collect::<Vec<_>>().join("  ·  ");
+                if !peoples.is_empty(){let _=writeln!(out,"{peoples}");}
                 let capital=world.capital_of(town.id);
                 let seats=world.realm_size(town.id);
                 if seats>1 {
@@ -960,7 +974,11 @@ fn inspection_subject(world:&World, anchor_x:u16, anchor_y:u16, watched:Option<I
                     let _=writeln!(out,"  tick {} · {} (actor #{})", d.tick, d.kind.label(), d.actor_id);
                 }
             }
+            // Leave room for the selected resident, equipment and terrain.
+            // Long lists used to make the entire 4 KiB JNI report disappear.
+            let mut omitted=0usize;
             for other in civ.towns().iter().filter(|t| t.id != town.id && t.residents > 0) {
+                if world.is_frontier() && out.len()>1800 {omitted+=1; continue;}
                 if let Some(rel) = civ.relation(town.id, other.id) {
                     let cause = civ.dispute_cause(town.id, other.id)
                         .map_or(String::new(), |c| format!(" ({})", c.label()));
@@ -969,6 +987,7 @@ fn inspection_subject(world:&World, anchor_x:u16, anchor_y:u16, watched:Option<I
                     let _=writeln!(out,"Relation #{}: {rel:?}{cause} · {accord}", other.id);
                 }
             }
+            if omitted!=0 {let _=writeln!(out,"{omitted} more towns outside this view");}
         } else {
             let _=write!(out,"\nTown {:?} #{}\nResidents: {}  ·  Houses: {}\nReserves: food {}, wood {}, stone {}\nWorkshop: {}  ·  Hunger: {} ticks\n",
                 town.culture,town.id,town.residents,town.houses,town.food,town.wood,town.stone,tier,town.hungry_ticks);
@@ -1022,11 +1041,24 @@ fn inspection_subject(world:&World, anchor_x:u16, anchor_y:u16, watched:Option<I
         civ.workers().iter().filter(|w|w.x==x&&w.y==y&&w.hp>0).min_by_key(|w|w.id)
     });
     if let Some(worker) = worker {
+        if let Some(kind)=world.lineage(worker.id) {
+            if let Some(t)=civ.towns().iter().find(|t|t.id==worker.town) {
+                let _=writeln!(out,"{}  ·  {} culture  ·  {}",kind.name(),t.culture.name(),
+                    world.industry().tier(t.id).title(t.culture));
+            }
+        }
         append_worker(&mut out, civ, worker, world.ruleset() == aetherbox::Ruleset::V020);
     }
     let _=write!(out,"\nTerrain · {:?}\nElevation: {} cm\nWater: {}  ·  Lava: {}  ·  Ice: {}\nTemperature (simulation tenths): {}\nSoil moisture: {}  ·  Vegetation: {}",
         cell.material,cell.elevation_cm,cell.water_mu,cell.lava_mu,cell.ice_mu,cell.temp_d10,
         cell.soil_moisture_mu,cell.vegetation_mu);
+    if world.is_frontier() && out.len()>INSPECTION_CAPACITY {
+        const NOTICE:&str="\nMore entries omitted from this view.";
+        let limit=INSPECTION_CAPACITY-NOTICE.len();
+        let end=out.as_bytes()[..limit].iter().rposition(|&b|b==b'\n')?;
+        out.truncate(end);
+        out.push_str(NOTICE);
+    }
     (out.len()<=INSPECTION_CAPACITY).then_some(out)
 }
 
@@ -1456,6 +1488,10 @@ pub unsafe extern "C" fn ab_android_action(
             return if action==8 {paint_gesture::DISCARDED} else {0};
         }
         // Presentation-only, with the same owner/surface route as camera inputs.
+        if action == 17 {
+            if !matches!(value, 0.0 | 1.0) { return 0; }
+            return i32::from(host.pantheon.set_listening(&host.world,value==1.0));
+        }
         if action == 10 {
             use aetherbox::political::PoliticalLayer;
             let layer = match value {
@@ -1474,8 +1510,11 @@ pub unsafe extern "C" fn ab_android_action(
         // its camera, tool or presentation context and discard the candidate.
         if action != 0 { host.cancel_touch_drag(); }
         match action {
-            0 => step_status(host.journal.replay_ticks_remaining(), ||
-                host.journal.advance(&mut host.world).is_ok()),
+            0 => step_status(host.journal.replay_ticks_remaining(), || {
+                if host.journal.advance(&mut host.world).is_err(){return false;}
+                host.pantheon.observe(&mut host.world,&mut host.journal);
+                true
+            }),
             1 => {
                 host.camera(pane).pan(side, pane, [x, y]);
                 1
@@ -2532,6 +2571,31 @@ mod tests {
     }
 
     #[test]
+    fn pantheon_session_enters_and_leaves_through_the_live_player(){
+        let owner=ab_android_create_sized(9181,FRONTIER_FLAG|RULESET_V020_FLAG|0x200|9,false,64);
+        assert!(!owner.is_null());
+        unsafe {
+            let step=|op,val|ab_android_action(owner,720,1440,op,0.,0.,val);
+            assert_eq!(step(17,1.),1);
+            for _ in 0..40{assert_eq!(step(0,1.),1);}
+            let size=ab_android_prepare_export(owner,12);
+            assert!((1..=32768).contains(&size));
+            let mut bytes=vec![0;size];
+            assert_eq!(ab_android_take_export(owner,bytes.as_mut_ptr(),size),size);
+            let text=String::from_utf8(bytes).unwrap();
+            assert!(text.starts_with("Awake") && text.contains("Local circles"));
+            assert_eq!(step(17,0.),1);
+            let journal=own(owner).unwrap().journal.encode();
+            let restored=ab_android_reopen(journal.as_ptr(),journal.len());
+            assert!(!restored.is_null());
+            assert!(!own(restored).unwrap().pantheon.listening());
+            assert!(own(owner).unwrap().world.canonical_bytes().unwrap()==own(restored).unwrap().world.canonical_bytes().unwrap());
+            ab_android_destroy(restored);
+            ab_android_destroy(owner);
+        }
+    }
+
+    #[test]
     fn android_chronicle_and_history_export_real_receipts_read_only() {
         use aetherbox::civilizations::Culture;
         let owner=ab_android_create(4507,0,false);
@@ -2649,6 +2713,28 @@ mod tests {
             assert_eq!(ab_android_tick(owner),1);
             ab_android_destroy(owner);
         }
+    }
+
+    #[test]
+    fn frontier_inspector_separates_body_from_culture_and_keeps_legacy_reports_intact(){
+        let mut w=World::new_frontier(9181,Preset::Watershed,64).unwrap();
+        let mut j=Journal::new_frontier(9181,Preset::Watershed,64).unwrap();
+        assert!(landfall::settle(&mut w,&mut j));
+        let data=j.encode();
+        let before=w.canonical_bytes().unwrap();
+        for a in w.civilizations().workers() {
+            let kind=w.lineage(a.id).unwrap();
+            let detail=inspection_subject(&w,a.x,a.y,Some(InspectionSubject::Worker(a.id))).unwrap();
+            assert!(detail.contains(kind.name()) && detail.contains(" culture"));
+            assert!(detail.len()<=INSPECTION_CAPACITY);
+        }
+        let (_,cold)=Journal::reopen(&data).unwrap();
+        for t in w.civilizations().towns(){
+            let report=inspection(&w,t.x,t.y).unwrap();
+            assert!(report.contains("Residents:"));
+            assert_eq!(inspection(&cold,t.x,t.y).unwrap(),report);
+        }
+        assert!(before==w.canonical_bytes().unwrap());
     }
 
     #[test]
