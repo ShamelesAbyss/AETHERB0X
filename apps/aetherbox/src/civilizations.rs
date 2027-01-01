@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 
 #[path = "civilizations_frontier.rs"]
 mod frontier;
-pub use frontier::{CivicBuilding, CivicBuildingKind, CivicField, CivicLane};
+pub use frontier::{CivicBuilding, CivicBuildingKind, CivicField, CivicFreight, CivicLane, CivicRole, CivicTask};
 #[path = "civilizations_campaign.rs"]
 mod campaign;
 pub use campaign::{Campaign, CampaignPhase};
@@ -1929,6 +1929,7 @@ impl Civilizations {
                 w.town == origin_town
                     && distance((w.x, w.y), start) <= embark_reach
                     && w.hp >= 70
+                    && !self.is_hauling(w.id)
                     && !self.worker_away(w.id)
             })
             .ok_or(VoyageError::NoPassenger)?;
@@ -2559,6 +2560,9 @@ impl Civilizations {
         for i in 0..self.workers.len() {
             let worker = self.workers[i];
             if worker.hp == 0 || self.worker_away(worker.id) {
+                if let Some(f) = &mut self.frontier {
+                    f.assign(worker.id, None);
+                }
                 continue;
             }
             let t = self.towns[worker.town as usize - 1];
@@ -2583,7 +2587,8 @@ impl Civilizations {
             if vulnerable {
                 self.workers[i].hp = worker.hp.saturating_sub(8);
             }
-            let order = if caution.is_none() && !vulnerable {
+            let hauling = labor.get(i).copied().flatten().is_some_and(|d| d.returning());
+            let order = if caution.is_none() && !vulnerable && !hauling {
                 civic_order(worker.town, worker.id)
             } else {
                 None
@@ -2591,6 +2596,9 @@ impl Civilizations {
             let duty=if order.is_none() && caution.is_none() && !vulnerable {
                 labor.get(i).copied().flatten()
             }else{None};
+            if let Some(f) = &mut self.frontier {
+                f.assign(worker.id, duty);
+            }
             let rival=if duty.is_some(){None}else{
                 self.towns.iter().filter(|other| {
                     other.residents != 0 && self.relation(worker.town, other.id) == Some(Relation::War)
@@ -2680,36 +2688,44 @@ impl Civilizations {
             self.workers[i].job = action;
             let town = &mut self.towns[worker.town as usize - 1];
             let e = equipment(worker.town);
+            let district = self.frontier.is_some();
             let q = |base, scale, stock: u16| {
-                crate::industry::Equipment::apply(base, scale).min(MAX_STOCK.saturating_sub(stock))
+                let units = crate::industry::Equipment::apply(base, scale);
+                // A return trip carries a bundle, still debited from this tile.
+                let load = if district { units.saturating_mul(3) } else { units };
+                let limit = if district && action == Job::Forage { frontier::PANTRY } else { MAX_STOCK };
+                load.min(limit.saturating_sub(stock))
             };
             let yield_ = match action {
                 Job::Forage if duty.and_then(|d|d.field).is_some() => {
                     let index=duty.unwrap().field.unwrap();
-                    let amount=self.frontier.as_mut().unwrap().harvest_field(index,tick,frontier::PANTRY.saturating_sub(town.food));
-                    town.food+=amount;
-                    amount
+                    self.frontier.as_mut().unwrap().harvest_field(index,tick,frontier::PANTRY.saturating_sub(town.food))
                 }
                 Job::Forage => {
                     let amount = q(traits.food_yield, e.food_permille, town.food);
                     let delivered = harvest(tile.0, tile.1, action, amount).min(amount);
-                    town.food += delivered;
+                    if !district { town.food += delivered; }
                     delivered
                 }
                 Job::Fell => {
                     let amount = q(traits.wood_yield, e.wood_permille, town.wood);
                     let delivered = harvest(tile.0, tile.1, action, amount).min(amount);
-                    town.wood += delivered;
+                    if !district { town.wood += delivered; }
                     delivered
                 }
                 Job::Quarry => {
                     let amount = q(traits.stone_yield, e.stone_permille, town.stone);
                     let delivered = harvest(tile.0, tile.1, action, amount).min(amount);
-                    town.stone += delivered;
+                    if !district { town.stone += delivered; }
                     delivered
                 }
                 _ => 0,
             };
+            if yield_ > 0 {
+                if let Some(f) = &mut self.frontier {
+                    f.collect(worker, t, action, yield_, &terrain);
+                }
+            }
             let _ = self.memory.push_working(
                 u64::from(worker.id),
                 WorkingEntry {
@@ -2790,6 +2806,7 @@ impl Civilizations {
             if let Some(f)=&mut self.frontier {
                 let moved=self.workers[i];
                 f.walk(t.id,tile,(moved.x,moved.y));
+                f.unload(moved, &mut self.towns[t.id as usize - 1], &terrain);
             }
             if caution.is_some() {
                 let w = self.workers[i];
@@ -3279,6 +3296,9 @@ impl Civilizations {
         let lost: Vec<_> = self.workers.iter().filter(|w| w.hp == 0).copied().collect();
         self.workers.retain(|w| w.hp != 0);
         for w in lost {
+            if let Some(f) = &mut self.frontier {
+                f.lost(w.id);
+            }
             self.change_population(w.town as usize - 1,false);
             if self.cortex.destroy_agent(w.brain).is_ok() {
                 self.slot_history.released(w.brain);
