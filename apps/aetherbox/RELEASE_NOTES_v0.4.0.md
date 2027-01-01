@@ -32,7 +32,7 @@ Use the [field guide](../../docs/first-light/GUIDE.md) to try the same decisions
 - The official package remains `com.shamelessabyss.aetherbox`. Install the signed ARM64 release over the existing installation. Export important worlds first. Never remove a working installation to bypass a certificate error.
 - The internal preview is a separate app. Use the backup importer for that app's worlds. A bookmark belongs to the original local slot. Older versions cannot read the new Watershed preset.
 - The Android file picker now waits for window focus and a ready surface before completing an import. Camera bounds were revised for wider and closer views. The game retains the EIDOLITH v0.8.0 engine and native SDK, with 16 KiB ELF and APK alignment.
-- The release includes a Windows ARM64 build recipe with fixed archive timestamps and a separate x86_64 test target. Two clean Windows builds produced identical unsigned APKs. The original six terrain recipes matched across 144 comparisons. The 64 × 64 terrain generator took a median 3.17 ms across 100 host seeds, excluding atlas creation and rendering.
+- The release includes a Windows ARM64 build recipe with fixed archive timestamps and a separate x86_64 test target. Two clean Windows builds produced identical unsigned APKs. The original six terrain recipes matched across 144 comparisons. The 64 × 64 terrain generator took a median 3.145 ms across 100 host seeds in the release run, excluding atlas creation and rendering.
 - [PR #5](https://github.com/ShamelesAbyss/AETHERB0X/pull/5) records the integration and hosted checks. See the [chronicle](../../docs/first-light/CHRONICLE.md) for the development branches and [qualification record](OMNIGENESIS.md) for the test methods.
 
 ## Limits

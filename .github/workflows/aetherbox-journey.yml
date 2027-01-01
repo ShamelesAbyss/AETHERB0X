@@ -121,8 +121,11 @@ jobs:
           profile: pixel_7
           avd-name: aetherbox-journey
           emulator-port: 5554
+          # The Pixel profile requests over 7 GiB by default. Leave room
+          # for software Vulkan and the movie after building both players.
+          disk-size: 3072M
           emulator-boot-timeout: 480
-          emulator-options: -no-window -gpu swiftshader -feature Vulkan -noaudio -no-boot-anim -camera-back none -no-snapshot -wipe-data
+          emulator-options: -no-metrics -no-window -gpu swiftshader -feature Vulkan -noaudio -no-boot-anim -camera-back none -no-snapshot -wipe-data
           disable-animations: true
           script: ANDROID_SERIAL=emulator-5554 bash apps/aetherbox/android/tests/journey.sh "$RUNNER_TEMP/tests" "$RUNNER_TEMP/evidence"
       - name: Preserve evidence only

@@ -168,7 +168,7 @@ LOG
       done
     done
   done
-  # Require 25 cases Ã— 3 concrete artifacts before byte comparison.
+  # Require 25 cases × 3 concrete artifacts before byte comparison.
   [[ $(find "$dir/a" -maxdepth 1 -type f | wc -l) -eq 75 &&
      $(find "$dir/b" -maxdepth 1 -type f | wc -l) -eq 75 ]] || return 1
   compare_trees "$dir/a" "$dir/b" >"$dir/SHA256SUMS"
