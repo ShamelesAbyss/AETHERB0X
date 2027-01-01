@@ -826,6 +826,7 @@ fn incident_near(
     tile: Tile,
     side: u16,
     ruleset: crate::Ruleset,
+    frontier: bool,
     terrain: &impl Fn(u16, u16) -> Option<EntropyCell>,
 ) -> Option<(EnvironmentalIncident, Tile)> {
     let center = terrain(tile.0, tile.1)?;
@@ -844,7 +845,10 @@ fn incident_near(
             if ruleset == crate::Ruleset::V020
                 && kind == EnvironmentalIncident::Flood
                 && (dx != 0 || dy != 0)
-                && cell.elevation_cm < center.elevation_cm.saturating_sub(60)
+                // In Frontier a dry bank above the water is usable, including
+                // harbors. Floodwater on or above it still prompts shelter.
+                && (cell.elevation_cm < center.elevation_cm.saturating_sub(60)
+                    || (frontier && center.water_mu == 0 && cell.elevation_cm < center.elevation_cm))
             {
                 return None;
             }
@@ -2552,7 +2556,7 @@ impl Civilizations {
             let tile = (worker.x, worker.y);
             let cell = terrain(tile.0, tile.1).filter(|c| safe(c, traits));
             let vulnerable = cell.is_none();
-            let observed = incident_near(tile, self.side, self.ruleset, &terrain);
+            let observed = incident_near(tile, self.side, self.ruleset, self.is_frontier(), &terrain);
             if let Some((kind, point)) = observed {
                 self.remember_incident(worker.id, kind, point);
             }
