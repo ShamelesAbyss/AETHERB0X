@@ -22,6 +22,7 @@ use eidolith_prometheus::{
 
 mod shoal;
 mod stag;
+mod stalker;
 
 pub const INNER: usize = 32;
 pub const GUTTER: usize = 2;
@@ -958,9 +959,7 @@ impl StudioAtlas {
                     | StudioFrame::CrystalGrazer
                     | StudioFrame::CrystalHover
                     | StudioFrame::AetherDrift
-                    | StudioFrame::AetherPulse
-                    | StudioFrame::GloomStalker
-                    | StudioFrame::GloomScuttle => organism(key, seed),
+                    | StudioFrame::AetherPulse => organism(key, seed),
                     StudioFrame::CrystalCrown
                     | StudioFrame::CrystalCrownMove
                     | StudioFrame::CrystalBlade
@@ -968,11 +967,13 @@ impl StudioAtlas {
                     | StudioFrame::DriftCrown
                     | StudioFrame::DriftCrownMove
                     | StudioFrame::DriftVeil
-                    | StudioFrame::DriftVeilMove
+                    | StudioFrame::DriftVeilMove => detailed_organism(key, seed),
+                    StudioFrame::GloomStalker
+                    | StudioFrame::GloomScuttle
                     | StudioFrame::GloomBramble
                     | StudioFrame::GloomBrambleMove
                     | StudioFrame::GloomRazor
-                    | StudioFrame::GloomRazorMove => detailed_organism(key, seed),
+                    | StudioFrame::GloomRazorMove => stalker::bake(key, seed),
                     StudioFrame::StagIdleA
                     | StudioFrame::StagIdleB
                     | StudioFrame::StagWalkA
