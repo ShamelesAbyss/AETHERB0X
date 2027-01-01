@@ -4,6 +4,7 @@ use eidolith::lumen_aion::LumenQuadInstance;
 
 mod follow;
 mod founding;
+mod outcomes;
 mod weather;
 mod chart;
 pub(crate) mod architecture;
@@ -2738,11 +2739,10 @@ impl WorldUi {
                         self.selected_boss = None;
                         "Release boss: returned to AI".into()
                     }
-                    crate::journal::Receipt::Trait => "Trait edited: updated allele".into(),
                     crate::journal::Receipt::Power(r) => {
                         format!("Power applied: {} tiles changed", r.changed)
                     }
-                    _ => format!("{:?}", receipt),
+                    _ => outcomes::summary(owner.world(), selected, action, receipt),
                 };
                 self.record_outcome(true, summary);
                 Ok(Tap::Action(receipt))
