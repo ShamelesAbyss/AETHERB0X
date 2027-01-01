@@ -7,6 +7,7 @@ use eidolith::entropy::EntropyCell;
 use eidolith::lumen_aion::LumenQuadInstance;
 
 mod ocean;
+pub(crate) mod verge;
 use crate::presentation::{architecture, battle, countryside, figures};
 pub(crate) use ocean::Tide;
 
@@ -488,6 +489,8 @@ pub(crate) fn build_studio_frame_with_relief(
     let stride = (stride as u16).max(1);
     let aligned = |a, b| ((a / stride * stride)..b).step_by(stride.into());
     let grid = TerrainGrid::new(side, stride, [left, top, right, bottom], &mut get);
+    let mut wash = (frontier && detail.relief && stride == 1 && pitch >= 18.)
+        .then(|| verge::Wash::new(right - left));
     let mut ground = Vec::new();
     let mut flora = Vec::new();
     let mut crowns = Vec::new();
@@ -568,6 +571,9 @@ pub(crate) fn build_studio_frame_with_relief(
                     }
                 }
             }
+            if let Some(wash) = &mut wash {
+                wash.sample(x-left, [x,y], c, key, top_color, bottom_color, bounds, pane, pitch);
+            }
             if let Some(mut q) = (Drawing {
                 bounds,
                 uv,
@@ -643,6 +649,7 @@ pub(crate) fn build_studio_frame_with_relief(
             flora.push(q);
         }
     }
+    if let Some(wash) = wash { wash.append(&mut ground); }
     silt.truncate((MAX_FRAME_QUADS - OVERLAY_QUOTA).saturating_sub(ground.len()));
     ground.extend(silt);
     banks.append(currents,glints,&mut ground);
@@ -958,6 +965,62 @@ mod tests {
             (clipped.tr - (source_full.tr + (source_full.br - source_full.tr) * 3. / 16.)).abs()
                 < 1e-4
         );
+    }
+
+    #[test]
+    fn maximum_zoom_clips_washes_to_the_screen_and_to_real_cells() {
+        use crate::presentation::settlement::Streets;
+        use eidolith::entropy::EntropyMaterial;
+        let atlas = StudioAtlas::bake(420).unwrap();
+        let streets = Streets::default();
+        let side = 64;
+        let first_mask = (crate::studio::COLUMNS - 1) as f32 / crate::studio::COLUMNS as f32;
+        for pane in [[420, 820], [1024, 1000]] {
+            for tile in [[0, 0], [0, side - 1], [side - 1, 0], [side - 1, side - 1]] {
+                let mut cam = Camera::explore(side, pane);
+                cam.focus(side, pane, tile, Some(0.2));
+                let [ox, oy] = cam.origin(pane);
+                let extent = f32::from(side) * cam.pitch();
+                let packet = build_studio_frame_with_relief(
+                    side,
+                    cam,
+                    pane,
+                    Some(&atlas),
+                    GroundDetail {
+                        streets: Some(&streets),
+                        garden: None,
+                        tide: None,
+                        relief: true,
+                        paths: None,
+                        bridges: &[],
+                    },
+                    |x, y| {
+                        assert!(x < side && y < side);
+                        Some(EntropyCell {
+                            material: if (x ^ y) & 1 == 0 {
+                                EntropyMaterial::Sand
+                            } else {
+                                EntropyMaterial::Soil
+                            },
+                            ..Default::default()
+                        })
+                    },
+                    [],
+                );
+                let mut count = 0;
+                for q in packet
+                    .iter()
+                    .filter(|q| q.flags == STUDIO_TEXTURE_SELECTOR && q.u0 >= first_mask)
+                {
+                    assert!(q.x0 >= ox.max(0.) && q.x1 <= (ox + extent).min(f32::from(pane[0])));
+                    assert!(q.y0 >= oy.max(0.) && q.y1 <= (oy + extent).min(f32::from(pane[1])));
+                    assert!(q.u1 <= 1. && q.v0 >= 0. && q.v1 <= 1.);
+                    assert!(q.x0 < q.x1 && q.y0 < q.y1 && q.u0 < q.u1 && q.v0 < q.v1);
+                    count += 1;
+                }
+                assert!(count > 0, "no visible borders for {tile:?} on {pane:?}");
+            }
+        }
     }
 
     #[test]

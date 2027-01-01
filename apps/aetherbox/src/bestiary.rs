@@ -17,6 +17,8 @@ use eidolith_ethelia::{
 use std::collections::BTreeMap;
 
 mod ecology;
+mod tracks;
+pub use tracks::HabitatSigns;
 
 pub const MAX_INDIVIDUALS: usize = 96;
 const MAX_TILE_WILDLIFE: usize = 3;

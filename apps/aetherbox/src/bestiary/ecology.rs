@@ -27,11 +27,11 @@ pub(super) fn founding_age(seed: u64, id: u64, lineage: u64) -> u16 {
     }
 }
 
-fn prey(k: Kind) -> bool {
+pub(super) fn prey(k: Kind) -> bool {
     matches!(k, Kind::VerdantStag | Kind::LanternMycelith)
 }
 
-fn bite(kind: Kind) -> u16 {
+pub(super) fn bite(kind: Kind) -> u16 {
     match kind {
         Kind::VerdantStag => 4,
         Kind::LanternMycelith | Kind::AbyssShoal => 2,

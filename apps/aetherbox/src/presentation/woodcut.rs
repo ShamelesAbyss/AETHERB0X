@@ -197,7 +197,7 @@ pub(crate) fn paint_seeded(k: F, seed: u64) -> ImageRgba {
         let off = i - F::DawnCitizen as usize;
         p.person(off / 2, off % 2 == 1);
     } else if (F::Lane1 as usize..=F::Lane15 as usize).contains(&i) {
-        p.lane(i - F::Lane1 as usize + 1);
+        p.lane(i - F::Lane1 as usize + 1, seed);
     } else if (F::Bank1 as usize..=F::Bank15 as usize).contains(&i) {
         p.bank((i - F::Bank1 as usize + 1) as u32, salt);
     } else if (F::Barley20 as usize..=F::Pea100 as usize).contains(&i) {
