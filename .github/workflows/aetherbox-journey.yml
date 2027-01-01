@@ -75,7 +75,22 @@ jobs:
       - name: Prepare API 35, Rust and video verification
         run: |
           set -euo pipefail
-          sdkmanager "platforms;android-35" "build-tools;$ANDROID_BUILD_TOOLS" "ndk;27.2.12479018"
+          # An extra NDK installation can crowd out the API 35 userdata image.
+          # Use the same preinstalled toolchain for both disposable x86 players.
+          # The independent production ABI job above still requires 27.2.12479018.
+          sdkmanager "platforms;android-35" "build-tools;$ANDROID_BUILD_TOOLS"
+          guest_ndk=
+          for path in "$ANDROID_HOME/ndk/27.2.12479018" "${ANDROID_NDK_HOME:-}" "${ANDROID_NDK_LATEST_HOME:-}" "$ANDROID_HOME"/ndk/*; do
+            rev="${path##*/}"
+            [[ "$rev" =~ ^(27|28|29|30)\.[0-9]+\.[0-9]+$ ]] || continue
+            root="$ANDROID_HOME/ndk/$rev"
+            [[ -x "$root/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android26-clang++" ]] || continue
+            [[ "$(awk '/^Pkg.Revision/ {print $NF}' "$root/source.properties")" == "$rev" ]] || continue
+            guest_ndk="$rev"
+            break
+          done
+          test -n "$guest_ndk" || { echo "::error::No compatible preinstalled x86_64 NDK"; exit 1; }
+          echo "GUEST_NDK_REV=$guest_ndk" | tee -a "$GITHUB_ENV"
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target x86_64-linux-android
           sudo apt-get update -q
           sudo apt-get install -y acl ffmpeg
@@ -84,6 +99,7 @@ jobs:
           git merge-base --is-ancestor "$BASELINE" HEAD
           git log -1 --format='%H %T %P' "$BASELINE" >>"$RUNNER_TEMP/evidence/source.txt"
           rustc -vV >>"$RUNNER_TEMP/evidence/source.txt"
+          echo "Emulator NDK $guest_ndk" >>"$RUNNER_TEMP/evidence/source.txt"
       - name: Build original v0.3.0 player for the emulator
         run: |
           set -euo pipefail
@@ -91,18 +107,23 @@ jobs:
           previous="$RUNNER_TEMP/released-source"
           mkdir -p "$previous"
           git archive "$BASELINE" | tar -x -C "$previous"
-          # Change only target literals in the archived ARM-only build script.
+          # Change only target and toolchain literals in the archived build script.
           # The original sources, journal readers and qualification gates stay intact.
           driver="$previous/$APP/build-host.sh"
           sed -i -e 's/AARCH64_LINUX_ANDROID/X86_64_LINUX_ANDROID/g' \
             -e 's/aarch64-linux-android/x86_64-linux-android/g' \
-            -e 's/arm64-v8a/x86_64/g' "$driver"
+            -e 's/arm64-v8a/x86_64/g' -e "s|/ndk/27.2.12479018/|/ndk/$GUEST_NDK_REV/|g" "$driver"
+          grep -F "/ndk/$GUEST_NDK_REV/" "$driver"
           bash "$driver" "$RUNNER_TEMP/baseline" 2>&1 | tee "$RUNNER_TEMP/evidence/baseline-build.log"
       - name: Build candidate and separate driver with an ephemeral QA signer
         run: |
           set -euo pipefail
           export ANDROID_SDK_ROOT="$ANDROID_HOME"
-          bash "$APP/build-host.sh" "$RUNNER_TEMP/candidate" 2>&1 | tee "$RUNNER_TEMP/evidence/candidate-build.log"
+          driver="$APP/build-emulator.sh"
+          sed "s|/ndk/27.2.12479018/|/ndk/$GUEST_NDK_REV/|g" "$APP/build-host.sh" >"$driver"
+          grep -F "/ndk/$GUEST_NDK_REV/" "$driver"
+          bash "$driver" "$RUNNER_TEMP/candidate" 2>&1 | tee "$RUNNER_TEMP/evidence/candidate-build.log"
+          df -h "$RUNNER_TEMP" "$HOME"
           instr="$APP/tests/instrumentation"
           bash "$instr/build.sh" "$RUNNER_TEMP/tests"
           apk=aetherbox-host-unsigned-static.apk
