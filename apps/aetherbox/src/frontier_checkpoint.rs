@@ -34,6 +34,19 @@ use eidolith::nexus::crc32_ieee;
 
 pub(crate) const MAX: usize = 32 * 1024 * 1024;
 const MAGIC: &[u8; 4] = b"AFP1";
+
+// A portable Dominion replay now uses different land, birth and harvest
+// rules from early development snapshots. A valid signature authenticates
+// those bytes, but cannot tell us which rules produced them. Record that
+// revision before the cursor (where an old reader expects a bounded length).
+// AFB1 is an authoritative private anchor with no full journal to replay.
+// Never invalidate it through this optional ABJF cache policy.
+fn disposable_revision(binding: &[u8]) -> Option<&'static [u8; 4]> {
+    // Bit 5 is the Dominion flag in lineage::frontier_flags, in both modes.
+    (binding.starts_with(b"ABJF") && binding.get(15).is_some_and(|flags| flags & 0x20 != 0))
+        .then_some(b"DOM1")
+}
+
 fields!(FarmhandOrder { plot, worker });
 fields!(CivicRendezvous {
     source,
@@ -143,6 +156,9 @@ pub(crate) fn freeze_bound(
     }
     let mut out = MAGIC.to_vec();
     blob(&mut out, portable);
+    if let Some(revision) = disposable_revision(portable) {
+        out.extend_from_slice(revision);
+    }
     macro_rules! section {
         ($b:expr) => {
             blob(&mut out, &$b)
@@ -239,6 +255,11 @@ pub(crate) fn thaw_bound(
     let mut r = Reader::new(body);
     if r.take(4)? != MAGIC || r.blob(MAX)? != portable {
         return None;
+    }
+    if let Some(revision) = disposable_revision(portable) {
+        if r.take(revision.len())? != revision {
+            return None;
+        }
     }
     let rolling=portable.starts_with(b"AFB1");
     let cursor = if rolling {
