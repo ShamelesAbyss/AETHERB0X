@@ -44,7 +44,35 @@ public final class ForgeChartTest {
         abj[3]='8';abj[15]=1;assert !WorldSlots.isPortableBackup(abj);
         abj[3]='F';abj[15]=(byte)161;abj[14]=14;assert !WorldSlots.isPortableBackup(abj);
     }
+    private static ForgeChart preview(long seed,boolean peaceful){
+        ForgeChart.Request r=new ForgeChart.Request(seed,2,64,true,peaceful,true);
+        return ForgeChart.read(r,packet(64,true));
+    }
+    private static void history(){
+        ForgeChart.History h=new ForgeChart.History();
+        assert h.size()==0&&!h.canGoBack()&&h.back()==null;
+        ForgeChart first=preview(-1L,false), second=preview(2,false), third=preview(3,false);
+        h.remember(first);h.remember(second);h.remember(third);
+        assert h.back()==second&&h.back()==first&&h.back()==null;
+        assert h.size()==3&&h.at(0)==third;
+        h.remember(third);
+        assert h.back()==first;
+        ForgeChart peace=preview(-1L,true);
+        h.remember(peace);
+        assert h.size()==4&&h.at(0).request.peaceful&&h.back()==first;
+        assert h.at(1).request.number().equals("18446744073709551615");
+        ForgeChart same=preview(-1L,false);
+        h.remember(same);
+        assert h.size()==4&&h.at(0)==same&&h.back()==peace;
+        for(int i=10;i<20;i++)h.remember(preview(i,false));
+        assert h.size()==7&&h.at(0).request.seed==19;
+        for(int i=18;i>=13;i--)assert h.back().request.seed==i;
+        assert !h.canGoBack()&&h.back()==null;
+        h.clear();assert h.size()==0&&h.back()==null;
+        h.remember(first);assert !h.canGoBack();
+    }
     public static void main(String[] args){
+        history();
         String full="13762283057876645407";
         long seed=WorldSlots.parseSeed(full);
         assert seed<0;
