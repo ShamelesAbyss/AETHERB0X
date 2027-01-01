@@ -36,9 +36,7 @@ import android.widget.EditText;
 import android.widget.Spinner;
 import android.widget.LinearLayout;
 import android.widget.TextView;
-import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -99,20 +97,25 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private Uri returnedDocument;
     private boolean readingWorldBackup; // Main-thread guard for one provider read.
 
-    // Worker-thread only: all JNI calls, game clock and app-private file operations.
+    // World owner only: all gameplay JNI calls, game clock and slot selection.
     private long nativeHost;
     private boolean hasSurface, resumed, playing, dirty, proof, busy;
     private int speed=1, retries, surfaceGeneration;
     private WorldSlots slots;
-    private String activeSlot;
+    private WorldSlots.Saved activeSlot;
     private volatile long worldRevision=1;
     private final java.util.concurrent.atomic.AtomicLong storageEpoch=new java.util.concurrent.atomic.AtomicLong();
     private LocalCheckpointStore localCache;
-    private final java.util.concurrent.ThreadPoolExecutor checkpointIo=
-            new java.util.concurrent.ThreadPoolExecutor(1,1,0L,
+    // A slow document provider cannot block the private shelf. Each worker
+    // accepts one queued job at most, so pending byte arrays stay bounded.
+    private final java.util.concurrent.ThreadPoolExecutor checkpointIo=storageWorker("AetherCheckpointIO");
+    private final java.util.concurrent.ThreadPoolExecutor documentIo=storageWorker("AetherDocumentIO");
+    private static java.util.concurrent.ThreadPoolExecutor storageWorker(String name){
+        return new java.util.concurrent.ThreadPoolExecutor(1,1,0L,
                     java.util.concurrent.TimeUnit.MILLISECONDS,
                     new java.util.concurrent.ArrayBlockingQueue<>(1),
-                    job->{Thread t=new Thread(job,"AetherCheckpointIO");t.setDaemon(true);return t;});
+                    job->{Thread t=new Thread(job,name);t.setDaemon(true);return t;});
+    }
     private static final int STEP_REPLAY_CEILING=-1;
     private static final int CHRONICLE_TEXT=4,HISTORY_CSV=5,LAST_OUTCOME_TEXT=6,MAX_CHRONICLE_BYTES=32*1024;
     private static final int WORLD_BACKUP=7; // Java-only SAF document kind, not a JNI export kind.
@@ -1639,7 +1642,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         // The chooser authorized just these immutable bytes at this URI.
         // Do not pause or touch the live owner, active slot, or private cache
         // when provider I/O completes; a newly opened world is unrelated.
-        if(!cacheJob(()->{
+        if(!submit(documentIo,()->{
             if(destroyed)return;
             boolean written=false;
             try {
@@ -1667,7 +1670,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         final long epoch=storageEpoch.get(), revision=ticket.world;
         final int generation=requestedGeneration;
         readingWorldBackup=true;
-        if(!cacheJob(()->{
+        if(!submit(documentIo,()->{
             byte[] read=null;
             if(storageCurrent(epoch,revision,generation)){
                 try {
@@ -1702,6 +1705,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     }
 
     private void finishWorldBackupImport(long epoch,long revision,int generation,byte[] bytes) {
+        boolean publishing=false;
         try {
             if(!storageCurrent(epoch,revision,generation)||!resumed||nativeHost==0||busy)return;
             final WorldSlots.CheckpointStatus status=WorldSlots.checkpointStatus(bytes,bytes==null?0:bytes.length);
@@ -1722,19 +1726,36 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             }
             if(!storageCurrent(epoch,revision,generation))return;
             if(!accepted)throw new IOException("Native replay rejected");
-            if(writeFreshWorldBackup(epoch,revision,generation,bytes))
-                announce("World backup imported into a new Realm Shelf slot · current world unchanged");
-        } catch(FreshSlotCleanup failure) {
-            if(!destroyed&&foreground)announce("World backup not imported · its new slot needs recovery");
+            publishing=submit(checkpointIo,()->{
+                String result;
+                try{
+                    result=writeFreshWorldBackup(epoch,revision,generation,bytes)
+                            ?"World backup imported into a new Realm Shelf slot · current world unchanged"
+                            :"Import interrupted · choose the backup again";
+                }catch(FreshSlotCleanup failure){
+                    result="World backup not imported · its new slot needs recovery";
+                }catch(IOException|RuntimeException failure){
+                    result="World backup not imported · existing worlds unchanged";
+                }
+                final String message=result;
+                work.post(()->{
+                    if(!destroyed&&foreground)announce(message);
+                    finishBackupImport();
+                });
+            });
+            if(!publishing)throw new IOException("Shelf worker unavailable");
         } catch(IOException|RuntimeException failure) {
             if(!destroyed&&foreground)announce("World backup not imported · existing worlds unchanged");
         } finally {
-            // This path does not alter running/paused state, audio, active slot,
-            // or native world revision; only release the storage input guard.
-            storagePending=false;
-            changed();
-            ui.post(this::dispatchReturnedDocument);
+            if(!publishing)finishBackupImport();
         }
+    }
+
+    private void finishBackupImport(){
+        // No change to running state, audio, active slot or world revision.
+        storagePending=false;
+        changed();
+        ui.post(this::dispatchReturnedDocument);
     }
 
     private boolean writeFreshWorldBackup(long epoch,long revision,int generation,byte[] bytes)
@@ -1761,7 +1782,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                     ||!storageEpoch.compareAndSet(epoch,epoch+1))return false;
             fresh.finishWrite(stream);
             stream=null;
-            if(!Arrays.equals(readExisting(from,file),bytes))throw new IOException("Backup readback differs");
+            if(!Arrays.equals(from.read(id).bytes,bytes))throw new IOException("Backup readback differs");
             verified=true;
             return true;
         } finally {
@@ -1830,24 +1851,6 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
 
     private static boolean envelope(byte[] b) {
         return WorldSlots.checkpointStatus(b,b==null?0:b.length)==WorldSlots.CheckpointStatus.READY;
-    }
-    private byte[] readExisting(File file) throws IOException {
-        // AtomicFile.openRead can consume its recovery sidecars. Explicit
-        // checkpoint selection never adopts or removes a .bak/.new automatically.
-        return readExisting(slots,file);
-    }
-    private static byte[] readExisting(WorldSlots from,File file) throws IOException {
-        if(from.recovery(file)||!file.isFile()||file.length()>WorldSlots.MAX_JOURNAL)
-            throw new IOException("Checkpoint unavailable");
-        try(FileInputStream in=new FileInputStream(file);
-                ByteArrayOutputStream bytes=new ByteArrayOutputStream((int)file.length())){
-            byte[] part=new byte[8192];
-            for(int n;(n=in.read(part))!=-1;){
-                if(n>WorldSlots.MAX_JOURNAL-bytes.size())throw new IOException("Checkpoint too large");
-                bytes.write(part,0,n);
-            }
-            return bytes.toByteArray();
-        }
     }
 
     private void showNewWorld() {
@@ -2176,8 +2179,8 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         return true;
     }
 
-    private boolean cacheJob(Runnable workItem) {
-        try{checkpointIo.execute(workItem);return true;}
+    private static boolean submit(java.util.concurrent.Executor worker,Runnable workItem) {
+        try{worker.execute(workItem);return true;}
         catch(java.util.concurrent.RejectedExecutionException unavailable){return false;}
     }
     private void finishStorageJob() {
@@ -2186,16 +2189,18 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         changed();
         ui.post(this::dispatchReturnedDocument);
     }
-    private void showOpenedSlot(String slot,boolean cached) {
+    private void showOpenedSlot(WorldSlots.Saved slot,boolean cached) {
         activeSlot=slot;
-        favorite=getPreferences(MODE_PRIVATE).getInt("star."+slot,0);
+        favorite=getPreferences(MODE_PRIVATE).getInt("star."+slot.id,0);
         ++worldRevision;
+        // A submission for the previous world cannot witness this load.
+        proof=false;retries=FRAME_RETRIES;nextDrawMs=0;
         if(hasSurface&&resumed)action(nativeHost,TOOL_SCALE,0,0,toolScale);
         final int assigned=populationCount(nativeHost);
         final String what=assigned>0?"Saved ecology world reopened · "+assigned+" assigned":"Saved world reopened";
         announce(what+(cached?" · checkpoint":"")+" · paused");
     }
-    private void requestPrivateLoad(String slot) {
+    private void requestStorage(String slot) {
         if(storagePending||recoveringStudioRenderer||destroyed||!foreground)return;
         cancelBrushGesture();
         stopDrift();
@@ -2215,23 +2220,26 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             cancelDeferredCue();
             cue(nativeHost,false);
             busy=true;
+            if(slot==null){
+                savePrivateWorld();
+                return;
+            }
             announce("Validating saved world…");
             final WorldSlots from=slots;
             final LocalCheckpointStore cache=checkpointCache();
-            if(from!=null&&cacheJob(()->{
-                byte[] journal=null, cached=null;
+            if(from!=null&&submit(checkpointIo,()->{
+                WorldSlots.Saved saved=null;
+                byte[] cached=null;
                 try {
-                    journal=readExisting(from,from.path(slot));
-                    if(envelope(journal)&&WorldSlots.canUseLocalCache(journal))cached=cache.read(slot,journal);
+                    saved=from.read(slot);
+                    cached=cache.read(saved.id,saved.bytes);
                 }catch(IOException|RuntimeException ignored){/* preserve original */}
-                final byte[] published=journal, payload=cached;
-                work.post(()->finishPrivateLoad(slot,epoch,revision,generation,published,payload));
+                final WorldSlots.Saved published=saved;
+                final byte[] payload=cached;
+                work.post(()->finishPrivateLoad(published,epoch,revision,generation,payload));
             }))return;
-            // A full optional cache worker is not grounds to lose ABJ access.
-            byte[] journal=null;
-            try {if(from!=null)journal=readExisting(from,from.path(slot));}
-            catch(IOException|RuntimeException ignored){/* preserve original */}
-            finishPrivateLoad(slot,epoch,revision,generation,journal,null);
+            announce("Realm Shelf unavailable · current world unchanged");
+            finishStorageJob();
         }))storagePending=false;
     }
     private LocalCheckpointStore checkpointCache() {
@@ -2242,17 +2250,20 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         return foreground&&!destroyed&&!studioOpen&&!recoveringStudioRenderer
                 && storageEpoch.get()==epoch && worldRevision==revision && requestedGeneration==generation;
     }
-    private void finishPrivateLoad(String slot,long epoch,long revision,int generation,byte[] abj,byte[] payload) {
+    private void finishPrivateLoad(WorldSlots.Saved slot,long epoch,long revision,int generation,byte[] payload) {
         try {
             if(!storageCurrent(epoch,revision,generation))return;
-            if(WorldSlots.checkpointStatus(abj,abj==null?0:abj.length)==WorldSlots.CheckpointStatus.NEWER_FORMAT){
+            if(slot==null)throw new IOException("Missing journal");
+            final byte[] abj=slot.bytes;
+            if(WorldSlots.checkpointStatus(abj,abj.length)==WorldSlots.CheckpointStatus.NEWER_FORMAT){
                 announce("Newer checkpoint format · update AETHERB0X · saved file unchanged");
                 return;
             }
             if(!envelope(abj))throw new IOException("Journal rejected");
-            final boolean cached=payload!=null&&WorldSlots.canUseLocalCache(abj)&&prepareLocalCheckpoint(nativeHost,abj,payload);
+            final boolean cached=payload!=null&&prepareLocalCheckpoint(nativeHost,abj,payload);
             if(!cached){
                 if(!storageCurrent(epoch,revision,generation))return;
+                if(abj[3]=='F')announce("Replaying saved world history…");
                 if(!prepareJournalRestore(nativeHost,abj))throw new IOException("Journal rejected");
             }
             // Linearize acceptance against a pause/resize/destroy published
@@ -2263,43 +2274,66 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             if(!claimed)return;
             if(!installed)throw new IOException("Saved world rendering unavailable");
             showOpenedSlot(slot,cached);
+            // A cache miss, changed format or invalid frame is repaired only
+            // after a successful native replay and installation of this slot.
+            if(!cached&&WorldSlots.validUuid(slot.id)&&WorldSlots.canUseLocalCache(abj)){
+                final byte[] fresh=captureCheckpoint(abj,true);
+                final LocalCheckpointStore cache=checkpointCache();
+                if(fresh!=null)submit(checkpointIo,()->cache.write(slot.id,abj,fresh));
+            }
         } catch(IOException failure){
             announce("Load failed · current world and saved files left unchanged");
         } finally {
             finishStorageJob();
         }
     }
-    private void requestStorage(String loadSlot) {
-        if(loadSlot!=null){requestPrivateLoad(loadSlot);return;}
-        queueStorage(()->{
-            if(slots==null)throw new IOException("Storage unavailable");
-            announce("Saving world…");
-            final byte[] bytes=snapshot(nativeHost);
-            if(!envelope(bytes))throw new IOException("Snapshot rejected");
-            final String id=activeSlot!=null?activeSlot:slots.newId();
-            final File file=slots.path(id);
-            if(slots.recovery(file)||activeSlot==null&&file.exists())throw new IOException("Saved world protected");
-            final AtomicFile slot=new AtomicFile(file);
-            FileOutputStream stream=null;
-            try {
-                stream=slot.startWrite();
-                stream.write(bytes);
-                slot.finishWrite(stream);
-                stream=null;
-            }catch(IOException failure) {
-                if(stream!=null)slot.failWrite(stream);
-                throw failure;
+    private byte[] captureCheckpoint(byte[] journal,boolean verifyJournal){
+        try{
+            if(verifyJournal&&!Arrays.equals(snapshot(nativeHost),journal))return null;
+            return localCheckpoint(nativeHost);
+        }catch(OutOfMemoryError noRoomForOptionalCopy){
+            return null;
+        }
+    }
+
+    private void savePrivateWorld() {
+        // Capture both views at a single paused tick on the native owner.
+        // Only detached byte arrays cross into the storage worker.
+        announce("Saving world…");
+        final WorldSlots shelf=slots;
+        final WorldSlots.Saved previous=activeSlot;
+        final int starred=favorite;
+        final byte[] bytes=snapshot(nativeHost);
+        if(shelf!=null&&envelope(bytes)){
+            final byte[] payload=(previous==null||WorldSlots.validUuid(previous.id))
+                    &&WorldSlots.canUseLocalCache(bytes)?captureCheckpoint(bytes,false):null;
+            final LocalCheckpointStore cache=checkpointCache();
+            if(submit(checkpointIo,()->{
+                WorldSlots.Saved saved=null;
+                try{
+                    saved=shelf.publish(previous,bytes);
+                    if(payload!=null)cache.write(saved.id,saved.bytes,payload);
+                }catch(IOException|RuntimeException rejected){/* ABJ alone is authoritative */}
+                final WorldSlots.Saved published=saved;
+                work.post(()->finishPrivateSave(published,starred));
+            }))return;
+        }
+        finishPrivateSave(null,starred);
+    }
+
+    private void finishPrivateSave(WorldSlots.Saved published,int starred){
+        try{
+            if(destroyed)return;
+            if(published==null){
+                announce("Save failed · shelf full, protected, or checkpoint not verified");
+                return;
             }
-            if(!Arrays.equals(readExisting(file),bytes))throw new IOException("Save readback differs");
-            activeSlot=id;
-            getPreferences(MODE_PRIVATE).edit().putInt("star."+id,favorite).apply();
+            activeSlot=published;
+            getPreferences(MODE_PRIVATE).edit().putInt("star."+published.id,starred).apply();
             announce("World saved · paused");
-            if(WorldSlots.validUuid(id)&&WorldSlots.canUseLocalCache(bytes)){
-                final byte[] payload=localCheckpoint(nativeHost);
-                final LocalCheckpointStore cache=checkpointCache();
-                if(payload!=null)cacheJob(()->cache.write(id,bytes,payload));
-            }
-        },"Save failed · shelf full, protected, or checkpoint not verified");
+        }finally{
+            finishStorageJob();
+        }
     }
 
     @Override public void surfaceCreated(SurfaceHolder holder) {}
@@ -2381,6 +2415,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         storageEpoch.incrementAndGet();
         destroyed=true;foreground=false;
         checkpointIo.shutdown();
+        documentIo.shutdown();
         audio.close();
         board.getHolder().removeCallback(this);
         work.post(()->{

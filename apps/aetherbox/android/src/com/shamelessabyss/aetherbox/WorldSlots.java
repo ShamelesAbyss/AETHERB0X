@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.shamelessabyss.aetherbox;
 
+import java.io.DataInputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -22,6 +26,7 @@ final class WorldSlots {
     private static final String SHELF = "aetherbox-realms";
     private static final String OLD = "aetherbox-world.abj1";
     private static final String SUFFIX = ".abj1";
+    private static final Object PUBLICATION = new Object();
     private final File dir;
 
     WorldSlots(File dir) throws IOException {
@@ -114,9 +119,10 @@ final class WorldSlots {
     }
 
     static boolean canUseLocalCache(byte[] journal) {
-        // ABJ3 and later deliberately use full native replay until cache equivalence
-        // has separately been established. Existing ABJ1/2 policy is unchanged.
-        return journal!=null&&journal.length>=32&&(journal[3]=='1'||journal[3]=='2')&&journal[15]==0;
+        // Format eligibility only. The private UUID, complete journal digest
+        // and authenticated payload must also match before native validation.
+        return isPortableBackup(journal)
+                &&(journal[3]=='1'||journal[3]=='2'||journal[3]=='F');
     }
 
     static final class Entry {
@@ -157,6 +163,62 @@ final class WorldSlots {
     boolean recovery(File file) throws IOException {
         return child(file.getParentFile(),file.getName()+".bak").exists()
                 ||child(file.getParentFile(),file.getName()+".new").exists();
+    }
+
+    /** A specific private shelf version. Bytes are immutable after handoff. */
+    static final class Saved {
+        final String id;
+        final byte[] bytes;
+        private Saved(String id,byte[] bytes){this.id=id;this.bytes=bytes;}
+    }
+
+    private static byte[] readBounded(File file) throws IOException {
+        long length=file.length();
+        if(!file.isFile()||length<32||length>MAX_JOURNAL)throw new IOException("Checkpoint unavailable");
+        byte[] bytes=new byte[(int)length];
+        try(DataInputStream in=new DataInputStream(new FileInputStream(file))){
+            in.readFully(bytes);
+            if(in.read()!=-1)throw new IOException("Checkpoint changed size");
+        }
+        return bytes;
+    }
+
+    Saved read(String id) throws IOException {
+        File file=path(id);
+        // AtomicFile.openRead may consume a recovery sidecar. Never adopt or
+        // discard a .new/.bak from a historical save while inspecting a slot.
+        if(recovery(file))throw new IOException("Checkpoint needs recovery");
+        return new Saved(id,readBounded(file));
+    }
+
+    /** Publish only a complete native snapshot. An interrupted staging write
+     * leaves the prior shelf file readable. Across activity recreation a late
+     * writer must also prove it still has the exact version it opened. */
+    Saved publish(Saved previous,byte[] journal) throws IOException {
+        if(!isPortableBackup(journal)||previous!=null&&!isPortableBackup(previous.bytes))
+            throw new IOException("Invalid or protected journal");
+        synchronized(PUBLICATION){
+            String id=previous==null?newId():previous.id;
+            File file=path(id);
+            Path pending=Files.createTempFile(file.getParentFile().toPath(),".realm-",".pending");
+            try{
+                try(FileOutputStream out=new FileOutputStream(pending.toFile())){
+                    out.write(journal);
+                    out.getFD().sync();
+                }
+                if(!Arrays.equals(journal,readBounded(pending.toFile())))
+                    throw new IOException("Staged save differs");
+                if(previous==null?present(id):!Arrays.equals(previous.bytes,read(id).bytes))
+                    throw new IOException("Saved world changed");
+                Files.move(pending,file.toPath(),StandardCopyOption.ATOMIC_MOVE,
+                        StandardCopyOption.REPLACE_EXISTING);
+                Saved result=read(id);
+                if(!Arrays.equals(result.bytes,journal))throw new IOException("Save readback differs");
+                return result;
+            }finally{
+                Files.deleteIfExists(pending);
+            }
+        }
     }
 
     private boolean present(String id) throws IOException {
