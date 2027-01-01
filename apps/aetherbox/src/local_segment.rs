@@ -208,6 +208,18 @@ impl LocalSegment {
     }
 
     #[cfg(test)]
+    fn test_default_rain(command: Command) -> bool {
+        matches!(
+            command,
+            Command::Power {
+                power: crate::powers::Power::RainHalo,
+                brush: None,
+                ..
+            }
+        )
+    }
+
+    #[cfg(test)]
     pub(super) fn commit(&mut self, command: Command) -> Result<Receipt, SegmentError> {
         self.ensure_live()?;
         if self.anchor.ruleset == Ruleset::V020
@@ -218,6 +230,7 @@ impl LocalSegment {
                     ..
                 } | Command::Spawn { .. }
             )
+            && !Self::test_default_rain(command)
         {
             return Err(SegmentError::Binding);
         }
@@ -451,7 +464,7 @@ mod tests {
         let weather = hud.category_center(pane, Category::Weather).unwrap();
         inert(&mut ui, &mut hud, &mut segment, weather);
         let rain = hud
-            .action_center(pane, Action::Power(Power::RainHalo))
+            .action_center(pane, Action::Power(Power::QuenchHalo))
             .unwrap();
         inert(&mut ui, &mut hud, &mut segment, rain);
         assert!(matches!(
@@ -737,11 +750,32 @@ mod closed_file_fixture {
             .entries
             .iter()
             .any(|r| matches!(r.entry.command, Command::Spawn { .. }));
-        let row_size = if spawn { ACTOR_ROW } else { PAINT_ROW };
+        // ALS2 is explicitly test-only. The opt-in non-test preview
+        // still refuses this format and continues to accept ALS0/1 only.
+        #[cfg(test)]
+        let rain = local.anchor.ruleset == Ruleset::V020
+            && local
+                .entries
+                .iter()
+                .any(|r| LocalSegment::test_default_rain(r.entry.command));
+        #[cfg(not(test))]
+        let rain = false;
+        let has_receipt_data = spawn || rain;
+        let row_size = if has_receipt_data {
+            ACTOR_ROW
+        } else {
+            PAINT_ROW
+        };
         let mut f = Vec::with_capacity(
             HEADER + local.anchor.bytes.len() + row_size * local.entries.len() + CRC,
         );
-        f.extend_from_slice(if spawn { b"ALS1" } else { b"ALS0" });
+        f.extend_from_slice(if rain {
+            b"ALS2"
+        } else if spawn {
+            b"ALS1"
+        } else {
+            b"ALS0"
+        });
         f.extend_from_slice(&local.anchor.binding.side.to_le_bytes());
         f.extend_from_slice(&local.anchor.binding.seed.to_le_bytes());
         f.push(preset);
@@ -761,11 +795,20 @@ mod closed_file_fixture {
                     Receipt::Terrain,
                 ) => (1, 0),
                 (Command::Spawn { .. }, Receipt::Spawn(id)) if id != 0 => (2, id),
+                #[cfg(test)]
+                (cmd, Receipt::Power(r))
+                    if rain
+                        && LocalSegment::test_default_rain(cmd)
+                        && !r.blocked
+                        && (1..=13).contains(&r.changed) =>
+                {
+                    (3, u64::from(r.changed))
+                }
                 _ => return Err(SegmentError::Binding),
             };
             f.extend_from_slice(&encode_entry(row.entry));
             f.push(tag);
-            if spawn {
+            if has_receipt_data {
                 f.extend_from_slice(&id.to_le_bytes());
             }
         }
@@ -781,6 +824,8 @@ mod closed_file_fixture {
         let row_size = match &bytes[..4] {
             b"ALS0" => PAINT_ROW,
             b"ALS1" => ACTOR_ROW,
+            #[cfg(test)]
+            b"ALS2" if expected.ruleset == Ruleset::V020 => ACTOR_ROW,
             _ => return Err(bad()),
         };
         let end = bytes.len() - CRC;
@@ -842,6 +887,17 @@ mod closed_file_fixture {
                     0,
                 ) => Receipt::Terrain,
                 (Command::Spawn { .. }, 2, id) if id != 0 => Receipt::Spawn(id),
+                #[cfg(test)]
+                (cmd, 3, id)
+                    if &bytes[..4] == b"ALS2"
+                        && LocalSegment::test_default_rain(cmd)
+                        && (1..=13).contains(&id) =>
+                {
+                    Receipt::Power(crate::powers::PowerReceipt {
+                        changed: id as u16,
+                        blocked: false,
+                    })
+                }
                 _ => return Err(bad()),
             };
             if entry.tick < prior
@@ -1087,6 +1143,145 @@ mod closed_file_fixture {
             Err(DurablePreviewError::Rejected)
         );
         assert_eq!(owner.tick(), 1);
+    }
+
+    #[cfg(feature = "private-durable-preview")]
+    #[test]
+    fn test_only_rain_halo_closed_suffix_auth_and_wet_ground_continuation() {
+        use crate::{
+            calamity_tape::CalamityTape,
+            hud::{Action, Category, Hud},
+            powers::Power,
+            presentation::{Tap, WorldUi},
+            view::Camera,
+        };
+        let mut world =
+            World::new_with_ruleset(4507, Preset::BoxWorld, 128, Ruleset::V020).unwrap();
+        world.calamities = CalamityTape::new_v020_proof(128).unwrap();
+        world.advance().unwrap();
+        let mut hot = LocalSegment::capture(&world).unwrap();
+        drop(world);
+        let mut ui = WorldUi::compact();
+        let mut hud = Hud::default();
+        hud.set_dock_expanded(false);
+        let pane = [540, 720];
+        let camera = Camera::fit(128, pane);
+        let origin = camera.origin(pane);
+        let pitch = camera.pitch();
+        let x = (24..56)
+            .find(|&x| hot.world().cell(x, 32).unwrap().water_mu == 0)
+            .unwrap();
+        let target = [
+            origin[0] + (f32::from(x) + 0.5) * pitch,
+            origin[1] + 32.5 * pitch,
+        ];
+        let before = hot.world().cell(x, 32).unwrap();
+        let unrelated = hot.world().cell(90, 32).unwrap();
+        let select = |ui: &mut WorldUi, hot: &mut LocalSegment, p| {
+            assert_eq!(ui.tap_owned(hot, camera, pane, p).unwrap(), Tap::Consumed);
+        };
+        let weather = hud.category_center(pane, Category::Weather).unwrap();
+        hud.tap(pane, weather[0], weather[1]);
+        select(&mut ui, &mut hot, weather);
+        select(
+            &mut ui,
+            &mut hot,
+            hud.action_center(pane, Action::Power(Power::RainHalo))
+                .unwrap(),
+        );
+        let Tap::Action(Receipt::Power(receipt)) =
+            ui.tap_owned(&mut hot, camera, pane, target).unwrap()
+        else {
+            panic!("actual native Rain Halo receipt");
+        };
+        assert!((1..=13).contains(&receipt.changed) && !receipt.blocked);
+        let wet = hot.world().cell(x, 32).unwrap();
+        assert!(wet.water_mu > before.water_mu);
+        assert_eq!(
+            (wet.material, wet.elevation_cm),
+            (before.material, before.elevation_cm)
+        );
+        assert_eq!(hot.world().cell(90, 32), Some(unrelated));
+        let invariant = hot.world().canonical_bytes().unwrap();
+        select(
+            &mut ui,
+            &mut hot,
+            hud.action_center(pane, Action::Power(Power::QuenchHalo))
+                .unwrap(),
+        );
+        assert!(matches!(
+            ui.tap_owned(&mut hot, camera, pane, target),
+            Err(JournalError::CommandRejected)
+        ));
+        assert_eq!(hot.world().canonical_bytes().unwrap(), invariant);
+        assert_eq!(hot.stats().actions, 1);
+
+        let expected = Expected {
+            side: 128,
+            ruleset: Ruleset::V020,
+            seed: 4507,
+            preset: Preset::BoxWorld,
+            generation: 0,
+        };
+        let descriptor = DurableSlotDescriptor {
+            slot: [0, 0, 0, 0, 0, 0, 0x40, 0, 0x80, 0, 0, 0, 0, 0, 0, 1],
+            profile: PRIVATE_DURABLE_PROFILE,
+            seed: expected.seed,
+            side: expected.side,
+            preset: expected.preset,
+            ruleset: expected.ruleset,
+            generation: 0,
+            anchor_tick: 1,
+            terminal_tick: 1,
+        };
+        let bytes = fixture_frame(&hot).unwrap();
+        assert_eq!(&bytes[..4], b"ALS2");
+        assert_eq!(
+            preview_authenticated_durable_slot(descriptor, &bytes, |d, candidate| d == descriptor
+                && candidate == bytes.as_slice()),
+            Ok(DurableSlotPreview {
+                descriptor,
+                suffix_commands: 1
+            })
+        );
+        let mut wrong_receipt = bytes.clone();
+        let receipt_at = wrong_receipt.len() - CRC - 8;
+        wrong_receipt[receipt_at] = if receipt.changed == 1 { 2 } else { 1 };
+        let crc_at = wrong_receipt.len() - CRC;
+        let crc = crc32_ieee(&wrong_receipt[..crc_at]);
+        wrong_receipt[crc_at..].copy_from_slice(&crc.to_le_bytes());
+        assert_eq!(
+            preview_authenticated_durable_slot(descriptor, &wrong_receipt, |_, _| true),
+            Err(DurablePreviewError::Rejected)
+        );
+        let mut cold = recover_frame(&bytes, expected).unwrap();
+        assert_eq!(cold.world().cell(x, 32), Some(wet));
+        assert_eq!(cold.world().canonical_bytes().unwrap(), invariant);
+        for _ in 0..3 {
+            hot.advance().unwrap();
+            cold.advance().unwrap();
+            assert_eq!(
+                cold.world().canonical_bytes().unwrap(),
+                hot.world().canonical_bytes().unwrap()
+            );
+        }
+        cold.rollover().unwrap();
+        let anchor = fixture_frame(&cold).unwrap();
+        assert_eq!(&anchor[..4], b"ALS0");
+        let mut rolled = recover_frame(
+            &anchor,
+            Expected {
+                generation: 1,
+                ..expected
+            },
+        )
+        .unwrap();
+        rolled.advance().unwrap();
+        hot.advance().unwrap();
+        assert_eq!(
+            rolled.world().canonical_bytes().unwrap(),
+            hot.world().canonical_bytes().unwrap()
+        );
     }
 
     #[test]
