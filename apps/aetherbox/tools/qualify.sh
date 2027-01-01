@@ -104,16 +104,20 @@ manifest="$app/Cargo.toml"
 } > "$out/build-context.txt"
 
 # Verify ancestry without requiring the current local branch HEAD to equal the pin.
-# All tracked/untracked nonignored changes must remain within the app subtree.
+# Downstream packaging is limited to the game, its own workflow and published
+# documentation. All stock engine, native, Android SDK and tool paths are pinned.
+scope=(. ':(exclude)apps/aetherbox' ':(exclude).github/workflows/aetherbox-journey.yml'
+       ':(exclude)README.md' ':(exclude)handoff.MD' ':(exclude)CHANGELOG.md'
+       ':(exclude)docs/first-light')
 if ! git merge-base --is-ancestor "$BASE" HEAD ||
-   ! git diff --quiet "$BASE" -- . ':(exclude)apps/aetherbox' ||
-   [[ -n "$(git ls-files --others --exclude-standard -- . ':(exclude)apps/aetherbox')" ]]; then
-  fail exact_engine_base "not a descendant of $BASE or stock paths were touched outside apps/aetherbox"
+   ! git diff --quiet "$BASE" -- "${scope[@]}" ||
+   [[ -n "$(git ls-files --others --exclude-standard -- "${scope[@]}")" ]]; then
+  fail exact_engine_base "not a descendant of $BASE or stock paths were touched outside the downstream scope"
   exit 1
 fi
 pass exact_engine_base 'pinned ancestry and untouched stock paths'
 fingerprint_app() {
-  git ls-files -z --cached --others --exclude-standard -- apps/aetherbox |
+  git ls-files -z --cached --others --exclude-standard -- apps/aetherbox .github/workflows/aetherbox-journey.yml README.md handoff.MD CHANGELOG.md docs/first-light |
     sort -zu | xargs -0 -r sha256sum
 }
 fingerprint_app >"$out/app-input-start.sha256"
@@ -164,7 +168,7 @@ LOG
       done
     done
   done
-  # Require 25 cases × 3 concrete artifacts before byte comparison.
+  # Require 25 cases Ã— 3 concrete artifacts before byte comparison.
   [[ $(find "$dir/a" -maxdepth 1 -type f | wc -l) -eq 75 &&
      $(find "$dir/b" -maxdepth 1 -type f | wc -l) -eq 75 ]] || return 1
   compare_trees "$dir/a" "$dir/b" >"$dir/SHA256SUMS"
@@ -292,7 +296,7 @@ fi
 
 if fingerprint_app >"$out/app-input-end.sha256" &&
    cmp -s -- "$out/app-input-start.sha256" "$out/app-input-end.sha256" &&
-   git diff --quiet "$BASE" -- . ':(exclude)apps/aetherbox'; then
+   git diff --quiet "$BASE" -- "${scope[@]}"; then
   pass source_stability 'app inputs byte-identical at start/end, stock still untouched'
 else
   fail source_stability 'checkout changed during qualification; re-run on the final inputs'

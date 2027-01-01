@@ -1,8 +1,10 @@
 name: AETHERB0X Android gameplay and upgrade
 
-# Opt-in only. This runner never has release credentials and publishes no APK.
+# Internal pull requests and manual checks. No release keys or APK uploads.
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [main]
 
 permissions:
   contents: read
@@ -12,7 +14,45 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  arm64:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      RUSTUP_TOOLCHAIN: '1.100.1'
+      ANDROID_ABI: arm64-v8a
+      ANDROID_STATIC_PACKAGE_CHECK: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Verify ARM64 player and Java save, recovery and sound regressions
+        run: |
+          set -euo pipefail
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-linux-android
+          cd apps/aetherbox/android
+          bash build-host.sh "$RUNNER_TEMP/player"
+          apk="$RUNNER_TEMP/player/aetherbox-host-unsigned-static.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging "$apk" > "$RUNNER_TEMP/identity"
+          grep -F "package: name='com.shamelessabyss.aetherbox' versionCode='5' versionName='0.4.0'" "$RUNNER_TEMP/identity"
+          grep -Fx "native-code: 'arm64-v8a'" "$RUNNER_TEMP/identity" || grep -E "^native-code: 'arm64-v8a'[[:space:]]*$" "$RUNNER_TEMP/identity"
+          testdir="$RUNNER_TEMP/player/classes"
+          jvm_cp="$testdir:$ANDROID_HOME/platforms/android-35/android.jar"
+          tests=(WorldSlotsTest.java tests/{LocalCheckpointStore,DurableCheckpointPair,ScoreCueMixer,DeferredCue,SoundLevel}Test.java)
+          javac -encoding UTF-8 -classpath "$jvm_cp" -d "$testdir" "${tests[@]}"
+          for test in "${tests[@]}"; do
+            class="$(basename "$test" .java)"
+            java -ea -cp "$jvm_cp" "com.shamelessabyss.aetherbox.$class"
+          done
   journey:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     env:
@@ -57,12 +97,12 @@ jobs:
           sed -i -e 's/AARCH64_LINUX_ANDROID/X86_64_LINUX_ANDROID/g' \
             -e 's/aarch64-linux-android/x86_64-linux-android/g' \
             -e 's/arm64-v8a/x86_64/g' "$driver"
-          bash "$driver" "$RUNNER_TEMP/baseline" | tee "$RUNNER_TEMP/evidence/baseline-build.log"
+          bash "$driver" "$RUNNER_TEMP/baseline" 2>&1 | tee "$RUNNER_TEMP/evidence/baseline-build.log"
       - name: Build candidate and separate driver with an ephemeral QA signer
         run: |
           set -euo pipefail
           export ANDROID_SDK_ROOT="$ANDROID_HOME"
-          bash "$APP/build-host.sh" "$RUNNER_TEMP/candidate" | tee "$RUNNER_TEMP/evidence/candidate-build.log"
+          bash "$APP/build-host.sh" "$RUNNER_TEMP/candidate" 2>&1 | tee "$RUNNER_TEMP/evidence/candidate-build.log"
           instr="$APP/tests/instrumentation"
           bash "$instr/build.sh" "$RUNNER_TEMP/tests"
           apk=aetherbox-host-unsigned-static.apk

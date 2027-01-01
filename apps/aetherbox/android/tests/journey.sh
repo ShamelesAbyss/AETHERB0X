@@ -14,7 +14,12 @@ instr="$here/instrumentation"
 source "$instr/emulator.sh"
 device() { timeout 15s adb -s "$serial" "$@"; }
 prop() { device shell getprop "$1" | tr -d '\r'; }
-[[ "$(device emu avd name | tr -d '\r' | sed -n '1p')" == aetherbox-journey ]]
+# Prefer the boot property. Some hosted images disable console commands.
+avd="$(prop ro.boot.qemu.avd_name)"
+if [[ -z "$avd" ]]; then
+  avd="$(device emu avd name | tr -d '\r' | sed -n '1p')"
+fi
+[[ "$avd" == aetherbox-journey ]] || { echo "Unexpected AVD: $avd" >&2; exit 1; }
 [[ "$(prop ro.build.version.sdk)" == 35 && "$(prop ro.product.cpu.abi)" == x86_64 ]]
 [[ "$(prop sys.boot_completed)" == 1 ]]
 packages="$(device shell pm list packages | tr -d '\r')"
@@ -31,7 +36,7 @@ for tool in ffprobe ffmpeg python3; do command -v "$tool" >/dev/null; done
   sha256sum baseline.apk candidate.apk instrumentation.apk
 ) >"$out/packages.sha256"
 {
-  echo "$serial"
+  echo "$serial $avd"
   prop ro.build.fingerprint
   device shell wm size
   device shell wm density
@@ -81,12 +86,12 @@ grep -Eq 'versionCode=5([[:space:]]|$)' "$out/installed.txt"
 
 # One uncut guest recording across live inputs. Do not replace failed video
 # with a slideshow of the independently collected screenshots.
-timeout 170s adb -s "$serial" shell \
-  "echo \$\$ >$pidfile; exec screenrecord --size 720x1600 --bit-rate 3000000 --time-limit 155 $movie" \
+timeout 185s adb -s "$serial" shell \
+  "echo \$\$ >$pidfile; exec screenrecord --size 720x1440 --bit-rate 4500000 --time-limit 175 $movie" \
   >"$out/record.log" 2>&1 &
 record_job=$!
 sleep 1
-timeout 145s bash "$instr/run-phase.sh" journey "$out/journey"
+timeout 165s bash "$instr/run-phase.sh" journey "$out/journey"
 stop_recording
 
 # Cold-open the same shelf with a tablet-like viewport. No app data is cleared.
