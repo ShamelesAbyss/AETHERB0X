@@ -75,8 +75,7 @@ finish() {
 trap finish EXIT
 adb -s "$serial" logcat -v threadtime -s EIDOLITH-LUMEN:I AndroidRuntime:E Vulkan:E libc:F ActivityManager:W >"$out/guest.log" &
 log_job=$!
-# Start in portrait at boot. Resizing a busy launcher twice during first
-# boot caused persistent Quickstep ANRs on some two-core runners.
+# Start in portrait at boot. Avoid resizing a busy launcher during setup.
 for scale in animator_duration_scale transition_animation_scale window_animation_scale; do
   device shell settings put global "$scale" 0
 done

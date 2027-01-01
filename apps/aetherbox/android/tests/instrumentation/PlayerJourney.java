@@ -34,7 +34,7 @@ public final class PlayerJourney extends Instrumentation {
     private static final String APP = "com.shamelessabyss.aetherbox";
     private String phase, stage;
     private UiAutomation ui;
-    private boolean waitedForLauncher;
+    private boolean recoveredLauncher;
     private final Bundle results = new Bundle();
 
     @Override public void onCreate(Bundle arguments) {
@@ -103,18 +103,21 @@ public final class PlayerJourney extends Instrumentation {
             AccessibilityNodeInfo root = ui.getRootInActiveWindow();
             AccessibilityNodeInfo match = scan(root, query);
             if (match != null) return match;
-            if (!waitedForLauncher && "+Vulkan queue accepted".equals(query)
-                    && "baseline".equals(phase) && quickstep(root)) {
-                // The API 35 home launcher can stall at first resize. Record
-                // the exact obstruction, then recheck before choosing Wait.
-                // Never close a process or dismiss a player ANR.
-                waitedForLauncher = true;
+            if (!recoveredLauncher && "baseline".equals(phase) && quickstep(root)) {
+                // On this disposable API 35 guest, Wait reopens the same
+                // launcher ANR over the baseline. Allow Android to restart
+                // only Quickstep, via its own dialog, once. Never use a
+                // coordinate here that could land on a different window.
+                recoveredLauncher = true;
                 shot("quickstep-stall");
                 stage = "waiting for " + query;
                 root = ui.getRootInActiveWindow();
                 if (quickstep(root)) {
-                    click(scan(root, "=Wait"));
-                    results.putString("launcher", "Quickstep wait once");
+                    AccessibilityNodeInfo close = scan(root, "=Close app");
+                    if (close == null || !close.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                        throw new AssertionError("Quickstep system control unavailable");
+                    results.putString("launcher", "Quickstep system recovery once");
+                    waitMs(900);
                 }
                 continue;
             }
