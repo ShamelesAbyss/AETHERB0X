@@ -53,7 +53,7 @@ world. The selected checkpoint is the only one subsequent Saves can update. The
 original legacy file stays at its original path and is never selected by New.
 Malformed files and recovery sidecars are not automatically removed, adopted, or
 replaced. There are no automatic writes, reads that repair sidecars, destructive
-slot operations, Android save exports, or automatic restore on process restart.
+slot operations or automatic restore on process restart.
 
 The original vector launcher icon depicts a brass-framed teal world cube, with a
 monochrome themed variant on Android 13+. It uses no external art. Sound starts
@@ -207,3 +207,12 @@ Automatic retains the original 64 × 64 normal and 96 × 96 Ecology defaults.
 Seed, preset and chosen size travel in the same ABJ envelope; older slots do
 not change. Wider maps reach the existing replay budget sooner. The Chronicle
 shows the exact ticks remaining for the live world.
+
+### Portable world backup (export only)
+
+In gameplay, choose **World → Export world backup…**, then pick a destination
+in Android's document chooser. The `.abj` is a copy of the current native
+journal at capture, including gameplay changes made since the last shelf
+save. It does not create or replace a Realm Shelf slot. Android does not yet
+import world backups. A provider write error may leave an incomplete document
+at the chosen destination; export again if notified of a failure.

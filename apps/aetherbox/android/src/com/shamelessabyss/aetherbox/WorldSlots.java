@@ -4,6 +4,7 @@ package com.shamelessabyss.aetherbox;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
@@ -61,6 +62,27 @@ final class WorldSlots {
                 ((version=='3'||version=='4'||version=='5'||version=='6'||version=='7')&&count==0)||extra%228!=0||extra/228>count)
             return CheckpointStatus.RECOVERY;
         return CheckpointStatus.READY;
+    }
+
+    /** A bounded shell check for exact bytes just captured by the native
+     * owner. Not an importer or an authority to accept external saves. */
+    static boolean isPortableBackup(byte[] journal) {
+        return checkpointStatus(journal,journal==null?0:journal.length)==CheckpointStatus.READY;
+    }
+
+    static byte[] freezePortableBackup(byte[] journal) {
+        return isPortableBackup(journal)?journal.clone():null;
+    }
+
+    interface BackupDestination { OutputStream open() throws IOException; }
+
+    /** Do not report success until the chosen provider stream closes. */
+    static void writePortableBackup(byte[] journal, BackupDestination destination) throws IOException {
+        if(!isPortableBackup(journal))throw new IOException("Backup shape rejected");
+        try(OutputStream out=destination.open()){
+            if(out==null)throw new IOException("No document writer");
+            out.write(journal);
+        }
     }
 
     static boolean canUseLocalCache(byte[] journal) {

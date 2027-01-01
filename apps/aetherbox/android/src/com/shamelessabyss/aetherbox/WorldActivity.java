@@ -99,6 +99,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                     job->{Thread t=new Thread(job,"AetherCheckpointIO");t.setDaemon(true);return t;});
     private static final int STEP_REPLAY_CEILING=-1;
     private static final int CHRONICLE_TEXT=4,HISTORY_CSV=5,LAST_OUTCOME_TEXT=6,MAX_CHRONICLE_BYTES=32*1024;
+    private static final int WORLD_BACKUP=7; // Java-only SAF document kind, not a JNI export kind.
     private long pulseAttempts, vsyncCallbacks, frameRequests, gameplayReceipts, audioQueueAccepts;
     private Choreographer choreographer;
     private boolean drawPending;
@@ -424,12 +425,13 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private void showWorldControls() {
         if(storagePending||studioOpen||destroyed||!foreground)return;
         new AlertDialog.Builder(this).setTitle("World")
-                .setItems(new String[]{"New world or starter scenario","Save current world","Load saved world","Fit whole map"},
+                .setItems(new String[]{"New world or starter scenario","Save current world","Load saved world","Fit whole map","Export world backup…"},
                         (d,index)->{
                             if(index==0)showNewWorld();
                             else if(index==1)requestStorage(null);
                             else if(index==2)showWorldShelf();
                             else if(index==3)postInput(4,0,0,1);
+                            else if(index==4)exportWorldBackup();
                         }).setNegativeButton("Close",null).show();
     }
 
@@ -1031,6 +1033,24 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         });
     }
 
+    private void exportWorldBackup() {
+        if(pendingDocument!=null||returnedDocument!=null||storagePending||studioOpen
+                ||destroyed||!foreground)return;
+        final long revision=worldRevision;
+        // Capture the canonical journal on the native owner thread, not
+        // the last saved slot. Taking a snapshot never writes the shelf.
+        work.post(()->{
+            if(nativeHost==0||busy||storagePending||studioOpen||destroyed||!foreground
+                    ||!resumed||worldRevision!=revision)return;
+            final byte[] bytes=WorldSlots.freezePortableBackup(snapshot(nativeHost));
+            if(bytes==null){announce("World backup unavailable");return;}
+            final DocumentTicket ticket=new DocumentTicket(SAF_WRITE,0,WORLD_BACKUP,revision,bytes);
+            ui.post(()->{
+                if(worldRevision==revision&&!studioOpen&&!storagePending)openDocument(ticket);
+            });
+        });
+    }
+
     private void stageExport(int kind) {
         if(pendingDocument!=null||returnedDocument!=null)return;
         queueStorage(()->{
@@ -1078,9 +1098,10 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         Intent chooser=new Intent(ticket.request==SAF_WRITE?Intent.ACTION_CREATE_DOCUMENT:Intent.ACTION_OPEN_DOCUMENT);
         chooser.addCategory(Intent.CATEGORY_OPENABLE);
         if(ticket.request==SAF_WRITE){
-            chooser.setType(ticket.kind==HISTORY_CSV?"text/csv":ticket.kind==3?"application/json":ticket.kind==2?"application/octet-stream":"image/png");
+            chooser.setType(ticket.kind==HISTORY_CSV?"text/csv":ticket.kind==3?"application/json":(ticket.kind==2||ticket.kind==WORLD_BACKUP)?"application/octet-stream":"image/png");
             final String name=ticket.kind==0?"AETHERB0X-map.png":ticket.kind==1?"AETHERB0X-portrait.png":
-                ticket.kind==2?"AETHERB0X-creature.eth1":ticket.kind==HISTORY_CSV?"AETHERB0X-world-history.csv":"AETHERB0X-oracle.json";
+                ticket.kind==2?"AETHERB0X-creature.eth1":ticket.kind==HISTORY_CSV?"AETHERB0X-world-history.csv":
+                ticket.kind==WORLD_BACKUP?"AETHERB0X-world.abj":"AETHERB0X-oracle.json";
             chooser.putExtra(Intent.EXTRA_TITLE,name);
             chooser.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
         }else{
@@ -1108,12 +1129,38 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         dispatchReturnedDocument();
     }
 
+    private void writeWorldBackup(Uri uri,DocumentTicket ticket) {
+        // The chooser authorized just these immutable bytes at this URI.
+        // Do not pause or touch the live owner, active slot, or private cache
+        // when provider I/O completes; a newly opened world is unrelated.
+        if(!cacheJob(()->{
+            if(destroyed)return;
+            boolean written=false;
+            try {
+                WorldSlots.writePortableBackup(ticket.payload,
+                        ()->getContentResolver().openOutputStream(uri,"wt"));
+                written=true;
+            } catch(IOException|RuntimeException failure) {
+                // SAF providers need not offer atomic writes: report failure
+                // rather than claiming the chosen document was preserved.
+            }
+            final String result=written
+                    ?"World backup exported · includes unsaved changes at capture"
+                    :"World backup export failed · check the chosen destination";
+            work.post(()->{if(!destroyed)announce(result);});
+        }))work.post(()->{if(!destroyed)announce("World backup export busy · try again");});
+    }
+
     private void dispatchReturnedDocument() {
         if(!foreground||destroyed||returnedDocument==null||pendingDocument==null||storagePending)return;
         final Uri uri=returnedDocument;
         final DocumentTicket ticket=pendingDocument;
         returnedDocument=null;
         pendingDocument=null;
+        if(ticket.request==SAF_WRITE&&ticket.kind==WORLD_BACKUP){
+            writeWorldBackup(uri,ticket);
+            return;
+        }
         queueStorage(()->{
             if(ticket.request==SAF_WRITE){
                 if(!validDocument(ticket.kind,ticket.payload))throw new IOException("Export payload invalid");

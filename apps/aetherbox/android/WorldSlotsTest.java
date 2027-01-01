@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.shamelessabyss.aetherbox;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -123,6 +126,53 @@ public final class WorldSlotsTest {
         assert reopened.list().stream().anyMatch(e->e.id.equals(beta)
                 &&e.status==WorldSlots.CheckpointStatus.RECOVERY);
         assert Arrays.equals(Files.readAllBytes(reopened.path(beta).toPath()),truncated);
+        // Export admission is the native snapshot's exact portable envelope,
+        // not an app-private cache and not the provider's MIME type.
+        assert WorldSlots.freezePortableBackup(null)==null;
+        assert WorldSlots.freezePortableBackup(new byte[31])==null;
+        assert WorldSlots.freezePortableBackup(new byte[WorldSlots.MAX_JOURNAL+1])==null;
+        byte[] liveSnapshot=header(71L,3);
+        byte[] detached=WorldSlots.freezePortableBackup(liveSnapshot);
+        assert detached!=null&&detached!=liveSnapshot&&Arrays.equals(detached,liveSnapshot);
+        liveSnapshot[3]='9';
+        assert detached[3]=='1';
+        assert WorldSlots.freezePortableBackup(liveSnapshot)==null;
+        liveSnapshot[3]='8'; // Wrong marker.
+        assert WorldSlots.freezePortableBackup(liveSnapshot)==null;
+        liveSnapshot[15]=1;
+        assert Arrays.equals(WorldSlots.freezePortableBackup(liveSnapshot),liveSnapshot);
+
+        // Capture the same stream contract used by the chosen Android
+        // provider without requiring or touching a real external destination.
+        final boolean[] closed={false};
+        ByteArrayOutputStream sink=new ByteArrayOutputStream(){
+            @Override public void close(){closed[0]=true;}
+        };
+        WorldSlots.writePortableBackup(detached,()->sink);
+        assert closed[0]&&Arrays.equals(sink.toByteArray(),detached);
+        try {
+            WorldSlots.writePortableBackup(null,()->{throw new AssertionError("invalid bytes opened");});
+            throw new AssertionError("invalid bytes accepted");
+        } catch(IOException expected){assert expected.getMessage().equals("Backup shape rejected");}
+        try {
+            WorldSlots.writePortableBackup(detached,()->null);
+            throw new AssertionError("null stream accepted");
+        } catch(IOException expected){assert expected.getMessage().equals("No document writer");}
+        closed[0]=false;
+        try {
+            WorldSlots.writePortableBackup(detached,()->new OutputStream(){
+                @Override public void write(int b) throws IOException {throw new IOException("write");}
+                @Override public void close(){closed[0]=true;}
+            });
+            throw new AssertionError("write failure hidden");
+        } catch(IOException expected){assert expected.getMessage().equals("write")&&closed[0];}
+        try {
+            WorldSlots.writePortableBackup(detached,()->new ByteArrayOutputStream(){
+                @Override public void close() throws IOException {throw new IOException("close");}
+            });
+            throw new AssertionError("close failure hidden");
+        } catch(IOException expected){assert expected.getMessage().equals("close");}
+
         final byte[] emptyNewer=header(11L,3);emptyNewer[3]='3';
         assert WorldSlots.checkpointStatus(emptyNewer,emptyNewer.length)
                 ==WorldSlots.CheckpointStatus.RECOVERY;
@@ -133,6 +183,7 @@ public final class WorldSlotsTest {
             Path nativeOutput=Path.of(arg);
             byte[] fromNative=Files.readAllBytes(nativeOutput);
             assert fromNative[3]>='1'&&fromNative[3]<='8';
+            assert Arrays.equals(WorldSlots.freezePortableBackup(fromNative),fromNative);
             Files.write(reopened.path(beta).toPath(),fromNative);
             WorldSlots reopenedFresh=new WorldSlots(root.toFile());
             assert reopenedFresh.list().stream().anyMatch(e->e.id.equals(beta)&&!e.recover);
