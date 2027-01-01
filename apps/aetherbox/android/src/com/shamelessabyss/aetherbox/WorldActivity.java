@@ -1328,13 +1328,13 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         return readExisting(slots,file);
     }
     private static byte[] readExisting(WorldSlots from,File file) throws IOException {
-        if(from.recovery(file)||!file.isFile()||file.length()>WorldSlots.MAX_JOURNAL)
+        if(from.recovery(file)||!file.isFile()||file.length()>WorldSlots.MAX_DURABLE_WORLD)
             throw new IOException("Checkpoint unavailable");
         try(FileInputStream in=new FileInputStream(file);
                 ByteArrayOutputStream bytes=new ByteArrayOutputStream((int)file.length())){
             byte[] part=new byte[8192];
             for(int n;(n=in.read(part))!=-1;){
-                if(n>WorldSlots.MAX_JOURNAL-bytes.size())throw new IOException("Checkpoint too large");
+                if(n>WorldSlots.MAX_DURABLE_WORLD-bytes.size())throw new IOException("Checkpoint too large");
                 bytes.write(part,0,n);
             }
             return bytes.toByteArray();

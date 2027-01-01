@@ -78,11 +78,14 @@ pub(crate) fn reopen_world_with_journal(
         verify_paid.map(|_| &verify as &dyn Fn(&CraftReceipt) -> bool),
     )
     .map_err(InstallError::Core)?;
-    match (core.bridges.as_ref(), journal) {
-        (Some(decks), Some(journal)) if decks.matches_builds(journal.footbridge_builds()) => {}
-        (None, None) => {}
-        (None, Some(journal)) if journal.footbridge_builds().next().is_none() => {}
-        _ => return Err(InstallError::FootbridgeBinding),
+    let anchored = journal.is_some_and(crate::journal::Journal::is_anchored);
+    if !anchored {
+        match (core.bridges.as_ref(), journal) {
+            (Some(decks), Some(journal)) if decks.matches_builds(journal.footbridge_builds()) => {}
+            (None, None) => {}
+            (None, Some(journal)) if journal.footbridge_builds().next().is_none() => {}
+            _ => return Err(InstallError::FootbridgeBinding),
+        }
     }
     let life = decode_life_owners(&core).map_err(InstallError::Life)?;
     let population_report = match (
@@ -146,7 +149,7 @@ pub(crate) fn reopen_world_with_journal(
         seed: binding.seed,
         preset: identity.preset(),
         side: binding.side,
-        ruleset: crate::Ruleset::V010,
+        ruleset: core.ruleset,
         nexus,
         last_nexus_digest: stamp.consumed_digest(),
         clock: core.capsule.ground.clock,

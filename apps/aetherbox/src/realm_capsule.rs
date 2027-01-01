@@ -55,7 +55,7 @@ fn check_side(side: u16) -> Result<(), CapsuleError> {
 
 fn civic_header_matches(civic: &[u8], side: u16, seed: u64, tick: u64) -> bool {
     (26..=MAX_CIVIC).contains(&civic.len())
-        && matches!(&civic[..4], b"CIV1" | b"CIV2")
+        && matches!(&civic[..4], b"CIV1" | b"CIV2" | b"CIV3")
         && civic[4..12] == seed.to_le_bytes()
         && civic[12..14] == side.to_le_bytes()
         && civic[14..22] == tick.to_le_bytes()

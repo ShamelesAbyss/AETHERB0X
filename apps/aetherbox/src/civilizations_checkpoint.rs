@@ -53,6 +53,12 @@ const VOYAGE: [VoyagePurpose; 3] = [
     VoyagePurpose::Raid,
     VoyagePurpose::Supply,
 ];
+const VOYAGE_V3: [VoyagePurpose; 4] = [
+    VoyagePurpose::Migration,
+    VoyagePurpose::Raid,
+    VoyagePurpose::Supply,
+    VoyagePurpose::Siege,
+];
 const PHASE: [VoyagePhase; 2] = [VoyagePhase::Outbound, VoyagePhase::Returning];
 const MARITIME: [MaritimeKind; 7] = [
     MaritimeKind::Launched,
@@ -62,6 +68,31 @@ const MARITIME: [MaritimeKind; 7] = [
     MaritimeKind::Returned,
     MaritimeKind::Delivered,
     MaritimeKind::Reclaimed,
+];
+const MARITIME_V3: [MaritimeKind; 9] = [
+    MaritimeKind::Launched,
+    MaritimeKind::Blocked,
+    MaritimeKind::TurningBack,
+    MaritimeKind::Arrived,
+    MaritimeKind::Returned,
+    MaritimeKind::Delivered,
+    MaritimeKind::Reclaimed,
+    MaritimeKind::FortBreached,
+    MaritimeKind::Lost,
+];
+const DECISION_KINDS: [CivicDecisionKind; 12] = [
+    CivicDecisionKind::CommissionedBuild,
+    CivicDecisionKind::CompletedHouse,
+    CivicDecisionKind::CompletedWorkshop,
+    CivicDecisionKind::FortifiedHarbor,
+    CivicDecisionKind::DispatchedCaravan,
+    CivicDecisionKind::DispatchedVoyage,
+    CivicDecisionKind::DispatchedSiege,
+    CivicDecisionKind::DeclaredDispute,
+    CivicDecisionKind::SignedAlliance,
+    CivicDecisionKind::SignedTruce,
+    CivicDecisionKind::FortBreached,
+    CivicDecisionKind::RationedStores,
 ];
 
 #[derive(Default)]
@@ -157,6 +188,10 @@ impl<'a> Reader<'a> {
 }
 
 impl Civilizations {
+    pub fn ruleset(&self) -> crate::Ruleset {
+        self.ruleset
+    }
+
     fn checkpoint_dense(&self) -> bool {
         self.next_id as usize == self.workers.len() + 1
             && self.cortex.live_agents() == self.workers.len()
@@ -168,10 +203,35 @@ impl Civilizations {
             })
     }
 
+    fn needs_civ3(&self) -> bool {
+        self.ruleset != crate::Ruleset::V010
+            || self.construction.iter().any(Option::is_some)
+            || self
+                .fortified
+                .iter()
+                .zip(&self.fort_hp)
+                .any(|(&fort, &hp)| hp != if fort { FORT_MAX_HP } else { 0 })
+            || self
+                .voyages
+                .iter()
+                .any(|v| v.purpose == VoyagePurpose::Siege)
+            || self.maritime_events.iter().any(|e| {
+                e.purpose == VoyagePurpose::Siege
+                    || matches!(e.kind, MaritimeKind::FortBreached | MaritimeKind::Lost)
+            })
+            || !self.decisions.is_empty()
+            || self
+                .dispute_causes
+                .iter()
+                .flatten()
+                .any(Option::is_some)
+    }
+
     /// CIV1 preserves the dense encoding. CIV2 adds bounded Cortex slot history
-    /// for a frozen profile. Neither version is an ABJ world save.
+    /// for a frozen profile. CIV3 adds V020 ruleset, construction, fort HP,
+    /// siege voyages, dispute causes, and civic decisions. None of these is an ABJ save.
     pub fn encode_civic_checkpoint(&self) -> Result<Vec<u8>> {
-        // CIV1/CIV2 predate native land caravans. Never reopen an away
+        // CIV1/CIV2/CIV3 predate native land caravans. Never reopen an away
         // worker as idle or discard a paid journey's ledger.
         if self.has_caravan_history() {
             return Err(UnsupportedHistory);
@@ -184,31 +244,17 @@ impl Civilizations {
     pub(super) fn encode_civic_substrate(&self) -> Result<Vec<u8>> {
         // There is no staged typed migrant owner/witness. Even the detached
         // caravan substrate path must not hide a paid civic migration.
-        if self.ruleset != crate::Ruleset::V010
-            || self.has_migration_history()
-            || self.construction.iter().any(Option::is_some)
-            || self
-                .fortified
-                .iter()
-                .zip(&self.fort_hp)
-                .any(|(&fort, &hp)| hp != if fort { FORT_MAX_HP } else { 0 })
-            || self
-                .voyages
-                .iter()
-                .any(|v| v.purpose == VoyagePurpose::Siege)
-            || self
-                .maritime_events
-                .iter()
-                .any(|e| e.purpose == VoyagePurpose::Siege
-                    || matches!(e.kind, MaritimeKind::FortBreached | MaritimeKind::Lost))
-        {
+        if self.has_migration_history() {
             return Err(UnsupportedHistory);
         }
-        let dense = self.checkpoint_dense();
+        let v3 = self.needs_civ3();
+        let dense = !v3 && self.checkpoint_dense();
         if !self.slot_history.consistent || self.next_id.saturating_sub(1) > MAX_RESTORE_WORK {
             return Err(UnsupportedHistory);
         }
-        let mut w = Writer(if dense {
+        let mut w = Writer(if v3 {
+            b"CIV3".to_vec()
+        } else if dense {
             b"CIV1".to_vec()
         } else {
             b"CIV2".to_vec()
@@ -217,6 +263,9 @@ impl Civilizations {
         w.u16(self.side);
         w.u64(self.tick);
         w.u32(self.next_id);
+        if v3 {
+            w.u8(self.ruleset as u8);
+        }
         w.u16(self.towns.len() as u16);
         for (i, t) in self.towns.iter().enumerate() {
             w.u32(t.id);
@@ -227,6 +276,19 @@ impl Civilizations {
             }
             for n in [t.houses, t.residents, t.radius, u8::from(self.fortified[i])] {
                 w.u8(n)
+            }
+            if v3 {
+                w.u16(self.fort_hp[i]);
+                if let Some(site) = self.construction[i] {
+                    w.u8(1);
+                    w.u8(site.target_houses);
+                    w.u8(site.progress);
+                    w.u8(site.required);
+                    w.u16(site.wood_paid);
+                    w.u16(site.stone_paid);
+                } else {
+                    w.u8(0);
+                }
             }
             let leader = self.leaders[i];
             w.u32(leader.map_or(0, |a| a.worker_id));
@@ -249,6 +311,10 @@ impl Civilizations {
                 }
                 w.u16(self.grievances[a][b]);
                 w.u16(self.grievances[b][a]);
+                if v3 {
+                    w.u8(self.dispute_causes[a][b].map_or(0, |c| c as u8));
+                    w.u8(self.dispute_causes[b][a].map_or(0, |c| c as u8));
+                }
             }
         }
         if !dense {
@@ -341,6 +407,17 @@ impl Civilizations {
             w.u8(e.kind as u8);
             w.u16(e.cargo_food);
         }
+        if v3 {
+            w.u16(self.decisions.len() as u16);
+            for d in &self.decisions {
+                w.u64(d.tick);
+                w.u32(d.town);
+                w.u32(d.other);
+                w.u8(d.kind as u8);
+                w.u32(d.actor_id);
+                w.u32(d.value);
+            }
+        }
         if let Some(f) = self.flight.latest() {
             w.u8(1);
             w.u64(f.tick);
@@ -367,17 +444,24 @@ impl Civilizations {
             return Err(Invalid);
         }
         let mut r = Reader(body);
-        let recycled = match r.take(4)? {
-            b"CIV1" => false,
-            b"CIV2" => true,
+        let (recycled, v3) = match r.take(4)? {
+            b"CIV1" => (false, false),
+            b"CIV2" => (true, false),
+            b"CIV3" => (true, true),
             _ => return Err(Invalid),
         };
         if r.u64()? != seed || r.u16()? != side || r.u64()? != tick {
             return Err(Invalid);
         }
-        let mut out = Self::new(seed, side);
+        let next_id = r.u32()?;
+        let ruleset = if v3 {
+            crate::Ruleset::from_byte(r.u8()?).ok_or(Invalid)?
+        } else {
+            crate::Ruleset::V010
+        };
+        let mut out = Self::new_with_ruleset(seed, side, ruleset);
         out.tick = tick;
-        out.next_id = r.u32()?;
+        out.next_id = next_id;
         let n = r.count(MAX_TOWNS)?;
         for i in 0..n {
             let id = r.town(n, false)?;
@@ -395,7 +479,39 @@ impl Civilizations {
                 return Err(Invalid);
             }
             out.fortified[i] = r.boolean()?;
-            out.fort_hp[i] = if out.fortified[i] { FORT_MAX_HP } else { 0 };
+            if v3 {
+                let hp = r.u16()?;
+                if hp > FORT_MAX_HP || (!out.fortified[i] && hp != 0) {
+                    return Err(Invalid);
+                }
+                out.fort_hp[i] = hp;
+                out.construction[i] = if r.boolean()? {
+                    let target_houses = r.u8()?;
+                    let progress = r.u8()?;
+                    let required = r.u8()?;
+                    let wood_paid = r.u16()?;
+                    let stone_paid = r.u16()?;
+                    if target_houses != houses.saturating_add(1)
+                        || target_houses > 4
+                        || required != ConstructionSite::REQUIRED_WORK
+                        || progress >= required
+                        || (wood_paid == 0 && stone_paid == 0)
+                    {
+                        return Err(Invalid);
+                    }
+                    Some(ConstructionSite {
+                        target_houses,
+                        progress,
+                        required,
+                        wood_paid,
+                        stone_paid,
+                    })
+                } else {
+                    None
+                };
+            } else {
+                out.fort_hp[i] = if out.fortified[i] { FORT_MAX_HP } else { 0 };
+            }
             let worker_id = r.worker(MAX_WORKERS, true)?;
             let since_tick = r.tick(tick)?;
             if worker_id == 0 && since_tick != 0 {
@@ -442,6 +558,19 @@ impl Civilizations {
                 {
                     return Err(Invalid);
                 }
+                let (cause_ab, cause_ba) = if v3 {
+                    let read_cause = |r: &mut Reader<'_>| -> Result<Option<DisputeCause>> {
+                        match r.u8()? {
+                            0 => Ok(None),
+                            code => DisputeCause::from_code(u32::from(code))
+                                .map(Some)
+                                .ok_or(Invalid),
+                        }
+                    };
+                    (read_cause(&mut r)?, read_cause(&mut r)?)
+                } else {
+                    (None, None)
+                };
                 out.relations[a][b] = rel;
                 out.relations[b][a] = rel;
                 out.accords[a][b] = accord;
@@ -450,6 +579,8 @@ impl Civilizations {
                 out.last_decrees[b][a] = decree;
                 out.grievances[a][b] = ab;
                 out.grievances[b][a] = ba;
+                out.dispute_causes[a][b] = cause_ab;
+                out.dispute_causes[b][a] = cause_ba;
             }
         }
         let history = if recycled {
@@ -642,8 +773,9 @@ impl Civilizations {
         {
             return Err(Invalid);
         }
+        let voyage_table: &[VoyagePurpose] = if v3 { &VOYAGE_V3 } else { &VOYAGE };
         for _ in 0..r.count(MAX_VOYAGES)? {
-            let purpose = r.code(&VOYAGE)?;
+            let purpose = r.code(voyage_table)?;
             let cargo_food = r.u16()?;
             let origin = r.town(n, false)?;
             let destination = r.town(n, false)?;
@@ -758,14 +890,15 @@ impl Civilizations {
             }
             out.leadership_events.push_back(e);
         }
+        let maritime_table: &[MaritimeKind] = if v3 { &MARITIME_V3 } else { &MARITIME };
         for _ in 0..r.count(MAX_MARITIME_EVENTS)? {
             let e = MaritimeEvent {
                 tick: r.tick(tick)?,
                 origin: r.town(n, false)?,
                 destination: r.town(n, false)?,
                 passenger: r.worker(last_issued, false)?,
-                purpose: r.code(&VOYAGE)?,
-                kind: r.code(&MARITIME)?,
+                purpose: r.code(voyage_table)?,
+                kind: r.code(maritime_table)?,
                 cargo_food: r.u16()?,
             };
             let cargo = [0, SUPPLY_FOOD].contains(&e.cargo_food);
@@ -784,10 +917,37 @@ impl Civilizations {
                         MaritimeKind::Launched | MaritimeKind::Delivered | MaritimeKind::Reclaimed
                     )
                     && e.cargo_food != SUPPLY_FOOD)
+                || (e.purpose != VoyagePurpose::Siege
+                    && matches!(e.kind, MaritimeKind::FortBreached | MaritimeKind::Lost))
             {
                 return Err(Invalid);
             }
             out.maritime_events.push_back(e);
+        }
+        if v3 {
+            for _ in 0..r.count(MAX_DECISIONS)? {
+                let d_tick = r.tick(tick)?;
+                let town = r.town(n, false)?;
+                let other = r.town(n, true)?;
+                let kind_byte = r.u8()?;
+                let kind = kind_byte
+                    .checked_sub(1)
+                    .and_then(|i| DECISION_KINDS.get(usize::from(i)).copied())
+                    .ok_or(Invalid)?;
+                let actor_id = r.worker(last_issued, true)?;
+                let value = r.u32()?;
+                if out.decisions.back().is_some_and(|old| old.tick > d_tick) {
+                    return Err(Invalid);
+                }
+                out.decisions.push_back(CivicDecision {
+                    tick: d_tick,
+                    town,
+                    other,
+                    kind,
+                    actor_id,
+                    value,
+                });
+            }
         }
         if r.boolean()? {
             let f = FlightRecord {

@@ -47,6 +47,7 @@ pub enum StagedWorldError {
     Envelope(SectionError),
     Biome,
     EraPowerMismatch,
+    RulesetMismatch,
     TickMismatch,
     Industry(IndustryCheckpointError),
     IndustryTownMismatch,
@@ -173,6 +174,9 @@ pub fn capture_staged_world(world: &World) -> Result<Vec<u8>, StagedWorldError> 
     if let Some(bridges) = world.footbridges() {
         sections.push((SectionTag::Footbridge, bridges.encode()));
     }
+    if world.ruleset() != crate::Ruleset::V010 {
+        sections.push((SectionTag::Ruleset, vec![world.ruleset() as u8]));
+    }
     let borrowed: Vec<_> = sections
         .iter()
         .map(|(tag, v)| (*tag, v.as_slice()))
@@ -184,6 +188,7 @@ pub fn capture_staged_world(world: &World) -> Result<Vec<u8>, StagedWorldError> 
 /// live realm. Optional owner sections are still available as borrowed
 /// bytes; they are not activated, semantically checked, or discarded here.
 pub struct StagedCore<'a> {
+    pub ruleset: crate::Ruleset,
     pub capsule: RealmCapsule,
     pub era: Option<EraCheckpoint>,
     pub biome: BiomeCreep,
@@ -217,6 +222,7 @@ impl<'a> StagedCore<'a> {
                     | SectionTag::Footbridge
                     | SectionTag::Tornado
                     | SectionTag::CalamityTranscript
+                    | SectionTag::Ruleset
             )
         })
     }
@@ -231,6 +237,10 @@ pub fn decode_core<'a>(
     verify_debit: Option<&dyn Fn(&CraftReceipt) -> bool>,
 ) -> Result<StagedCore<'a>, StagedWorldError> {
     let sections = decode_sections(bytes, binding).map_err(StagedWorldError::Envelope)?;
+    let ruleset = match sections.get(SectionTag::Ruleset) {
+        Some(payload) => crate::Ruleset::from_byte(payload[0]).ok_or(StagedWorldError::RulesetMismatch)?,
+        None => crate::Ruleset::V010,
+    };
     let needed = |tag| {
         sections
             .get(tag)
@@ -246,6 +256,9 @@ pub fn decode_core<'a>(
     .map_err(StagedWorldError::GroundCivic)?;
     if capsule.tick() != binding.tick {
         return Err(StagedWorldError::TickMismatch);
+    }
+    if capsule.civic.ruleset() != ruleset {
+        return Err(StagedWorldError::RulesetMismatch);
     }
     let era = sections
         .get(SectionTag::EraHistory)
@@ -312,6 +325,9 @@ pub fn decode_core<'a>(
         .map(|payload| {
             let tape = CalamityTape::decode(payload, binding.side, binding.tick)
                 .map_err(StagedWorldError::Calamity)?;
+            if tape.ruleset() != ruleset {
+                return Err(StagedWorldError::RulesetMismatch);
+            }
             if tape.encode().map_err(StagedWorldError::Calamity)? != payload {
                 return Err(StagedWorldError::Calamity(TapeError::Diverged));
             }
@@ -347,6 +363,7 @@ pub fn decode_core<'a>(
         .restore(binding.seed, binding.side)
         .map_err(StagedWorldError::Atlas)?;
     Ok(StagedCore {
+        ruleset,
         capsule,
         era,
         biome,

@@ -16,6 +16,7 @@ import java.util.UUID;
 /** Private slot inventory. Paths are generated locally and never supplied by an Intent. */
 final class WorldSlots {
     static final int MAX_JOURNAL = 28 + 8192 * 32 + 4;
+    static final int MAX_DURABLE_WORLD = 4 * 1024 * 1024;
     static final int MAX_SLOTS = 32;
     static final String LEGACY = "legacy";
     static final String[] PRESETS = {"Continents", "Archipelago", "Ring", "Box World", "Wasteland", "Custom"};
@@ -42,8 +43,32 @@ final class WorldSlots {
     // Cheap header/shape preflight only: the Rust journal decoder still owns
     // checksum, command versions/opcodes, replay authorization and world state.
     static CheckpointStatus checkpointStatus(byte[] head,long length) {
-        if(head==null||head.length<28||length<32||length>MAX_JOURNAL||
-                head[0]!='A'||head[1]!='B'||head[2]!='J')return CheckpointStatus.RECOVERY;
+        if(head==null||head.length<28||length<32)return CheckpointStatus.RECOVERY;
+        if(head[0]=='A'&&head[1]=='B'&&head[2]=='D'){
+            final int version=head[3]&255;
+            if(version>='2'&&version<='9')return CheckpointStatus.NEWER_FORMAT;
+            if(version!='1'||head.length<44||length<48||length>MAX_DURABLE_WORLD)
+                return CheckpointStatus.RECOVERY;
+            final int side=((head[12]&255)|((head[13]&255)<<8));
+            final int preset=head[14]&255;
+            final int ruleset=head[15]&255;
+            if(side<16||side>128||preset>=PRESETS.length||ruleset>1)
+                return CheckpointStatus.RECOVERY;
+            final long anchorTick=u64(head,16), terminalTick=u64(head,24);
+            final long checkpointLen=u32(head,32), commandCount=u32(head,36);
+            final int paidCount=(head[40]&255)|((head[41]&255)<<8);
+            final int flags=(head[42]&255)|((head[43]&255)<<8);
+            if(flags!=0||anchorTick<0||terminalTick<anchorTick||terminalTick>1_048_576L||
+                    terminalTick-anchorTick>2048L||
+                    (terminalTick-anchorTick)*(long)side*(long)side>67_108_864L||
+                    checkpointLen==0||commandCount>4096L||paidCount>36)
+                return CheckpointStatus.RECOVERY;
+            final long minLen=44L+(long)paidCount*24L+checkpointLen+commandCount*32L+4L;
+            final long extra=length-minLen;
+            if(extra<0||extra%228L!=0||extra/228L>commandCount)return CheckpointStatus.RECOVERY;
+            return CheckpointStatus.READY;
+        }
+        if(length>MAX_JOURNAL||head[0]!='A'||head[1]!='B'||head[2]!='J')return CheckpointStatus.RECOVERY;
         final int version=head[3]&255;
         if(version=='9')return CheckpointStatus.NEWER_FORMAT;
         if(version=='8'){
@@ -89,10 +114,21 @@ final class WorldSlots {
 
     interface BackupSource { InputStream open() throws IOException; }
 
+    private static long u32(byte[] b,int at) {
+        long v=0;
+        for(int i=0;i<4;i++)v|=((long)b[at+i]&255)<<(8*i);
+        return v;
+    }
+    private static long u64(byte[] b,int at) {
+        long v=0;
+        for(int i=0;i<8;i++)v|=((long)b[at+i]&255)<<(8*i);
+        return v;
+    }
+
     /** Read at most one byte past the public envelope. Provider metadata is
      * not trusted; even a bounded document still needs native validation. */
     static byte[] readPortableBackup(BackupSource source) throws IOException {
-        final byte[] buffer=new byte[MAX_JOURNAL+1];
+        final byte[] buffer=new byte[MAX_DURABLE_WORLD+1];
         int size=0;
         try(InputStream in=source.open()){
             if(in==null)throw new IOException("No document reader");
@@ -103,15 +139,17 @@ final class WorldSlots {
                 if(count<=0||count>available)throw new IOException("Invalid document read");
                 size+=count;
             }
-            if(size>MAX_JOURNAL)throw new IOException("World backup too large");
+            if(size>MAX_DURABLE_WORLD)throw new IOException("World backup too large");
         }
         return Arrays.copyOf(buffer,size);
     }
 
     static boolean canUseLocalCache(byte[] journal) {
-        // ABJ3 and later deliberately use full native replay until cache equivalence
-        // has separately been established. Existing ABJ1/2 policy is unchanged.
-        return journal!=null&&journal.length>=32&&(journal[3]=='1'||journal[3]=='2')&&journal[15]==0;
+        // ABJ3+ and ABD1 deliberately use full/anchored native reopen until cache
+        // equivalence has separately been established. Existing ABJ1/2 policy is unchanged.
+        return journal!=null&&journal.length>=32
+                &&journal[0]=='A'&&journal[1]=='B'&&journal[2]=='J'
+                &&(journal[3]=='1'||journal[3]=='2')&&journal[15]==0;
     }
 
     static final class Entry {
@@ -190,9 +228,10 @@ final class WorldSlots {
         String label=LEGACY.equals(id)?"Existing world (legacy)":"Realm "+id.substring(0,8);
         try {
             File file=path(id);
-            if(recovery(file)||!file.isFile()||file.length()<32||file.length()>MAX_JOURNAL)
+            final long fileLen=file.length();
+            if(recovery(file)||!file.isFile()||fileLen<32||fileLen>MAX_DURABLE_WORLD)
                 return new Entry(id,label,true);
-            byte[] head=new byte[28];
+            byte[] head=new byte[(int)Math.min(44L,fileLen)];
             try(FileInputStream in=new FileInputStream(file)){
                 for(int pos=0;pos<head.length;){
                     int n=in.read(head,pos,head.length-pos);
@@ -200,7 +239,7 @@ final class WorldSlots {
                     pos+=n;
                 }
             }
-            final CheckpointStatus status=checkpointStatus(head,file.length());
+            final CheckpointStatus status=checkpointStatus(head,fileLen);
             if(status!=CheckpointStatus.READY)return new Entry(id,label,status);
             long seed=0;
             for(int i=0;i<8;i++)seed|=((long)head[4+i]&255)<<(8*i);

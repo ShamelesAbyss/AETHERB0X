@@ -140,7 +140,7 @@ public final class WorldSlotsTest {
         assert WorldSlots.readPortableBackup(()->new java.io.ByteArrayInputStream(maxSource)).length
                 ==WorldSlots.MAX_JOURNAL;
         assert WorldSlots.checkpointStatus(maxSource,maxSource.length)==WorldSlots.CheckpointStatus.RECOVERY;
-        byte[] overSource=new byte[WorldSlots.MAX_JOURNAL+1024];
+        byte[] overSource=new byte[WorldSlots.MAX_DURABLE_WORLD+1024];
         java.io.ByteArrayInputStream tooLarge=new java.io.ByteArrayInputStream(overSource);
         try{WorldSlots.readPortableBackup(()->tooLarge);throw new AssertionError("oversize accepted");}
         catch(java.io.IOException expected){assert tooLarge.available()==1023;}
@@ -217,12 +217,62 @@ public final class WorldSlotsTest {
         assert WorldSlots.checkpointStatus(emptyNewer,emptyNewer.length)
                 ==WorldSlots.CheckpointStatus.RECOVERY;
 
+        // ABD1 durable checkpoint+journal shape preflight; never uses ACP1 local cache.
+        byte[] abd1=new byte[44+128+4];
+        abd1[0]='A';abd1[1]='B';abd1[2]='D';abd1[3]='1';
+        for(int i=0;i<8;i++)abd1[4+i]=(byte)(4507L>>>(8*i));
+        abd1[12]=(byte)128;abd1[13]=0;abd1[14]=3;abd1[15]=1;
+        for(int i=0;i<8;i++)abd1[16+i]=(byte)(4096L>>>(8*i));
+        for(int i=0;i<8;i++)abd1[24+i]=(byte)(4112L>>>(8*i));
+        for(int i=0;i<4;i++)abd1[32+i]=(byte)(128>>>(8*i));
+        assert WorldSlots.checkpointStatus(abd1,abd1.length)==WorldSlots.CheckpointStatus.READY;
+        assert !WorldSlots.canUseLocalCache(abd1);
+        assert WorldSlots.freezePortableBackup(abd1)!=null;
+        Files.write(reopened.path(beta).toPath(),abd1);
+        assert reopened.list().stream().anyMatch(e->e.id.equals(beta)&&!e.recover);
+        // Paid receipts are 24 bytes each (matching industry::RECEIPT_BYTES).
+        byte[] abd1Paid=new byte[44+24+128+4];
+        System.arraycopy(abd1,0,abd1Paid,0,44);
+        abd1Paid[40]=1;
+        assert WorldSlots.checkpointStatus(abd1Paid,abd1Paid.length)==WorldSlots.CheckpointStatus.READY;
+        assert WorldSlots.checkpointStatus(abd1Paid,abd1Paid.length-12)==WorldSlots.CheckpointStatus.RECOVERY;
+        byte[] abd2=abd1.clone();abd2[3]='2';
+        assert WorldSlots.checkpointStatus(abd2,abd2.length)==WorldSlots.CheckpointStatus.NEWER_FORMAT;
+        byte[] abd9=abd1.clone();abd9[3]='9';
+        assert WorldSlots.checkpointStatus(abd9,abd9.length)==WorldSlots.CheckpointStatus.NEWER_FORMAT;
+        byte[] abdBadSide=abd1.clone();abdBadSide[12]=0;abdBadSide[13]=1; // side = 256
+        assert WorldSlots.checkpointStatus(abdBadSide,abdBadSide.length)==WorldSlots.CheckpointStatus.RECOVERY;
+        byte[] abdBadFlags=abd1.clone();abdBadFlags[42]=1;
+        assert WorldSlots.checkpointStatus(abdBadFlags,abdBadFlags.length)==WorldSlots.CheckpointStatus.RECOVERY;
+        byte[] abdBadTicks=abd1.clone();
+        for(int i=0;i<8;i++)abdBadTicks[24+i]=(byte)(4095L>>>(8*i)); // terminal < anchor
+        assert WorldSlots.checkpointStatus(abdBadTicks,abdBadTicks.length)==WorldSlots.CheckpointStatus.RECOVERY;
+        byte[] abdTrunc=Arrays.copyOf(abd1,abd1.length-1);
+        assert WorldSlots.checkpointStatus(abdTrunc,abdTrunc.length)==WorldSlots.CheckpointStatus.RECOVERY;
+        byte[] abdTrailing=Arrays.copyOf(abd1,abd1.length+5); // non-multiple of 228
+        assert WorldSlots.checkpointStatus(abdTrailing,abdTrailing.length)==WorldSlots.CheckpointStatus.RECOVERY;
+        byte[] abdOver=new byte[WorldSlots.MAX_DURABLE_WORLD+16];
+        System.arraycopy(abd1,0,abdOver,0,abd1.length);
+        try{WorldSlots.readPortableBackup(()->new java.io.ByteArrayInputStream(abdOver));
+            throw new AssertionError("oversize ABD1 accepted");}
+        catch(java.io.IOException expected){}
+        // Fresh-slot import never overwrites an existing slot.
+        String freshId=reopened.newId();
+        assert !freshId.equals(alpha)&&!freshId.equals(beta);
+        byte[] alphaBefore=Files.readAllBytes(reopened.path(alpha).toPath());
+        Files.write(reopened.path(freshId).toPath(),abd1);
+        assert Arrays.equals(Files.readAllBytes(reopened.path(alpha).toPath()),alphaBefore);
+        assert Arrays.equals(Files.readAllBytes(reopened.path(freshId).toPath()),abd1);
+
         // Optional actual native output pass-through gate. The native producer
         // and accept/reject oracle remain separate from this metadata test.
         for(String arg:args){
             Path nativeOutput=Path.of(arg);
             byte[] fromNative=Files.readAllBytes(nativeOutput);
-            assert fromNative[3]>='1'&&fromNative[3]<='8';
+            boolean isAbj=fromNative[0]=='A'&&fromNative[1]=='B'&&fromNative[2]=='J'&&fromNative[3]>='1'&&fromNative[3]<='8';
+            boolean isAbd=fromNative[0]=='A'&&fromNative[1]=='B'&&fromNative[2]=='D'&&fromNative[3]=='1';
+            assert isAbj||isAbd;
+            if(isAbd)assert !WorldSlots.canUseLocalCache(fromNative);
             assert Arrays.equals(WorldSlots.freezePortableBackup(fromNative),fromNative);
             assert Arrays.equals(WorldSlots.readPortableBackup(()->new java.io.ByteArrayInputStream(fromNative)),fromNative);
             Files.write(reopened.path(beta).toPath(),fromNative);
@@ -248,7 +298,7 @@ public final class WorldSlotsTest {
         assert WorldSlots.parseSeed("18446744073709551615")==-1L;
         try{WorldSlots.parseSeed("18446744073709551616");throw new AssertionError("overflow accepted");}
         catch(NumberFormatException expected){}
-        for(int i=3;i<WorldSlots.MAX_SLOTS;i++)Files.write(ws.path(ws.newId()).toPath(),old);
+        for(int i=4;i<WorldSlots.MAX_SLOTS;i++)Files.write(ws.path(ws.newId()).toPath(),old);
         try{ws.newId();throw new AssertionError("slot limit not enforced");}catch(java.io.IOException expected){}
         System.out.println("WorldSlotsTest PASS");
     }
