@@ -10,8 +10,8 @@ use crate::{
     staged_population_report::{ReportError, StagedPopulationReport},
     staged_presentation_cursors::{CursorError as PresentationError, PresentationCursors},
     staged_realm_identity::{IdentityError, RealmIdentity},
-    staged_world_checkpoint::{decode_core, StagedWorldError},
-    Preset, World,
+    staged_world_checkpoint::{decode_core_profile, StagedWorldError},
+    Preset, Ruleset, World,
 };
 use eidolith::aegis_governor::{AegisGovernor, AegisProfile, HostHardwareLimits};
 use std::{cell::RefCell, collections::BTreeMap, fmt};
@@ -60,6 +60,35 @@ pub(crate) fn reopen_world_with_journal(
     verify_paid: Option<&dyn Fn(&CraftReceipt) -> bool>,
     journal: Option<&crate::journal::Journal>,
 ) -> Result<World, InstallError> {
+    reopen_profile(
+        bytes,
+        binding,
+        expected_preset,
+        verify_paid,
+        journal,
+        Ruleset::V010,
+    )
+}
+
+#[cfg(test)]
+fn reopen_modern_for_test(
+    bytes: &[u8],
+    binding: Binding,
+    preset: Preset,
+) -> Result<World, InstallError> {
+    // No paid-workshop witness is synthesized. This narrow world proof
+    // rejects paid workshop payloads and bridges at the existing contract.
+    reopen_profile(bytes, binding, preset, None, None, Ruleset::V020)
+}
+
+fn reopen_profile(
+    bytes: &[u8],
+    binding: Binding,
+    expected_preset: Preset,
+    verify_paid: Option<&dyn Fn(&CraftReceipt) -> bool>,
+    journal: Option<&crate::journal::Journal>,
+    ruleset: Ruleset,
+) -> Result<World, InstallError> {
     let layout = decode_sections(bytes, binding).map_err(InstallError::Envelope)?;
     let need = |tag| layout.get(tag).ok_or(InstallError::Missing(tag));
     need(SectionTag::CivicFlight)?;
@@ -72,10 +101,11 @@ pub(crate) fn reopen_world_with_journal(
             false
         }
     };
-    let core = decode_core(
+    let core = decode_core_profile(
         bytes,
         binding,
         verify_paid.map(|_| &verify as &dyn Fn(&CraftReceipt) -> bool),
+        ruleset,
     )
     .map_err(InstallError::Core)?;
     match (core.bridges.as_ref(), journal) {
@@ -146,7 +176,7 @@ pub(crate) fn reopen_world_with_journal(
         seed: binding.seed,
         preset: identity.preset(),
         side: binding.side,
-        ruleset: crate::Ruleset::V010,
+        ruleset,
         nexus,
         last_nexus_digest: stamp.consumed_digest(),
         clock: core.capsule.ground.clock,
@@ -214,6 +244,110 @@ mod tests {
         Input, Tool,
     };
     use eidolith::entropy::EntropyMaterial;
+
+    #[test]
+    fn actual_v020_world_cold_continues_with_native_civic_ground_age_and_active_burst() {
+        use crate::staged_world_checkpoint::capture_modern_world_for_test;
+        use crate::{
+            calamities::CalamityKind,
+            calamity_tape::CalamityTape,
+            journal::{Command, Journal, Receipt},
+        };
+        let preset = Preset::BoxWorld;
+        let mut live = World::new_with_ruleset(7, preset, 32, Ruleset::V020).unwrap();
+        live.calamities = CalamityTape::new_v020_proof(32).unwrap();
+        let mut j = Journal::new_with_ruleset(7, preset, 32, Ruleset::V020).unwrap();
+        for (x, y) in [(10, 10), (16, 16), (17, 16), (16, 17), (17, 17)] {
+            for tool in [Tool::Raise, Tool::Raise, Tool::Paint(EntropyMaterial::Soil)] {
+                j.commit(&mut live, Command::Terrain { x, y, tool })
+                    .unwrap();
+            }
+        }
+        assert_eq!(
+            j.commit(
+                &mut live,
+                Command::Found {
+                    x: 10,
+                    y: 10,
+                    culture: Culture::Verdant
+                }
+            )
+            .unwrap(),
+            Receipt::Found(1)
+        );
+        j.commit(&mut live, Command::Age(crate::powers::Age::Stillglass))
+            .unwrap();
+        let Receipt::Summoned(actor) = j
+            .commit(
+                &mut live,
+                Command::Summon {
+                    kind: CalamityKind::Flintskitter,
+                    x: 16,
+                    y: 16,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("calamity must truly summon");
+        };
+        assert_eq!(
+            j.commit(
+                &mut live,
+                Command::DriveCalamity {
+                    id: actor,
+                    dx: 1,
+                    dy: 0
+                }
+            )
+            .unwrap(),
+            Receipt::Driven
+        );
+        assert_eq!(
+            j.commit(
+                &mut live,
+                Command::CalamityBurst {
+                    id: actor,
+                    dx: 1,
+                    dy: 0
+                }
+            )
+            .unwrap(),
+            Receipt::CalamityBurst(3)
+        );
+        j.advance(&mut live).unwrap();
+
+        let stamp = Binding {
+            seed: live.seed(),
+            side: live.side(),
+            tick: live.tick(),
+        };
+        let bytes = capture_modern_world_for_test(&live).unwrap();
+        assert!(capture_staged_world(&live).is_err());
+        assert!(reopen_world(&bytes, stamp, preset, None).is_err());
+        assert!(reopen_modern_for_test(&bytes, Binding { seed: 8, ..stamp }, preset).is_err());
+        let mut cold = reopen_modern_for_test(&bytes, stamp, preset).unwrap();
+        assert_eq!(cold.ruleset(), Ruleset::V020);
+        assert_eq!(cold.calamities().encounters()[0].last_burst(), Some(0));
+        assert_eq!(
+            cold.canonical_bytes().unwrap(),
+            live.canonical_bytes().unwrap()
+        );
+        assert_eq!(capture_modern_world_for_test(&cold).unwrap(), bytes);
+        live.release_calamity(actor).unwrap();
+        cold.release_calamity(actor).unwrap();
+        for _ in 0..5 {
+            live.advance().unwrap();
+            cold.advance().unwrap();
+            assert_eq!(
+                cold.canonical_bytes().unwrap(),
+                live.canonical_bytes().unwrap()
+            );
+            assert_eq!(
+                capture_modern_world_for_test(&cold).unwrap(),
+                capture_modern_world_for_test(&live).unwrap()
+            );
+        }
+    }
 
     #[test]
     fn actual_cold_realm_preserves_native_authority_and_subsequent_ticks() {

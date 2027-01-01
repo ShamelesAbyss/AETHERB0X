@@ -259,7 +259,7 @@ impl Civilizations {
     }
 
     #[cfg(test)]
-    fn encode_modern_siege_for_test(&self) -> Result<Vec<u8>> {
+    pub(crate) fn encode_modern_siege_for_test(&self) -> Result<Vec<u8>> {
         if self.ruleset != crate::Ruleset::V020
             || self.has_migration_history()
             || self.has_caravan_history()
@@ -504,6 +504,16 @@ impl Civilizations {
         tick: u64,
     ) -> Result<Self> {
         Self::decode_civic_body(bytes, seed, side, tick, Profile::Modern)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn decode_modern_siege_for_test(
+        bytes: &[u8],
+        seed: u64,
+        side: u16,
+        tick: u64,
+    ) -> Result<Self> {
+        Self::decode_civic_body(bytes, seed, side, tick, Profile::ModernSiege)
     }
 
     fn decode_civic_body(

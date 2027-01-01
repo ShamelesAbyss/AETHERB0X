@@ -2618,6 +2618,61 @@ mod tests {
     }
 
     #[test]
+    fn android_map_export_decodes_real_pixels_and_leaves_live_owner_unchanged() {
+        use aetherbox::{studio::StudioFrame, Tool};
+        use eidolith_ethelia::png_fast::decode_rgba_png;
+
+        let seed = 71;
+        let baseline = Journal::new(seed, Preset::BoxWorld, 32).unwrap().encode();
+        let owner = unsafe { ab_android_reopen(baseline.as_ptr(), baseline.len()) };
+        assert!(!owner.is_null());
+        unsafe {
+            let state = |handle| {
+                let n = ab_android_save(handle, ptr::null_mut(), 0);
+                assert!(n > 0);
+                let mut journal = vec![0; n];
+                assert_eq!(ab_android_save(handle, journal.as_mut_ptr(), n), n);
+                (journal, own(handle).unwrap().world.canonical_bytes().unwrap())
+            };
+            let export = |handle| {
+                let n = ab_android_prepare_export(handle, 0);
+                assert!((8..=snapshots::MAX_PNG_BYTES).contains(&n));
+                let mut png = vec![0; n];
+                assert_eq!(ab_android_take_export(handle, png.as_mut_ptr(), n), n);
+                assert_eq!(ab_android_take_export(handle, png.as_mut_ptr(), n), 0);
+                let decoded = decode_rgba_png(&png).expect("independent ETHELIA PNG decoder");
+                assert_eq!((decoded.width, decoded.height), (512, 512));
+                assert!(decoded.data.chunks_exact(4).all(|p| p[3] == 255));
+                decoded
+            };
+
+            let before = state(owner);
+            let first = export(owner);
+            assert_eq!(state(owner), before);
+            let host = own(owner).unwrap();
+            let (x, y) = (16, 16);
+            assert_eq!(host.journal.commit(&mut host.world, Command::Terrain {
+                x, y, tool: Tool::Lava,
+            }).unwrap(), Receipt::Terrain);
+            let lava = host.world.cell(x, y).unwrap();
+            assert!(lava.lava_mu > 0 && !lava.burning);
+            let [sx, sy, tw, th] = host.atlas.rect(StudioFrame::terrain(&lava));
+            let source = host.atlas.image.get(sx + tw / 2, sy + th / 2);
+            let expected = [source[0], source[1], source[2], 255];
+            let after_edit = state(owner);
+            assert_ne!(after_edit, before);
+
+            let final_png = export(owner);
+            assert_eq!(final_png.get(264, 264), expected);
+            assert_ne!(final_png.get(264, 264), first.get(264, 264));
+            assert_eq!(final_png.get(8, 8), first.get(8, 8));
+            assert_eq!(export(owner).data, final_png.data);
+            assert_eq!(state(owner), after_edit);
+            ab_android_destroy(owner);
+        }
+    }
+
+    #[test]
     fn exports_and_imports_are_bounded_typed_and_replayable() {
         use aetherbox::bestiary::Kind;
         let source=ab_android_create(4507,0,false);

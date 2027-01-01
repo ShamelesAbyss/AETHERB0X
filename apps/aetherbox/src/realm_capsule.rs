@@ -4,6 +4,7 @@ use crate::{
     civilizations::{CivicCheckpointError, Civilizations},
     ground_checkpoint::{self, GroundCheckpoint, GroundError},
     powers::PowerState,
+    Ruleset,
 };
 use eidolith::{chronos::ChronosWorld, entropy::EntropyWorld, nexus::crc32_ieee};
 
@@ -53,12 +54,30 @@ fn check_side(side: u16) -> Result<(), CapsuleError> {
     Ok(())
 }
 
-fn civic_header_matches(civic: &[u8], side: u16, seed: u64, tick: u64) -> bool {
+fn civic_header_matches(civic: &[u8], side: u16, seed: u64, tick: u64, ruleset: Ruleset) -> bool {
     (26..=MAX_CIVIC).contains(&civic.len())
-        && matches!(&civic[..4], b"CIV1" | b"CIV2")
+        && match ruleset {
+            Ruleset::V010 => matches!(&civic[..4], b"CIV1" | b"CIV2"),
+            #[cfg(test)]
+            Ruleset::V020 => matches!(&civic[..4], b"CVB3" | b"CVB4"),
+            #[cfg(not(test))]
+            Ruleset::V020 => false,
+        }
         && civic[4..12] == seed.to_le_bytes()
         && civic[12..14] == side.to_le_bytes()
         && civic[14..22] == tick.to_le_bytes()
+}
+
+fn encode_civic(civic: &Civilizations, ruleset: Ruleset) -> Result<Vec<u8>, CapsuleError> {
+    match ruleset {
+        Ruleset::V010 => civic.encode_civic_checkpoint().map_err(CapsuleError::Civic),
+        #[cfg(test)]
+        Ruleset::V020 => civic
+            .encode_modern_siege_for_test()
+            .map_err(CapsuleError::Civic),
+        #[cfg(not(test))]
+        Ruleset::V020 => Err(CapsuleError::Envelope),
+    }
 }
 
 pub fn encode_realm_capsule(
@@ -69,14 +88,24 @@ pub fn encode_realm_capsule(
     civic: &Civilizations,
     age: PowerState,
 ) -> Result<Vec<u8>, CapsuleError> {
+    encode_realm_capsule_profile(side, seed, surface, clock, civic, age, Ruleset::V010)
+}
+
+pub(crate) fn encode_realm_capsule_profile(
+    side: u16,
+    seed: u64,
+    surface: &EntropyWorld,
+    clock: &ChronosWorld,
+    civic: &Civilizations,
+    age: PowerState,
+    ruleset: Ruleset,
+) -> Result<Vec<u8>, CapsuleError> {
     check_side(side)?;
     let tick = clock.world_tick();
     let age = age.encode();
     PowerState::decode(&age, tick).ok_or(CapsuleError::Age)?;
-    let civic = civic
-        .encode_civic_checkpoint()
-        .map_err(CapsuleError::Civic)?;
-    if !civic_header_matches(&civic, side, seed, tick) {
+    let civic = encode_civic(civic, ruleset)?;
+    if !civic_header_matches(&civic, side, seed, tick, ruleset) {
         return Err(CapsuleError::Envelope);
     }
     let ground = ground_checkpoint::encode_ground(side, seed, surface, clock)
@@ -99,6 +128,15 @@ pub fn decode_realm_capsule(
     bytes: &[u8],
     side: u16,
     seed: u64,
+) -> Result<RealmCapsule, CapsuleError> {
+    decode_realm_capsule_profile(bytes, side, seed, Ruleset::V010)
+}
+
+pub(crate) fn decode_realm_capsule_profile(
+    bytes: &[u8],
+    side: u16,
+    seed: u64,
+    ruleset: Ruleset,
 ) -> Result<RealmCapsule, CapsuleError> {
     check_side(side)?;
     if !(HEADER + AGE_BYTES + CRC_BYTES..=MAX_CAPSULE_BYTES).contains(&bytes.len())
@@ -134,7 +172,7 @@ pub fn decode_realm_capsule(
     let age_bytes = &bytes[HEADER..ground_at];
     let age = PowerState::decode(age_bytes, tick).ok_or(CapsuleError::Age)?;
     let civic_bytes = &bytes[civic_at..body_end];
-    if !civic_header_matches(civic_bytes, side, seed, tick) {
+    if !civic_header_matches(civic_bytes, side, seed, tick, ruleset) {
         return Err(CapsuleError::Envelope);
     }
     let ground = ground_checkpoint::decode_ground(&bytes[ground_at..civic_at], side, seed)
@@ -142,14 +180,15 @@ pub fn decode_realm_capsule(
     if ground.tick() != tick {
         return Err(CapsuleError::Envelope);
     }
-    let civic = Civilizations::decode_civic_checkpoint(civic_bytes, seed, side, tick)
-        .map_err(CapsuleError::Civic)?;
-    if civic
-        .encode_civic_checkpoint()
-        .map_err(CapsuleError::Civic)?
-        != civic_bytes
-        || age.encode() != age_bytes
-    {
+    let civic = match ruleset {
+        Ruleset::V010 => Civilizations::decode_civic_checkpoint(civic_bytes, seed, side, tick),
+        #[cfg(test)]
+        Ruleset::V020 => Civilizations::decode_modern_siege_for_test(civic_bytes, seed, side, tick),
+        #[cfg(not(test))]
+        Ruleset::V020 => return Err(CapsuleError::Envelope),
+    }
+    .map_err(CapsuleError::Civic)?;
+    if encode_civic(&civic, ruleset)? != civic_bytes || age.encode() != age_bytes {
         return Err(CapsuleError::NonCanonical);
     }
     Ok(RealmCapsule { ground, civic, age })

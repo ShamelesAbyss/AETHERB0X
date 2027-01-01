@@ -97,7 +97,7 @@ impl CalamityTape {
         })
     }
     #[cfg(test)]
-    fn new_v020_proof(side: u16) -> Result<Self, TapeError> {
+    pub(crate) fn new_v020_proof(side: u16) -> Result<Self, TapeError> {
         let mut tape = Self::new_with_ruleset(side, crate::Ruleset::V020)?;
         tape.valid = true;
         Ok(tape)
@@ -281,7 +281,7 @@ impl CalamityTape {
     }
 
     #[cfg(test)]
-    fn encode_v020_proof(&self) -> Result<Vec<u8>, TapeError> {
+    pub(crate) fn encode_v020_proof(&self) -> Result<Vec<u8>, TapeError> {
         if !self.valid || self.ruleset != crate::Ruleset::V020 {
             return Err(TapeError::UnsupportedHistory);
         }
@@ -306,7 +306,7 @@ impl CalamityTape {
     }
 
     #[cfg(test)]
-    fn decode_v020_proof(bytes: &[u8], side: u16, tick: u64) -> Result<Self, TapeError> {
+    pub(crate) fn decode_v020_proof(bytes: &[u8], side: u16, tick: u64) -> Result<Self, TapeError> {
         Self::decode_body(bytes, side, tick, b"CAL2", || Self::new_v020_proof(side))
     }
 

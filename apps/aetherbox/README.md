@@ -4,20 +4,33 @@ A standalone, original god-sandbox prototype on EIDOLITH v0.8.0 ETHELIA. This ch
 
 ## Android v0.2.1: World Creation Fix
 
-The next signed ARM64 build requires Android 8.0 (API 26) or newer and
-Vulkan. It uses the same package as v0.1.0; Preview 1 remains separate.
+The signed ARM64 release requires Android 8.0 (API 26) or newer and Vulkan.
+Get it from the [v0.2.1 release on GitHub](https://github.com/ShamelesAbyss/AETHERB0X/releases/tag/v0.2.1).
 
-Try **World → Starter worlds → Three Hearths**
-for the new civilization and god-power rules. Start paused, fit the whole
-map from **World**, then pinch in to inspect a settlement. Existing v0.1.0
-worlds keep their legacy rules. **World** also offers portable world backup
-export and import into a separate slot. Import never opens or replaces the
-current world.
+Choose **World → New World → Create** to start a normal playable world. Tap
+**World** to fit the entire map, pinch to zoom in, and tap **Play** to advance
+the simulation. **World** also offers portable world backups. Import adds a
+separate slot and never opens or replaces your current world.
 
 See [the v0.2.1 fix notes](RELEASE_NOTES_v0.2.1.md) and
-[the Living Kingdoms notes](RELEASE_NOTES_v0.2.0.md) for changes and limits.
-Full six-milestone parity, long-running 256×256 worlds, and physical foldable
-performance remain unqualified.
+[the Living Kingdoms notes](RELEASE_NOTES_v0.2.0.md) for release details.
+
+## Development checkpoint (not in v0.2.1)
+
+- Drag **Rain** or **Snow** to preview and steer a weather front before casting.
+- **Walking Grove** in **Life** places a mobile mature woodland organism.
+  **Rooted Sprout** places its stationary dormant form.
+- Paid houses show their foundation, frame, and roof in progress up close.
+  Forts visibly crack as they lose health.
+- Drag with **Inspect** to pan even when Brush drag is enabled.
+  **Menu → Sound level** changes game volume without changing Android media volume.
+
+The 1,000-tick deterministic terrain replay, 10 civilization integration
+tests, and 9 god-tool integration tests passed on the host. The Android host
+qualifies all six standard presets for creation and exact save/reopen. These
+checks do not establish Fold performance. Component-level save experiments
+are not yet a live long-session save format, and playable 256×256 worlds
+are not yet qualified.
 
 ## Run the internal qualification checkpoint
 

@@ -15,13 +15,15 @@ use crate::{
     footbridges::{BridgeError, Footbridges},
     industry::{CraftReceipt, Industry, IndustryCheckpointError},
     nexus_cursor::{CursorError, NexusCursor},
-    realm_capsule::{decode_realm_capsule, encode_realm_capsule, CapsuleError, RealmCapsule},
+    realm_capsule::{
+        decode_realm_capsule_profile, encode_realm_capsule_profile, CapsuleError, RealmCapsule,
+    },
     staged_population_report::{ReportError, StagedPopulationReport},
     staged_presentation_cursors::{CursorError as PresentationCursorError, PresentationCursors},
     staged_realm_history::{HistoryError, RealmHistory},
     staged_realm_identity::{IdentityError, RealmIdentity},
     tornadoes::{StormError, StormReceipt, Tornadoes},
-    World,
+    Ruleset, World,
 };
 use eidolith::{atlas::AtlasStreamer, nexus::NexusEngine};
 use std::fmt;
@@ -32,6 +34,7 @@ const MAX_STAGED_CALAMITY_BYTES: usize = 256 * 1024;
 
 #[derive(Debug)]
 pub enum StagedWorldError {
+    UnsupportedModernWorld,
     Calamity(TapeError),
     CalamityTooLarge,
     CalamityClock,
@@ -68,6 +71,22 @@ impl std::error::Error for StagedWorldError {}
 /// Capture authoritative owned values without changing the live world or
 /// paying any receipt again. Derived caches are intentionally omitted.
 pub fn capture_staged_world(world: &World) -> Result<Vec<u8>, StagedWorldError> {
+    capture_profile(world, Ruleset::V010)
+}
+
+#[cfg(test)]
+pub(crate) fn capture_modern_world_for_test(world: &World) -> Result<Vec<u8>, StagedWorldError> {
+    if world.ruleset() != Ruleset::V020
+        || world.trails.is_some()
+        || world.bridges.is_some()
+        || !world.bridged_caravans.is_empty()
+    {
+        return Err(StagedWorldError::UnsupportedModernWorld);
+    }
+    capture_profile(world, Ruleset::V020)
+}
+
+fn capture_profile(world: &World, ruleset: Ruleset) -> Result<Vec<u8>, StagedWorldError> {
     // The private snapshot has no farmhand section or replay witness yet.
     // Fail closed even after clearing an order: it may have changed prior work.
     // An enabled historical policy could launch on any accepted tick;
@@ -90,17 +109,25 @@ pub fn capture_staged_world(world: &World) -> Result<Vec<u8>, StagedWorldError> 
     if tape.tick() != binding.tick {
         return Err(StagedWorldError::CalamityClock);
     }
-    let calamities = tape.encode().map_err(StagedWorldError::Calamity)?;
+    let calamities = match ruleset {
+        Ruleset::V010 => tape.encode(),
+        #[cfg(test)]
+        Ruleset::V020 => tape.encode_v020_proof(),
+        #[cfg(not(test))]
+        Ruleset::V020 => return Err(StagedWorldError::UnsupportedModernWorld),
+    }
+    .map_err(StagedWorldError::Calamity)?;
     if calamities.len() > MAX_STAGED_CALAMITY_BYTES {
         return Err(StagedWorldError::CalamityTooLarge);
     }
-    let base = encode_realm_capsule(
+    let base = encode_realm_capsule_profile(
         binding.side,
         binding.seed,
         &world.surface,
         &world.clock,
         world.civilizations(),
         world.age,
+        ruleset,
     )
     .map_err(StagedWorldError::GroundCivic)?;
     let atlas = AtlasProjection::capture(world).map_err(StagedWorldError::Atlas)?;
@@ -230,6 +257,15 @@ pub fn decode_core<'a>(
     binding: Binding,
     verify_debit: Option<&dyn Fn(&CraftReceipt) -> bool>,
 ) -> Result<StagedCore<'a>, StagedWorldError> {
+    decode_core_profile(bytes, binding, verify_debit, Ruleset::V010)
+}
+
+pub(crate) fn decode_core_profile<'a>(
+    bytes: &'a [u8],
+    binding: Binding,
+    verify_debit: Option<&dyn Fn(&CraftReceipt) -> bool>,
+    ruleset: Ruleset,
+) -> Result<StagedCore<'a>, StagedWorldError> {
     let sections = decode_sections(bytes, binding).map_err(StagedWorldError::Envelope)?;
     let needed = |tag| {
         sections
@@ -238,10 +274,11 @@ pub fn decode_core<'a>(
                 tag,
             )))
     };
-    let mut capsule = decode_realm_capsule(
+    let mut capsule = decode_realm_capsule_profile(
         needed(SectionTag::GroundCivicAge)?,
         binding.side,
         binding.seed,
+        ruleset,
     )
     .map_err(StagedWorldError::GroundCivic)?;
     if capsule.tick() != binding.tick {
@@ -302,6 +339,18 @@ pub fn decode_core<'a>(
         .transpose()
         .map_err(StagedWorldError::History)?;
     if let Some(payload) = sections.get(SectionTag::CivicFlight) {
+        #[cfg(test)]
+        if ruleset == Ruleset::V020
+            && capsule
+                .civic
+                .encode_civic_flight_history()
+                .map_err(StagedWorldError::CivicFlight)?
+                != payload
+        {
+            // The CVB proof already owns this exact tail. Do not let a
+            // second, structurally valid section overwrite those receipts.
+            return Err(StagedWorldError::UnsupportedModernWorld);
+        }
         capsule
             .civic
             .restore_civic_flight_history(payload)
@@ -310,9 +359,25 @@ pub fn decode_core<'a>(
     let calamity_tape = sections
         .get(SectionTag::CalamityTranscript)
         .map(|payload| {
-            let tape = CalamityTape::decode(payload, binding.side, binding.tick)
-                .map_err(StagedWorldError::Calamity)?;
-            if tape.encode().map_err(StagedWorldError::Calamity)? != payload {
+            let tape = match ruleset {
+                Ruleset::V010 => CalamityTape::decode(payload, binding.side, binding.tick),
+                #[cfg(test)]
+                Ruleset::V020 => {
+                    CalamityTape::decode_v020_proof(payload, binding.side, binding.tick)
+                }
+                #[cfg(not(test))]
+                Ruleset::V020 => return Err(StagedWorldError::UnsupportedModernWorld),
+            }
+            .map_err(StagedWorldError::Calamity)?;
+            let canonical = match ruleset {
+                Ruleset::V010 => tape.encode(),
+                #[cfg(test)]
+                Ruleset::V020 => tape.encode_v020_proof(),
+                #[cfg(not(test))]
+                Ruleset::V020 => return Err(StagedWorldError::UnsupportedModernWorld),
+            }
+            .map_err(StagedWorldError::Calamity)?;
+            if canonical != payload {
                 return Err(StagedWorldError::Calamity(TapeError::Diverged));
             }
             Ok(tape)
@@ -410,9 +475,12 @@ mod tests {
         assert!(tape.scene().encounters().is_empty());
 
         let stored = decode_sections(&bytes, binding).unwrap();
-        let reopened =
-            decode_realm_capsule(stored.get(SectionTag::GroundCivicAge).unwrap(), 32, seed)
-                .unwrap();
+        let reopened = crate::realm_capsule::decode_realm_capsule(
+            stored.get(SectionTag::GroundCivicAge).unwrap(),
+            32,
+            seed,
+        )
+        .unwrap();
         assert_eq!(reopened.tick(), 2);
         assert_eq!(reopened.civic.towns()[0].id, town);
         assert_eq!(
