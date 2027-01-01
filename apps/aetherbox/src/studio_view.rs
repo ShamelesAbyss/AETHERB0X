@@ -7,6 +7,7 @@ use eidolith::entropy::EntropyCell;
 use eidolith::lumen_aion::LumenQuadInstance;
 
 mod ocean;
+pub(crate) mod verge;
 use crate::presentation::{architecture, battle, countryside, figures};
 pub(crate) use ocean::Tide;
 
@@ -488,6 +489,8 @@ pub(crate) fn build_studio_frame_with_relief(
     let stride = (stride as u16).max(1);
     let aligned = |a, b| ((a / stride * stride)..b).step_by(stride.into());
     let grid = TerrainGrid::new(side, stride, [left, top, right, bottom], &mut get);
+    let mut wash = (frontier && detail.relief && stride == 1 && pitch >= 18.)
+        .then(|| verge::Wash::new(right - left));
     let mut ground = Vec::new();
     let mut flora = Vec::new();
     let mut crowns = Vec::new();
@@ -568,6 +571,9 @@ pub(crate) fn build_studio_frame_with_relief(
                     }
                 }
             }
+            if let Some(wash) = &mut wash {
+                wash.sample(x-left, [x,y], c, key, top_color, bottom_color, bounds, pane, pitch);
+            }
             if let Some(mut q) = (Drawing {
                 bounds,
                 uv,
@@ -643,6 +649,7 @@ pub(crate) fn build_studio_frame_with_relief(
             flora.push(q);
         }
     }
+    if let Some(wash) = wash { wash.append(&mut ground); }
     silt.truncate((MAX_FRAME_QUADS - OVERLAY_QUOTA).saturating_sub(ground.len()));
     ground.extend(silt);
     banks.append(currents,glints,&mut ground);

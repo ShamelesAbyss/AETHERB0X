@@ -23,9 +23,9 @@ use eidolith_prometheus::{
 pub const INNER: usize = 32;
 pub const GUTTER: usize = 2;
 const CORE_COLUMNS: usize = 6;
-const COLUMNS: usize = CORE_COLUMNS + 2;
-const ROWS: usize = 28;
-const CELL: usize = INNER + 2 * GUTTER;
+pub(crate) const COLUMNS: usize = CORE_COLUMNS + 3;
+pub(crate) const ROWS: usize = 28;
+pub(crate) const CELL: usize = INNER + 2 * GUTTER;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(usize)]
@@ -1086,11 +1086,21 @@ impl StudioAtlas {
         // frame or exceeding the Android 1024-pixel edge budget.
         let used = StudioFrame::ALL.len() - StudioFrame::RivetHall as usize;
         for row in used..ROWS {
-            frames.push((row * COLUMNS + COLUMNS - 1, AtlasFrame {
+            frames.push((row * COLUMNS + COLUMNS - 2, AtlasFrame {
                 name: format!("reserved_{row}"), clip: String::new(), frame_index: 0,
                 facing: "east", rect: [0, 0, INNER, INNER], pivot_px: [0.; 2],
                 duration_ms: 0, anchors: Vec::new(),
                 image: ImageRgba::new(INNER, INNER, [0; 4]),
+            }));
+        }
+        // These coverage brushes are auxiliary data, outside the public
+        // sprite IDs. Keep the original eight columns at their old addresses.
+        for row in 0..ROWS {
+            frames.push((row * COLUMNS + COLUMNS - 1, AtlasFrame {
+                name: format!("verge_{row}"), clip: String::new(), frame_index: 0,
+                facing: "east", rect: [0, 0, INNER, INNER], pivot_px: [0.; 2],
+                duration_ms: 0, anchors: Vec::new(),
+                image: crate::studio_view::verge::brush(seed, row),
             }));
         }
         frames.sort_unstable_by_key(|(slot,_)|*slot);
@@ -2549,7 +2559,7 @@ mod tests {
     #[test]
     fn calamity_frames_are_distinct_and_preserve_the_fixed_atlas() {
         let a = StudioAtlas::bake(52).unwrap();
-        assert_eq!((a.image.width, a.image.height), (288, 1008));
+        assert_eq!((a.image.width, a.image.height), (324, 1008));
         let frames = [
             StudioFrame::Cindercoil,
             StudioFrame::Flintskitter,
@@ -2581,7 +2591,7 @@ mod tests {
     #[test]
     fn exotic_pairs_append_without_reindexing_and_have_distinct_silhouettes() {
         let a = StudioAtlas::bake(52).unwrap();
-        assert_eq!((a.image.width, a.image.height), (288, 1008));
+        assert_eq!((a.image.width, a.image.height), (324, 1008));
         assert_eq!(a.rect(StudioFrame::CalamityGlint), [182, 182, 32, 32]);
         let mask = |k| {
             let [x, y, w, h] = a.rect(k);
