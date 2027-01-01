@@ -5995,6 +5995,36 @@ mod living_bestiary_normal_world_tests {
     }
 
     #[test]
+    fn dominion_town_drawer_founds_and_dispatches_goblins_by_touch() {
+        for pane in [[420, 390], [1076, 768]] {
+            for action in [Action::Found(Culture::Rivetkin), Action::SendSettlers(Culture::Rivetkin)] {
+                let mut w = World::new_dominion(9181, Preset::Watershed, 64, true, true).unwrap();
+                let mut j = Journal::new_dominion(9181, Preset::Watershed, 64, true, true).unwrap();
+                let mut ui = WorldUi::default();
+                let mut shadow = Hud::default();
+                shadow.set_goblin_charters(true);
+                let camera = Camera::fit(64, pane);
+                select(&mut ui, &mut shadow, &mut w, &mut j, camera, pane, Category::Towns, action);
+                let [x, y] = camera.origin(pane);
+                let point = [x + 31.5 * camera.pitch(), y + 33.5 * camera.pitch()];
+                assert!(!shadow.captures_point(pane, point));
+                let result = ui.tap(&mut w, &mut j, camera, pane, point).unwrap();
+                assert!(matches!((action, result),
+                    (Action::Found(_), Tap::Action(Receipt::Found(1))) |
+                    (Action::SendSettlers(_), Tap::Action(Receipt::Settlers(_)))));
+                for _ in 0..8 {
+                    j.advance(&mut w).unwrap();
+                }
+                assert_eq!(w.town_lineage(1), Some(crate::lineage::Lineage::Goblin));
+                shadow.set_goblin_charters(false);
+                assert_eq!(shadow.selected(), Action::Inspect);
+                assert!(!shadow.visible_entries().into_iter().any(|(target, _)|
+                    matches!(target, Target::Select(a) if a == action)));
+            }
+        }
+    }
+
+    #[test]
     fn normal_life_buttons_reach_live_poses_and_v020_saves_reopen_without_art_mutations() {
         let pane = [420, 390];
         let (seed, side, preset) = (9181, 64, Preset::Continents);

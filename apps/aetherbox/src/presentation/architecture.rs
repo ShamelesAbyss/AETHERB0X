@@ -257,8 +257,8 @@ mod tests {
     fn each_culture_has_a_distinct_roof_at_half_size_without_colour() {
         for pose in 0..4 {
             let mut profiles = std::collections::BTreeSet::new();
-            for c in 0..5 {
-                let key = F::ALL[F::DawnHall as usize + 4 * c + pose];
+            for culture in Culture::PEOPLES {
+                let key = super::super::settlement::regional_frame(culture, pose);
                 let image = woodcut::paint(key);
                 // Match nearest sampling at each of the possible phases.
                 for dy in 0..2 {
