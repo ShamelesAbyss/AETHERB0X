@@ -156,7 +156,14 @@ fn world_frame_with_facing(
             degraded: false,
         })
         .collect();
-    let streets = frontier.then(|| settlement::Streets::project(state, camera, pane));
+    let streets = frontier.then(|| {
+        let mut s = settlement::Streets::project(state, camera, pane);
+        s.surface_phase=(((state.tick()%12) as f32+progress)/12.).fract();
+        if pressure<3 {
+            crate::crop_art::append(state,camera,pane,&mut s.plots);
+        }
+        s
+    });
     let mut frame = crate::studio_view::build_studio_frame_with_relief(
         state.side(),
         camera,
@@ -187,7 +194,7 @@ fn world_frame_with_facing(
         append_unbound_specimen_markers(state, camera, pane, &mut frame);
     }
     let weather = state.age().weather();
-    if pressure < 3 {
+    if pressure < 3 && !frontier {
         crate::crop_art::append(state, camera, pane, &mut frame);
     }
     append_mire(state, camera, pane, &mut frame);
@@ -929,7 +936,7 @@ fn phased_overlays_with_facing(
             phase: pose.phase,
             feet: [pose.feet[0] + lane, pose.feet[1] + depth],
             size_tiles: if let Some((_, command)) = orders {
-                let desired = if command { 18. } else { 13. };
+                let desired = if command { 39. } else { 31. };
                 window.map_or(0.88, |w| (desired / w.pitch).clamp(0.88, if command { 3.3 } else { 1.8 }))
             } else if frontier {
                 let size=0.56+0.095*((identity>>24)&7) as f32/7.;
@@ -965,6 +972,7 @@ fn phased_overlays_with_facing(
         });
     }
     for animal in state.bestiary().individuals() {
+        if frontier && window.is_some_and(|w|!w.sees(animal.x,animal.y)){continue}
         let (frame, motion) = F::bestiary(animal.kind);
         let old = state
             .animal_previous_tile(animal.id)
@@ -1025,14 +1033,16 @@ fn phased_overlays_with_facing(
         let (chosen_frame, chosen_motion, chosen_moving, chosen_phase) =
             if let Some(living) = F::living_bestiary(animal.kind, o.blueprint.stage) {
                 let pose = if p.moving {
-                    let use_b = progress >= 0.50
-                        || (tick.wrapping_add(animal.id) & 1) == 1 && progress >= 0.22;
+                    let use_b = if frontier && progress>=1.0 {
+                        (tick.wrapping_add(animal.id)&1)==1
+                    } else {progress >= 0.50
+                        || (tick.wrapping_add(animal.id) & 1) == 1 && progress >= 0.22};
                     if use_b {
                         living.move_b
                     } else {
                         living.move_a
                     }
-                } else if progress < 1.0 && ((tick / 2).wrapping_add(animal.id) & 1) == 1 {
+                } else if (frontier || progress < 1.0) && ((tick / 2).wrapping_add(animal.id) & 1) == 1 {
                     living.idle_b
                 } else {
                     living.idle_a

@@ -59,9 +59,17 @@ pub(crate) fn detail(
     let (frame, size) = match F::terrain(&c) {
         F::Woodland if c.vegetation_mu >= 440 && (odds as usize) < tree_odds => {
             let frame = if c.temp_d10 < 35 || c.elevation_cm > 170 {
-                F::Cedar
+                if c.temp_d10 < 0 {
+                    F::Timberline
+                } else if h % 3 == 0 {
+                    F::FirGroup
+                } else {
+                    F::Cedar
+                }
             } else if c.soil_moisture_mu > 550 {
-                if h % 4 == 1 {
+                if h % 4 == 2 {
+                    F::Mangrove
+                } else if h % 4 == 1 {
                     F::Cypress
                 } else {
                     F::Osier
@@ -72,6 +80,9 @@ pub(crate) fn detail(
                     1 | 2 => F::CopperBeech,
                     3 => F::Cypress,
                     4 | 5 => F::Cedar,
+                    6 => F::RedMaple,
+                    7 | 8 => F::OldOak,
+                    9 => F::FirGroup,
                     _ => F::Crown,
                 }
             };
@@ -81,13 +92,24 @@ pub(crate) fn detail(
                 1. - 0.15 * scatter,
                 1.,
             ];
-            (frame, 1.11 + 0.70 * scatter + breeze)
+            (frame, 1.18 + 0.85 * scatter + breeze)
         }
-        F::Snow | F::Stone if c.elevation_cm >= 170 && odds < 16000 => {
+        F::Snow | F::Stone if c.elevation_cm >= 170 && odds < 20700 => {
             tint = [0.83 + scatter * 0.17, 0.89 + scatter * 0.11, 1., 1.];
-            (F::Crag, 1.30 + 1.18 * scatter)
+            let icy = c.ice_mu > 0 || c.temp_d10 < 0;
+            let prominence = ((c.elevation_cm - 170) as f32 / 520.).min(1.);
+            (
+                if icy {
+                    F::Glacier
+                } else if h % 3 == 0 {
+                    F::Crag
+                } else {
+                    F::Summit
+                },
+                1.78 + 1.04 * scatter + 1.3 * prominence,
+            )
         }
-        F::Stone if odds < 4200 => (F::Crag, 0.55 + 0.27 * scatter),
+        F::Stone if odds < 6400 => (F::Scree, 0.81 + 0.63 * scatter),
         F::Sand if pitch > 18. && c.vegetation_mu > 0 && odds < 6500 => (F::DuneGrass, 0.89),
         F::Meadow if pitch > 12. && c.vegetation_mu > 0 && odds < 8000 => (
             if h % 4 == 0 { F::Bloom } else { F::Tuft },
@@ -122,4 +144,144 @@ pub(crate) fn detail(
         tint,
         stable_id: (8u64 << 60) | (u64::from(y) << 16) | u64::from(x),
     })
+}
+
+/// A bank can only be cast by an adjacent real, solid shore. A separate
+/// glint follows falling hydraulic head. This never advances fluid state.
+pub(crate) struct WaterDetail {
+    pub frame: F,
+    pub flip: [bool; 2],
+    pub rect: [f32; 4],
+    pub alpha: f32,
+}
+
+pub(crate) fn littoral(
+    [x, y]: [u16; 2],
+    cell: EntropyCell,
+    phase: f32,
+    sample: impl Fn(i32, i32) -> Option<EntropyCell>,
+) -> [Option<WaterDetail>; 2] {
+    if cell.water_mu <= 32 || cell.ice_mu != 0 || cell.lava_mu != 0 || cell.burning {
+        return [None, None];
+    }
+    let dry = |n: EntropyCell| {
+        n.material.is_solid() && n.water_mu <= 32 && n.lava_mu == 0 && n.ice_mu == 0 && !n.burning
+    };
+    let head = |n: EntropyCell| i64::from(n.elevation_cm) * 10 + i64::from(n.water_mu);
+    let mut face = 0usize;
+    let mut slope = 0;
+    let mut dir = [0, 0];
+    for (index, (a, b)) in [(0, -1), (1, 0), (0, 1), (-1, 0)].into_iter().enumerate() {
+        let Some(n) = sample(a, b) else { continue };
+        if dry(n) {
+            face |= 1 << index;
+        }
+        if n.water_mu > 32 && n.ice_mu == 0 && n.lava_mu == 0 && !n.burning {
+            let drop = head(cell) - head(n);
+            if drop > slope {
+                slope = drop;
+                dir = [a, b];
+            }
+        }
+    }
+    let salt = hash(x, y);
+    let cycle = (phase + (salt & 255) as f32 / 256.).fract();
+    let pulse = 4. * cycle * (1. - cycle);
+    let mut bank = None;
+    if face != 0 {
+        bank = Some(WaterDetail {
+            frame: F::ALL[F::Bank1 as usize + face - 1],
+            flip: [false, false],
+            rect: [0., 0., 1., 1.],
+            alpha: 0.75 + 0.15 * pulse,
+        });
+    } else if let Some((a, b)) = [(-1, -1), (1, -1), (1, 1), (-1, 1)]
+        .into_iter()
+        .find(|&(a, b)| sample(a, b).is_some_and(dry))
+    {
+        bank = Some(WaterDetail {
+            frame: F::FoamCorner,
+            flip: [a > 0, b > 0],
+            rect: [0., 0., 1., 1.],
+            alpha: 0.52 + 0.18 * pulse,
+        });
+    }
+    let [dx, dy] = dir;
+    let line = if slope > 3 && (salt >> 9) % 4 != 0 {
+        let t = (cycle - 0.5) * 0.43;
+        let cx = 0.5 + dx as f32 * t;
+        let cy = 0.5 + dy as f32 * t;
+        Some(WaterDetail {
+            frame: if dx != 0 {
+                F::CurrentEast
+            } else {
+                F::CurrentSouth
+            },
+            flip: [dx < 0, dy < 0],
+            rect: [cx - 0.31, cy - 0.31, cx + 0.31, cy + 0.31],
+            alpha: pulse * (0.26 + 0.14 * slope.min(64) as f32 / 64.),
+        })
+    } else if face == 0 && (salt >> 14) % 7 == 0 {
+        let t = cycle * 0.20;
+        Some(WaterDetail {
+            frame: if salt & 1 == 1 { F::SwellA } else { F::SwellB },
+            flip: [salt & 4 == 4, false],
+            rect: [0.10, t, 0.90, t + 0.8],
+            alpha: 0.45 * pulse,
+        })
+    } else {
+        None
+    };
+    [bank, line]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn shore_and_current_track_hydraulic_neighbors_and_freeze() {
+        let water = EntropyCell {
+            water_mu: 210,
+            ..Default::default()
+        };
+        let land = EntropyCell {
+            material: eidolith::entropy::EntropyMaterial::Soil,
+            ..Default::default()
+        };
+        let neighbors = |a, b| match (a, b) {
+            (0, -1) | (-1, 0) => Some(land),
+            (1, 0) => Some(EntropyCell {
+                water_mu: 90,
+                ..water
+            }),
+            _ => Some(water),
+        };
+        let coord = (0..16).find(|&x| (hash(x, 1) >> 9) % 4 != 0).unwrap();
+        let [bank, line] = littoral([coord, 1], water, 0., neighbors);
+        assert_eq!(bank.unwrap().frame, F::Bank9);
+        let line = line.unwrap();
+        assert_eq!(line.frame, F::CurrentEast);
+        assert!(!line.flip[0]);
+        let next = littoral([coord, 1], water, 0.35, neighbors);
+        assert_ne!(next[1].as_ref().unwrap().rect, line.rect);
+        assert!(littoral(
+            [coord, 1],
+            EntropyCell { ice_mu: 1, ..water },
+            0.1,
+            neighbors
+        )
+        .iter()
+        .all(Option::is_none));
+        assert!(littoral([coord, 1], land, 0.2, neighbors)
+            .iter()
+            .all(Option::is_none));
+        let shore = littoral([coord, 1], water, 0.2, |a, b| {
+            if a == 1 && b == 1 {
+                Some(land)
+            } else {
+                None
+            }
+        });
+        assert_eq!(shore[0].as_ref().unwrap().flip, [true, true]);
+    }
 }

@@ -475,6 +475,7 @@ pub(crate) fn build_studio_frame_with_relief(
     let mut flora = Vec::new();
     let mut silt = Vec::new();
     let mut marine = Vec::new();
+    let mut banks = Vec::new();
     // Sample across the entire visible forest instead of spending all of
     // the foliage budget along the north edge on large or lush worlds.
     let wooded = |c: &EntropyCell| c.vegetation_mu >= 440 && !c.burning
@@ -518,6 +519,21 @@ pub(crate) fn build_studio_frame_with_relief(
                     tide.refract([x, y], stride, &mut uv, &mut top_color, &mut bottom_color);
                     if stride == 1 && detail.relief && pitch >= 9.0 && c.water_mu >= 32 {
                         tide.details([x, y], c, bounds, pane, &mut marine);
+                        if let Some(city)=detail.streets.filter(|_|banks.len()<=446) {
+                            let shapes=countryside::littoral([x,y],c,city.surface_phase,
+                                |dx,dy|grid.at(x,y,dx,dy).map(|(_,_,cell)|cell));
+                            for piece in shapes.into_iter().flatten(){
+                                let mut uv=atlas.uv(piece.frame);
+                                if piece.flip[0]{uv.swap(0,2);}
+                                if piece.flip[1]{uv.swap(1,3);}
+                                let [l,t,r,b]=piece.rect;
+                                if let Some(q)=(Drawing{
+                                    bounds:[bounds[0]+l*pitch,bounds[1]+t*pitch,
+                                            bounds[0]+r*pitch,bounds[1]+b*pitch],
+                                    uv,color:[1.,1.,1.,piece.alpha],
+                                }).clipped(pane){banks.push(q);}
+                            }
+                        }
                     }
                 }
             }
@@ -589,6 +605,8 @@ pub(crate) fn build_studio_frame_with_relief(
     }
     silt.truncate((MAX_FRAME_QUADS - OVERLAY_QUOTA).saturating_sub(ground.len()));
     ground.extend(silt);
+    banks.truncate(10_750usize.saturating_sub(ground.len()));
+    ground.extend(banks);
     marine.truncate((MAX_FRAME_QUADS - OVERLAY_QUOTA - 512).saturating_sub(ground.len()));
     ground.extend(marine);
     if detail.relief {
@@ -626,6 +644,8 @@ pub(crate) fn build_studio_frame_with_relief(
         );
     }
     if let Some(streets) = detail.streets {
+        // Civic and player-tended plots are both below living actors.
+        ground.extend(streets.plots.iter().copied().take(10_750usize.saturating_sub(ground.len())));
         for (&(x,y), &(key,alpha)) in &streets.ground {
             if ground.len() >= 10_750 { break; }
             let l=origin[0]+f32::from(x)*pitch;
@@ -707,7 +727,18 @@ pub(crate) fn build_studio_frame_with_relief(
     ground.extend(flora.into_iter().map(|(_, _, q)| q));
     let mut fittings = 700;
     let mut standards = Vec::new();
-    for (_, id, q) in sprites {
+    // Soldiers cross roads and courtyards. At city scale they should stay
+    // above adjacent roof sprites and the crowds, including on a march north.
+    let mut ranks=Vec::new();
+    if frontier && !equipped.is_empty() {
+        sprites.retain(|s|{
+            if matches!(equipped.get(&s.1),Some((_,crate::presentation::settlement::Gear::Infantry{..}))){
+                ranks.push(*s);
+                false
+            }else{true}
+        });
+    }
+    for (_, id, q) in sprites.into_iter().chain(ranks) {
         ground.push(q);
         if let Some(&(actor,gear))=equipped.get(&id) {
             if let crate::presentation::settlement::Gear::Parcel{goods,crop:[l,t,r,b]}=gear{
