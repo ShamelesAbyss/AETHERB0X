@@ -42,9 +42,11 @@ The trusted launcher must pin the full reviewed commit and the matching unsigned
 python -B -I apps/aetherbox/tools/release_sign.py sign --state $signingState --revision $commit --unsigned-sha256 $unsignedPin
 ```
 
-The signer rechecks GitHub, the exact successful run and attempt, upgrade receipts, ARM64 payload and tool hashes. It uses [apksigner](https://developer.android.com/tools/apksigner) via standard input. It verifies the certificate, v2 and v3 signatures, alignment and unchanged archive entries before creating the final file and `signed.json`. An orphaned APK, receipt or pending file requires local review. Never delete evidence to trigger a retry. Give the publisher only the resulting signed APK and `signed.json`. Place the receipt in the original qualification state. The controller's unsigned input is the builder's `unsigned.apk`.
+The signer rechecks GitHub, the exact successful run and attempt, upgrade receipts, ARM64 payload and tool hashes. It uses [apksigner](https://developer.android.com/tools/apksigner) via standard input. It verifies the certificate, v2 and v3 signatures, alignment and unchanged archive entries before creating the final file and `signed.json`. An orphaned APK, receipt or pending file requires local review. Never delete evidence to trigger a retry.
 
-The commands expose a noninteractive path for qualified releases after provisioning. The repository never creates a local account, schedules a privileged job, grants a new credential or links the signing account to hosted runners. The protected handoff and trusted launcher belong to the private workstation. Run all three offline test suites with `python -B -I` and the corresponding `test_release_*.py` file before commissioning.
+Return exactly the signed APK, `approved.json` and `signed.json` from the signing state to the publisher. Confirm that the approved unsigned digest matches the independent pin. Place all three in the original qualification directory alongside the builder’s `build.json` and `unsigned.apk`. Keep this directory separate from the new [distribution bundle](release-bundle.md). Check that each account can run Git in its own trusted checkout. Never grant blanket trust to other directories.
+
+The commands expose a noninteractive path for qualified releases after provisioning. The repository never creates a local account, schedules a privileged job, grants a new credential or links the signing account to hosted runners. The protected handoff and trusted launcher belong to the private workstation. Run the four offline suites for audit, controller, signing and assembly with `python -B -I` and the corresponding `test_release_*.py` file before commissioning.
 
 ## Publishing and recovery
 
