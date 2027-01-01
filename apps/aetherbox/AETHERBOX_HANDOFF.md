@@ -594,3 +594,17 @@ remaining two scheduling transitions. All 10,000 row IDs remain assigned;
 the observed 39 deaths reduce the live count to 9,961, and reported work
 stays within per-tick limits. This strengthens cold replay coverage at
 the current Android size limit, not real-time device performance.
+
+At the 128×128 V020 replay boundary, the opt-in `wide_v020_replay_cap`
+test really steps to 4,095, cold-reopens, consumes the last allowed tick,
+then checks that refusal leaves both the journal and canonical state
+unchanged. The capped world can still be inspected and cold-reopened.
+The Android Rust host ABI and Java shelf independently accepted the real
+generated files and preserved their bytes. These are debug-host tests, not
+device timings. Saving does not extend the cap: 64×64 allows 16,384 replay
+ticks versus 4,096 on 128×128.
+
+```sh
+cargo test --manifest-path apps/aetherbox/Cargo.toml --locked --offline \
+  --test wide_v020_replay_cap -- --ignored --nocapture
+```
