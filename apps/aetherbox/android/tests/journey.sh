@@ -33,7 +33,7 @@ done
 for tool in ffprobe ffmpeg python3; do command -v "$tool" >/dev/null; done
 (
   cd "$tests"
-  sha256sum baseline.apk candidate.apk instrumentation.apk
+  sha256sum dominion.apk baseline.apk candidate.apk instrumentation.apk
 ) >"$out/packages.sha256"
 {
   echo "$serial $avd"
@@ -89,10 +89,10 @@ if [[ "${AETHERBOX_CHECKPOINT_JOURNEY:-0}" == 1 ]]; then
   echo "AETHERB0X_CHECKPOINT_PASS api=35 abi=x86_64 fresh=1 cold=5 private_tick=42" | tee "$out/result.txt"
   exit 0
 fi
-timeout 360s bash "$instr/run-upgrade.sh" "$tests" "$out/upgrade" | tee "$out/upgrade.log"
+timeout 540s bash "$instr/run-upgrade.sh" "$tests" "$out/upgrade" | tee "$out/upgrade.log"
 device shell dumpsys package "$package" >"$out/installed.txt"
-grep -Eq 'versionCode=10([[:space:]]|$)' "$out/installed.txt"
-grep -Eq 'versionName=0[.]9[.]0([[:space:]]|$)' "$out/installed.txt"
+grep -Eq 'versionCode=11([[:space:]]|$)' "$out/installed.txt"
+grep -Eq 'versionName=0[.]10[.]0([[:space:]]|$)' "$out/installed.txt"
 
 # One uncut guest recording across live inputs. Do not replace failed video
 # with a slideshow of the independently collected screenshots.
@@ -146,7 +146,8 @@ def read_seed(phase):
 if read_seed("journey") == read_seed("unfolded"):
     raise SystemExit("Cold launch repeated the previous seed")
 required = {
-    "upgrade": {"baseline-saved", "upgrade-restored", "upgrade-towns",
+    "upgrade": {"dominion-saved", "dominion-frontier", "baseline-saved",
+                "baseline-atlas", "upgrade-atlas", "upgrade-restored", "upgrade-towns",
                 "baseline-frontier", "upgrade-frontier"},
     "journey": {"atlas-opening", "atlas-shuffle", "atlas-crown", "atlas-seed", "atlas-shelf",
                 "preview", "valley", "close", "pan", "raised", "annals", "journey-playing",
@@ -171,5 +172,5 @@ for phase, expected in required.items():
         raise SystemExit(f"{phase} capture never changed")
     print(f"{phase} verified {len(frames)} guest screenshots")
 PY
-echo "AETHERB0X_EMULATOR_PASS api=35 abi=x86_64 upgrade=9-10 journey=portrait reopen=unfolded" |
+echo "AETHERB0X_EMULATOR_PASS api=35 abi=x86_64 upgrade=10-11 journey=portrait reopen=unfolded" |
   tee "$out/result.txt"

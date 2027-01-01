@@ -34,6 +34,7 @@ import java.util.zip.CRC32;
  */
 public final class PlayerJourney extends Instrumentation {
     private static final String APP = "com.shamelessabyss.aetherbox";
+    private static final long ATLAS_SEED=9182;
     private static final String FORGE_TEXT="13762283057876645407";
     private static final long FORGE_SEED=Long.parseUnsignedLong(FORGE_TEXT);
     private String phase, stage, fixture;
@@ -54,9 +55,10 @@ public final class PlayerJourney extends Instrumentation {
             stage = "launch";
             check(APP.equals(getTargetContext().getPackageName()), "Unexpected target");
             android.content.pm.PackageInfo info = getTargetContext().getPackageManager().getPackageInfo(APP, 0);
+            boolean dominion = "dominion".equals(phase);
             boolean prior = "baseline".equals(phase);
-            check(info.versionCode == (prior ? 9 : 10)
-                    && (prior ? "0.8.0" : "0.9.0").equals(info.versionName),
+            check(info.versionCode == (dominion ? 9 : prior ? 10 : 11)
+                    && (dominion ? "0.8.0" : prior ? "0.9.0" : "0.10.0").equals(info.versionName),
                     "Wrong build " + info.versionName + " (" + info.versionCode + ")");
             results.putString("player",info.versionName+" ("+info.versionCode+")");
             ui = getUiAutomation();
@@ -65,7 +67,7 @@ public final class PlayerJourney extends Instrumentation {
             android.accessibilityservice.AccessibilityServiceInfo service=ui.getServiceInfo();
             service.flags&=~android.accessibilityservice.AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
             ui.setServiceInfo(service);
-            if (Build.VERSION.SDK_INT == 35 && ("baseline".equals(phase) || "checkpoint-save".equals(phase))) {
+            if (Build.VERSION.SDK_INT == 35 && (dominion || "checkpoint-save".equals(phase))) {
                 settleLauncher();
                 stage = "launch";
             }
@@ -73,10 +75,11 @@ public final class PlayerJourney extends Instrumentation {
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             Activity screen = startActivitySync(intent);
             check(screen != null, "No activity");
-            if(prior)ready();else atlasReady();
+            if(dominion)ready();else atlasReady();
             switch (phase) {
-                case "baseline": baseline(); break;
-                case "upgrade": upgrade(); break;
+                case "dominion": dominion(); break;
+                case "baseline":
+                case "upgrade": replacement(prior); break;
                 case "journey": journey(); break;
                 case "unfolded": unfolded(); break;
                 case "everbloom": everbloom(); break;
@@ -137,12 +140,21 @@ public final class PlayerJourney extends Instrumentation {
         stage = "waiting for " + query;
         long deadline = now() + 45_000;
         boolean scrolled = false;
+        int shelfPages = 0;
         do {
             AccessibilityNodeInfo root = ui.getRootInActiveWindow();
             AccessibilityNodeInfo match = scan(root, query);
             if (match != null) return match;
             if (!scrolled && now() > deadline - 43_000 && root != null) {
-                scrolled = scrollList(root);
+                // The third fixture can be below the fold. Only scroll the
+                // vertical shelf while locating a seed, never a chart rail.
+                boolean shelf = query.startsWith("+Seed ") && scan(root,"=My Worlds")!=null;
+                if(shelf && shelfPages<6 && scrollList(root,true)){
+                    shelfPages++;
+                    waitMs(450);
+                    continue;
+                }
+                scrolled = scrollList(root,false);
             }
             waitMs(140);
         } while (now() < deadline);
@@ -202,11 +214,12 @@ public final class PlayerJourney extends Instrumentation {
                     || scan(root, "=Quickstep isn’t responding") != null)
                 && scan(root, "=Wait") != null && scan(root, "=Close app") != null;
     }
-    private boolean scrollList(AccessibilityNodeInfo n) {
+    private boolean scrollList(AccessibilityNodeInfo n, boolean shelf) {
         if (n == null) return false;
-        if (n.isScrollable() && s(n.getClassName()).contains("ListView")
+        if (n.isScrollable() && (shelf ? "android.widget.ScrollView".equals(s(n.getClassName()))
+                : s(n.getClassName()).contains("ListView"))
                 && n.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) return true;
-        for (int i=0;i<n.getChildCount();i++) if (scrollList(n.getChild(i))) return true;
+        for (int i=0;i<n.getChildCount();i++) if (scrollList(n.getChild(i),shelf)) return true;
         return false;
     }
     private void click(AccessibilityNodeInfo n) {
@@ -365,7 +378,7 @@ public final class PlayerJourney extends Instrumentation {
         else {press("World");press("Load saved world");}
         String match="+Seed "+seed;
         // Tap the card carrying the exact seed. Multiple Load buttons can
-        // coexist on the visual shelf, including two other upgrade fixtures.
+        // coexist on the visual shelf, including the three upgrade fixtures.
         AccessibilityNodeInfo card=settledTarget("=My Worlds",match,false);
         check(s(card.getText()).contains("Seed "+seed),"Wrong saved world");
         if("journey".equals(phase))shot("atlas-shelf");
@@ -422,7 +435,7 @@ public final class PlayerJourney extends Instrumentation {
             ByteBuffer b=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
             if(b.getLong(4)!=seed)continue;
             check(found==null,"Ambiguous test slot");
-            boolean frontier=seed==FORGE_SEED || seed==9181 || seed==584;
+            boolean frontier=seed==FORGE_SEED || seed==ATLAS_SEED || seed==9181 || seed==584;
             // Dominion's Watershed picker and Worldforge both default to
             // Independent. The historical Everbloom valley also has peace.
             int rules=seed==9181?0xe1:frontier?0xa1:1;
@@ -436,7 +449,10 @@ public final class PlayerJourney extends Instrumentation {
             long tick=b.getLong(16);
             if(seed==9181)check(tick==0 && bytes[14]==6,"Expected a peaceful Watershed opening");
             else check(tick>(seed==7433?8:0),"Simulation never advanced");
-            results.putLong(seed==584?"frontier_tick":"saved_tick",tick);
+            results.putLong(seed==ATLAS_SEED?"atlas_tick":seed==584?"frontier_tick":"saved_tick",tick);
+            if(seed==ATLAS_SEED) {
+                check(bytes[14]==7 && tick==8 && bytes.length==1504,"Expected Shattered Seas 9182 at tick eight");
+            }
             if(seed==584) {
                 check(bytes[14]==6 && tick==8,"Expected the original Watershed 584 at tick eight");
             }
@@ -604,14 +620,14 @@ public final class PlayerJourney extends Instrumentation {
         click(settledTarget("=Starter worlds","="+name,false));
     }
 
-    private void baseline() throws Exception {
+    private void dominion() throws Exception {
         openStarter("Three Hearths");
         click(settledTarget("=Three Hearths","=Start paused",true));
         expect("Three Hearths · paused");ready();
         inspectPixels(map());
         play();save();
         results.putString("legacy",digest(saveBytes(7433)));
-        shot("baseline-saved");
+        shot("dominion-saved");
         // Dominion defaults to an Independent Living World on Watershed.
         // Keep its actual picker defaults and verify them in the saved ABJF.
         press("World");press("New world");
@@ -637,13 +653,36 @@ public final class PlayerJourney extends Instrumentation {
         results.putString("frontier",digest(journal));
     }
 
-    private void upgrade() throws Exception {
+    private void replacement(boolean prior) throws Exception {
+        // Add a world with real forged terrain on the immediately preceding
+        // APK. On the candidate, load that same world from its existing slot.
+        String seed=Long.toString(ATLAS_SEED);
+        if(prior){
+            results.putString("opening_seed",peekSeed());
+            createTestChart(false,seed);
+            for(int step=0;step<8;step++){
+                press("Menu");press("Step one tick");
+            }
+            save();
+        }else load(seed);
+        byte[] atlas=saveBytes(ATLAS_SEED);
+        press("World");press("Observe fullscreen");
+        node("=Play");
+        check(observeTick("atlas_census")==8,"Wrong Worldforge tick");
+        Rect board=bounds(node("+Observation mode."));
+        inspectPixels(board);
+        shot(phase+"-atlas");
+        results.putString("atlas_seed",seed);
+        results.putString("atlas_save",digest(atlas));
+        tap(board.centerX(),board.centerY());
+        ready();
+
         byte[] old=saveBytes(7433);
         load("7433");
-        inspectPixels(map());shot("upgrade-restored");
+        inspectPixels(map());shot(prior?"baseline-saved":"upgrade-restored");
         press("Menu");press("Chronicle");expect("founded");
         press("Towns");expect("Verdant");expect("Emberborn");expect("Stonekin");
-        shot("upgrade-towns");
+        shot(phase+"-towns");
         press("People");expect("living residents");press("Done");
         check(Arrays.equals(old,saveBytes(7433)),"Upgrade modified the original save");
         results.putString("legacy",digest(old));
@@ -651,6 +690,7 @@ public final class PlayerJourney extends Instrumentation {
         load("584");
         frontierWitness(frontier);
         check(Arrays.equals(old,saveBytes(7433)),"Frontier load modified Three Hearths");
+        check(Arrays.equals(atlas,saveBytes(ATLAS_SEED)),"Loading old worlds modified Shattered Seas");
     }
 
     private static long censusField(String census,String key) {
@@ -744,7 +784,9 @@ public final class PlayerJourney extends Instrumentation {
         for(int attempt=0;attempt<6;attempt++){
             AccessibilityNodeInfo hit=scan(ui.getRootInActiveWindow(),"="+label);
             if(hit!=null&&bounds(hit).width()>36){click(hit);return;}
-            Rect r=bounds(node("=Geography cards"));
+            // Worldforge can start on either coastal card. It has no
+            // named geography rail, so swipe the second card if necessary.
+            Rect r=bounds(node("baseline".equals(phase)?"=Drowned Crown":"=Geography cards"));
             long down=now();
             for(int i=0;i<=12;i++){
                 int action=i==0?MotionEvent.ACTION_DOWN:i==12?MotionEvent.ACTION_UP:MotionEvent.ACTION_MOVE;
@@ -756,18 +798,21 @@ public final class PlayerJourney extends Instrumentation {
         press(label);
     }
     private void createTestChart(boolean witness) {
-        // This seed exercises the unsigned half of the journal range. Select
-        // its family explicitly so no first-launch randomness leaks into QA.
+        // Exercise the unsigned half of the journal range on the candidate.
+        createTestChart(witness,FORGE_TEXT);
+    }
+    private void createTestChart(boolean witness,String seed) {
+        // Select the family explicitly on both randomized opening screens.
         atlasReady();
         coastalChart("Shattered Seas");
         atlasReady();
         press("Options");
         String prior=s(node("=World seed").getText());
-        setSeed(prior,FORGE_TEXT);
+        setSeed(prior,seed);
         check(!node("=Create").isEnabled(),"Edited seed could create the previous chart");
         press("Apply seed");
         atlasReady();
-        check(FORGE_TEXT.equals(s(node("=World seed").getText())),"Seed was truncated");
+        check(seed.equals(s(node("=World seed").getText())),"Seed was truncated");
         if(witness)shot("atlas-seed");
         press("Atlas");
         atlasReady();
