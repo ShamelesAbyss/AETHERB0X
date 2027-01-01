@@ -422,6 +422,37 @@ pub struct NexusEngine {
 }
 
 impl NexusEngine {
+    /// Resume an authenticated, running serial cursor with no cancelled
+    /// operations or external resource charges. Bind to the last digest
+    /// *consumed* by advance_tick, which can predate later same-tick input.
+    /// The native state hash is a consistency check, not authentication.
+    pub fn restore_serial_cursor(
+        settings: NexusSettingsV1,
+        tick: u64,
+        last_digest: Option<u64>,
+        expected_hash: u64,
+    ) -> Result<Self, NexusError> {
+        let mut owner = Self::initialize(settings)?;
+        if settings.worker_count != 1 || settings.mode_flags & NEXUS_MODE_SERIAL_ONLY == 0 {
+            return Err(NexusError::InvalidCombination);
+        }
+        if tick == u64::MAX || last_digest.is_some() != (tick != 0) {
+            return Err(NexusError::CorruptPayload);
+        }
+        owner.start()?;
+        if let Some(digest) = last_digest {
+            // Hash calculation is local to the tick. Reuse the actual
+            // engine transition once, without inventing intermediate ticks.
+            owner.tick = tick - 1;
+            owner.snapshot_epoch = tick;
+            owner.advance_tick(digest)?;
+        }
+        if owner.state_hash() != expected_hash {
+            return Err(NexusError::CorruptPayload);
+        }
+        Ok(owner)
+    }
+
     /// Initialize a new single-owner engine instance.
     /// No background workers or unused subsystem allocations are created at init.
     pub fn initialize(settings: NexusSettingsV1) -> Result<Self, NexusError> {
@@ -579,5 +610,50 @@ impl NexusEngine {
         self.lifecycle = NexusLifecycleState::ShutDown;
         self.snapshot_epoch = self.snapshot_epoch.saturating_add(1);
         Ok(())
+    }
+}
+
+#[cfg(all(test, feature = "atlas"))]
+mod serial_cursor_tests {
+    use super::*;
+
+    #[test]
+    fn running_cursor_reopens_on_current_thread_and_continues_exactly() {
+        let settings = NexusSettingsV1::minimal_headless(17);
+        let mut live = NexusEngine::initialize(settings).unwrap();
+        live.start().unwrap();
+        let mut restored_next = None;
+        for tick in 0..=1_048_578 {
+            let digest = tick ^ 0x67af;
+            if tick > 0 { live.advance_tick(digest).unwrap(); }
+            if let Some(proof) = restored_next.take() {
+                assert_eq!(live.capture_snapshot(), proof);
+            }
+            if !matches!(tick, 0 | 1 | 65_537 | 1_048_577) { continue; }
+            let last = (tick != 0).then_some(digest);
+            let mut restored = NexusEngine::restore_serial_cursor(settings, tick, last, live.state_hash()).unwrap();
+            assert_eq!(restored.capture_snapshot(), live.capture_snapshot());
+            assert_eq!(restored.owner_thread(), thread::current().id());
+            restored_next = Some(restored.advance_tick((tick + 1) ^ 0x67af).unwrap());
+        }
+    }
+
+    #[test]
+    fn serial_cursor_rejects_bad_profiles_clocks_and_digest() {
+        let settings = NexusSettingsV1::minimal_headless(17);
+        let mut live = NexusEngine::initialize(settings).unwrap();
+        live.advance_tick(23).unwrap();
+        let hash = live.state_hash();
+        for (tick, last) in [(0, Some(23)), (1, None), (1, Some(0)), (2, Some(23)), (u64::MAX, Some(23))] {
+            assert!(NexusEngine::restore_serial_cursor(settings, tick, last, hash).is_err());
+        }
+        for invalid in [
+            NexusSettingsV1 { worker_count: 2, ..settings },
+            NexusSettingsV1 { world_width: 0, ..settings },
+            NexusSettingsV1 { mode_flags: 0, ..settings },
+            NexusSettingsV1 { world_seed: 18, ..settings },
+        ] {
+            assert!(NexusEngine::restore_serial_cursor(invalid, 1, Some(23), hash).is_err());
+        }
     }
 }

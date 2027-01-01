@@ -52,6 +52,18 @@ impl NexusCursor {
         tick: u64,
         digest: Option<u64>,
     ) -> Result<Self, CursorError> {
+        let state = Self::capture_private(owner, seed, side, tick, digest)?;
+        state.validate()?;
+        Ok(state)
+    }
+
+    pub(crate) fn capture_private(
+        owner: &NexusEngine,
+        seed: u64,
+        side: u16,
+        tick: u64,
+        digest: Option<u64>,
+    ) -> Result<Self, CursorError> {
         if owner.settings() != profile(seed, side) || owner.tick() != tick {
             return Err(CursorError::Binding);
         }
@@ -73,14 +85,22 @@ impl NexusCursor {
             last_consumed_digest: digest.unwrap_or(0),
             native_hash: snap.state_hash,
         };
-        state.validate()?;
+        state.validate_private()?;
         Ok(state)
     }
 
-    fn validate(self) -> Result<(), CursorError> {
+    fn validate_private(self) -> Result<(), CursorError> {
         if !(16..=256).contains(&self.side) || (self.tick == 0 && self.last_consumed_digest != 0) {
             return Err(CursorError::Shape);
         }
+        if self.tick == u64::MAX {
+            return Err(CursorError::Limit);
+        }
+        Ok(())
+    }
+
+    fn validate(self) -> Result<(), CursorError> {
+        self.validate_private()?;
         if self.tick > MAX_CURSOR_TICK {
             return Err(CursorError::Limit);
         }
@@ -105,6 +125,17 @@ impl NexusCursor {
     /// The enclosing checkpoint owns integrity validation of these bytes.
     /// The caller supplies independently validated realm identity.
     pub fn decode(bytes: &[u8], seed: u64, side: u16, tick: u64) -> Result<Self, CursorError> {
+        let cursor = Self::decode_private(bytes, seed, side, tick)?;
+        cursor.validate()?;
+        Ok(cursor)
+    }
+
+    pub(crate) fn decode_private(
+        bytes: &[u8],
+        seed: u64,
+        side: u16,
+        tick: u64,
+    ) -> Result<Self, CursorError> {
         if bytes.len() != CURSOR_BYTES || &bytes[0..4] != MAGIC {
             return Err(CursorError::Shape);
         }
@@ -119,27 +150,28 @@ impl NexusCursor {
         if (state.seed, state.side, state.tick) != (seed, side, tick) {
             return Err(CursorError::Binding);
         }
-        state.validate()?;
+        state.validate_private()?;
         Ok(state)
     }
 
-    /// Starts a fresh owner on this thread. Intermediate digest values in the
-    /// private catch-up are never published; native NEXUS resets its hash on each
-    /// advance, so only the final known digest is needed. No simulation runs.
+    /// The legacy cursor keeps its original terminal bound.
     pub fn reopen(self) -> Result<NexusEngine, CursorError> {
         self.validate()?;
-        let mut owner = NexusEngine::initialize(profile(self.seed, self.side))?;
-        owner.start()?;
-        for _ in 1..self.tick {
-            owner.advance_tick(0)?;
-        }
-        if self.tick > 0 {
-            owner.advance_tick(self.last_consumed_digest)?;
-        }
-        if owner.state_hash() != self.native_hash {
-            return Err(CursorError::Mismatch);
-        }
-        Ok(owner)
+        self.reopen_private()
+    }
+
+    pub(crate) fn reopen_private(self) -> Result<NexusEngine, CursorError> {
+        self.validate_private()?;
+        NexusEngine::restore_serial_cursor(
+            profile(self.seed, self.side),
+            self.tick,
+            self.consumed_digest(),
+            self.native_hash,
+        )
+        .map_err(|e| match e {
+            NexusError::CorruptPayload => CursorError::Mismatch,
+            other => CursorError::Engine(other),
+        })
     }
 }
 
@@ -201,4 +233,31 @@ mod tests {
             Err(CursorError::Limit)
         ));
     }
+}
+#[test]
+fn authenticated_cursor_continues_after_legacy_limit() {
+    let mut owner = NexusEngine::initialize(profile(13, 64)).unwrap();
+    for i in 1..=MAX_CURSOR_TICK + 1 {
+        owner.advance_tick(i).unwrap();
+    }
+    let tick = owner.tick();
+    assert!(matches!(
+        NexusCursor::capture(&owner, 13, 64, tick, Some(tick)),
+        Err(CursorError::Limit)
+    ));
+    let cursor = NexusCursor::capture_private(&owner, 13, 64, tick, Some(tick)).unwrap();
+    let bytes = cursor.encode();
+    assert!(matches!(
+        NexusCursor::decode(&bytes, 13, 64, tick),
+        Err(CursorError::Limit)
+    ));
+    let mut cold = NexusCursor::decode_private(&bytes, 13, 64, tick)
+        .unwrap()
+        .reopen_private()
+        .unwrap();
+    assert_eq!(cold.capture_snapshot(), owner.capture_snapshot());
+    assert_eq!(
+        cold.advance_tick(78).unwrap(),
+        owner.advance_tick(78).unwrap()
+    );
 }
