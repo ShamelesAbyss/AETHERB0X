@@ -46,7 +46,7 @@ final class DominionView extends View {
     private final Visit visit;
     private final float d;
     private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG),tiles=new Paint();
-    private final RectF world=new RectF(),scratch=new RectF();
+    private final RectF world=new RectF(),scratch=new RectF(),dock=new RectF();
     private final Path shield=new Path();
     private final HashMap<Integer,Path> lines=new HashMap<>();
     private final Path provinces=new Path(), disputed=new Path(), occupied=new Path();
@@ -261,6 +261,8 @@ final class DominionView extends View {
             float top=y+(step%2==0?-height-6*d:6*d)+(step==2?-height-4*d:step==3?height+4*d:0);
             if(top<3*d||top+height>getHeight()-Math.min(42*d,getHeight()*.18f))continue;
             scratch.set(l-2*d,top-2*d,l+width+2*d,top+height+2*d);
+            // A label must never intercept a tap meant for the native tool rail.
+            if(!dock.isEmpty()&&RectF.intersects(dock,scratch))continue;
             boolean clear=true;
             for(Tag prev:tags)if(RectF.intersects(prev.rect,scratch)){clear=false;break;}
             if(!clear)continue;
@@ -306,15 +308,22 @@ final class DominionView extends View {
     @Override protected void onDraw(Canvas c){
         tags.clear();
         if(mode==NATURAL||fill==null||dx<=0||dy<=0)return;
+        dock.set(dockLeft*getWidth(),dockTop*getHeight(),dockRight*getWidth(),dockBottom*getHeight());
+        int checkpoint=c.save();
+        try{
+            if(!dock.isEmpty())c.clipOutRect(dock);
+            drawOverlay(c);
+        }finally{
+            c.restoreToCount(checkpoint);
+        }
+    }
+    private void drawOverlay(Canvas c){
         if(surfaceLayer()){
             if(terrain==null)return;
             world.set(sx(0),sy(0),sx(terrain.side),sy(terrain.side));
             tiles.setAlpha(has(CONTRAST)?255:surfaceOpacity*255/100);
-            c.save();
-            c.clipOutRect(dockLeft*getWidth(),dockTop*getHeight(),dockRight*getWidth(),dockBottom*getHeight());
             c.drawBitmap(fill,null,world,tiles);
             if(mode==MIRE&&(has(CONTRAST)||surfaceOpacity>0))drawMire(c);
-            c.restore();
             return;
         }
         if(map==null)return;
@@ -435,6 +444,7 @@ final class DominionView extends View {
         switch(event.getActionMasked()){
         case MotionEvent.ACTION_DOWN:
             pressed=null;
+            if(dock.contains(x,y))return false;
             for(Tag tag:tags)if(tag.rect.contains(x,y)){pressed=tag;break;}
             downX=x;downY=y;
             return pressed!=null;
@@ -581,7 +591,6 @@ final class DominionView extends View {
 
     String legendTitle(){return mode==RELIGIONS?"Circles":focus<0?"Legend":bands()[focus].name;}
 
-    /** Coverage is sampled when this panel opens. The highlight follows new samples. */
     private void circles(){
         final long epoch=revision;
         LinearLayout p=panel();
@@ -602,7 +611,9 @@ final class DominionView extends View {
                 dialog.dismiss();
                 if(mode!=RELIGIONS||epoch!=revision||map==null)return;
                 Town now=map.cities.get(t.id);
-                if(now!=null&&now.circle!=null)detail(now,null);
+                if(now!=null&&now.circle!=null&&now.circle.speaker.equals(f.speaker)
+                        &&now.circle.deity.equals(f.deity))detail(now,null);
+                else circles();
             });
             p.addView(row);
         }
@@ -643,13 +654,13 @@ final class DominionView extends View {
             name.setPadding(px(12),0,px(8),0);hint.setPadding(px(12),0,px(8),0);
             labels.addView(name);labels.addView(hint);
             row.addView(labels,new LinearLayout.LayoutParams(0,-2,1));
-            String share=terrain==null?"":mire?Integer.toString(terrain.counts[code]):terrain.share(code);
+            String share=terrain==null?"":mire?terrain.counts[code]+(terrain.counts[code]==1?" tile":" tiles"):terrain.share(code);
             TextView percent=paragraph(share,GOLD,15);percent.setPadding(0,0,0,0);
             row.addView(percent);
             if(code==focus)row.setBackgroundColor(0xff253c43);
             row.setSelected(code==focus);
             row.setContentDescription(band.name+". "+band.hint+". "+share
-                +(terrain==null?"":", "+terrain.counts[code]+" tiles.")
+                +(terrain==null||mire?"":", "+terrain.counts[code]+" tiles.")
                 +(code==focus?" Show all.":" Highlight this group."));
             row.setOnClickListener(v->{dialog.dismiss();highlight(epoch,code==focus?-1:code);});
             p.addView(row);
@@ -657,7 +668,7 @@ final class DominionView extends View {
         dialog.show();
     }
     private void highlight(long epoch,int code){
-        if(epoch!=revision||!surfaceLayer())return;
+        if(epoch!=revision||!surfaceLayer()||code>=bands().length)return;
         focus=code;rebuild();invalidate();redraw.run();
     }
 

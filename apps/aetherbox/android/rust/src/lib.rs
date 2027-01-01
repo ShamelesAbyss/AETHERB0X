@@ -1576,9 +1576,9 @@ pub unsafe extern "C" fn ab_android_action(
             return 1;
         }
         if matches!(action, 0 | 1 | 2 | 4 | 5) { host.ui.cancel_wardglint(); }
-        // Normal simulation may advance during a stroke. Other inputs change
-        // its camera, tool or presentation context and discard the candidate.
-        if action != 0 { host.cancel_touch_drag(); }
+        // Ticks and read-only cartography can interleave with an ongoing stroke.
+        // Inputs that change its camera or tool still discard the candidate.
+        if !matches!(action, 0 | 20) { host.cancel_touch_drag(); }
         match action {
             0 => step_status(host.journal.replay_ticks_remaining(), || {
                 if host.journal.advance(&mut host.world).is_err(){return false;}
@@ -1756,6 +1756,8 @@ mod tests {
 
         assert_eq!(action(6, 110., 140., 1.), 0);
         assert_eq!(camera(), before, "start does not move the camera");
+        // A forced map survey must not break the native touch sequence.
+        assert_eq!(action(20, 0., 0., 0.), 1);
         assert_eq!(action(7, 136., 155., 1.), 0);
         assert_ne!(camera(), before);
         assert_eq!(action(8, 150., 160., 1.), 1);

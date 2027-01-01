@@ -183,7 +183,8 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         int kind=chart.exportKind();
         boolean forced=chart.refresh.getAndSet(false)||seat!=surveyedSeat||revision!=surveyedRevision
             ||kind!=surveyedKind||surveyedReceipts!=gameplayReceipts;
-        boolean sample=forced||(tick!=lastSurvey&&now>=nextSurvey);
+        // The final paused frame may be the last redraw for this tick.
+        boolean sample=forced||(tick!=lastSurvey&&(!playing||now>=nextSurvey));
         if(forced&&(kind==16||kind==20)&&action(nativeHost,20,0,0,seat)!=1){
             action(nativeHost,20,0,0,0);
         }
