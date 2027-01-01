@@ -119,10 +119,17 @@ fn blob(out: &mut Vec<u8>, b: &[u8]) {
 }
 
 pub(crate) fn freeze(w: &World, portable: &[u8]) -> Option<Vec<u8>> {
-    let info = Journal::describe(portable).ok()?;
+    if !portable.starts_with(b"ABJF") { return None; }
+    freeze_bound(w, portable, Journal::describe(portable).ok()?)
+}
+
+// A rolling AFB1 identity is restricted to the externally authenticated
+// AFR1 lane. The ordinary cache still requires a complete ABJF above.
+pub(crate) fn freeze_bound(
+    w: &World, portable: &[u8], info: crate::journal::JournalDescriptor,
+) -> Option<Vec<u8>> {
     if !w.is_frontier()
         || w.ruleset() != Ruleset::V020
-        || !portable.starts_with(b"ABJF")
         || (info.seed, info.side, info.terminal_tick, info.preset)
             != (w.seed, w.side, w.tick(), w.preset)
         || w.civilizations.frontier_binding() != (w.seed, w.side, w.tick())
@@ -152,7 +159,10 @@ pub(crate) fn freeze(w: &World, portable: &[u8]) -> Option<Vec<u8>> {
             section!($owner.as_ref().map(|v| v.encode()).unwrap_or_default())
         };
     }
-    section!(w.staged_nexus_cursor().ok()?.encode());
+    let cursor = if portable.starts_with(b"AFB1") {
+        NexusCursor::capture_private(&w.nexus,w.seed,w.side,w.tick(),w.last_nexus_digest).ok()?
+    } else { w.staged_nexus_cursor().ok()? };
+    section!(cursor.encode());
     section!(encode_ground(w.side, w.seed, &w.surface, &w.clock).ok()?);
     section!(AtlasProjection::capture(w).ok()?.encode());
     section!(w.civilizations.freeze_frontier()?);
@@ -211,9 +221,16 @@ pub(crate) fn freeze(w: &World, portable: &[u8]) -> Option<Vec<u8>> {
 }
 
 pub(crate) fn thaw(portable: &[u8], frame: &[u8]) -> Option<(Journal, World)> {
+    if !portable.starts_with(b"ABJF") { return None; }
     let (journal, d) = Journal::parse_for_local_cache(portable).ok()?;
+    Some((journal, thaw_bound(portable, frame, d)?))
+}
+
+pub(crate) fn thaw_bound(
+    portable: &[u8], frame: &[u8], d: crate::journal::JournalDescriptor,
+) -> Option<World> {
     let (seed, side, tick) = (d.seed, d.side, d.terminal_tick);
-    if !(12..=MAX).contains(&frame.len()) || !portable.starts_with(b"ABJF") {
+    if !(12..=MAX).contains(&frame.len()) {
         return None;
     }
     let (body, check) = frame.split_at(frame.len() - 4);
@@ -224,7 +241,10 @@ pub(crate) fn thaw(portable: &[u8], frame: &[u8]) -> Option<(Journal, World)> {
     if r.take(4)? != MAGIC || r.blob(MAX)? != portable {
         return None;
     }
-    let cursor = NexusCursor::decode(r.blob(MAX)?, seed, side, tick).ok()?;
+    let rolling=portable.starts_with(b"AFB1");
+    let cursor = if rolling {
+        NexusCursor::decode_private(r.blob(MAX)?, seed, side, tick).ok()?
+    } else { NexusCursor::decode(r.blob(MAX)?, seed, side, tick).ok()? };
     let ground = decode_ground(r.blob(MAX)?, side, seed).ok()?;
     if ground.surface.tick() != tick {
         return None;
@@ -266,7 +286,7 @@ pub(crate) fn thaw(portable: &[u8], frame: &[u8]) -> Option<(Journal, World)> {
     let crops = maybe!(b, CropPlots::decode(b, side, tick));
     let mut calamities = CalamityTape::new_with_ruleset(side, Ruleset::V020).ok()?;
     calamities.step(tick, |_, _| None);
-    let nexus = cursor.reopen().ok()?;
+    let nexus = if rolling { cursor.reopen_private().ok()? } else { cursor.reopen().ok()? };
     let governor = AegisGovernor::new(
         AegisProfile::Balanced,
         HostHardwareLimits::detect(nexus.settings().max_memory_bytes),
@@ -333,7 +353,7 @@ pub(crate) fn thaw(portable: &[u8], frame: &[u8]) -> Option<(Journal, World)> {
         return None;
     }
     w.industry = Industry::from_paid_frontier(&w.craft_receipts, tick)?;
-    Some((journal, w))
+    Some(w)
 }
 
 #[cfg(test)]
