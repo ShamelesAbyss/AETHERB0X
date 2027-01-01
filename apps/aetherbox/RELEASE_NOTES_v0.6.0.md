@@ -26,6 +26,12 @@ In a standard Frontier world, choose **Menu → The Pantheon → Awaken**. Let t
 
 This early Pantheon feature is optional. The world records actual blessings and summons as ordinary commands. The circles and their account of petitions last for the session. Loading starts with the gods quiet. Peaceful councils and older saves remain outside the experiment.
 
+## Fight beyond the last save
+
+A guardian’s counterattack and a monster’s last volley can survive a save. Reopen the world while the creature is turning or after its defeat and the remaining projectiles still have their original trajectories. A fort must still pay for its defenses. You can also let the gods fall silent and see how a town copes on its own.
+
+Soldiers use less temporary storage to look for a route. Towns reuse their harvest surveys from one district to another. These changes preserve which path wins a tie, how far a force may search and who gets each resource.
+
 ## Keep a world growing
 
 Save the current Frontier world, then select **World → Private worlds → Create copy**. The original portable world remains on the Realm Shelf. Choose **Save private world** to keep subsequent progress in the copy. The private shelf stores two recoverable generations and periodically replaces the replay history with a complete snapshot and a short list of more recent actions.
@@ -56,12 +62,14 @@ The first wide-screen layout now reserves room for all six toolbar controls. Cam
 - On the [Android 15 emulator](https://github.com/ShamelesAbyss/AETHERB0X/actions/runs/53124858120), a fresh world at tick 8 retained all 20 residents, four towns and 30 roads across four app processes. From confirmation to the next observed Vulkan submission took 1.383 seconds with the checkpoint, 1.131 seconds by replay after intentionally damaging the private cache, and 1.450 seconds with the repaired checkpoint. This small world checks recovery. It shows no speed advantage at eight ticks.
 - With the Android native code running on Windows, a tick 1,280 world with 4,119 residents loaded in 29.94 seconds by replay. Restoring from a checkpoint took 1.67 seconds including an art rebuild or 0.112 seconds when matching art was still live. The journal and world matched through four more ticks. These measurements exclude Android storage and display.
 - [Private rolling saves](docs/frontier-rollover.md) matched through four separate host process restarts. A separate empty 64 × 64 Wasteland continued past the old tick ceiling to tick 65,541. The portable backup format retains its existing limits.
+- On the same Windows host, the Android native player took 442.37 seconds to replay a 10,802-tick backup exported by the Android emulator. Its 3,054,119-byte checkpoint took 0.172 seconds to capture and 1.741 seconds to restore including rebuilding artwork. With the artwork still live, restoration took 0.161 seconds. Continuing for four ticks matched the original simulation.
+- In a controlled fort defense, a paid fort returned fire and the test recovered 24 hit records. Another test kept the previous creature’s shots alive after its replacement. Host tests compared 288 routes with the previous search and grew 100 towns to 3,080 individual workers in a separate population fixture.
 
 ## Known limitations
 
 - A first import or fallback can still take minutes. The previous full-replay path took 5 minutes 41 seconds to 5 minutes 57 seconds for a 10,802-tick Android emulator world. This case needs a new long-world Android measurement.
 - Portable journals allow up to 8,192 commands. Tick ceilings are 65,536 at side 64 or 96, 32,768 at 128 and 8,192 at 256. Importing a backup retains its elapsed history.
-- In this development build, a world with a summoned calamity can require full replay. Avoid starting a private world for a calamity experiment until its checkpoint support is qualified.
+- A private copy can now keep active summoned creatures and shots in flight. Keep the original portable backup as well. A private copy cannot be used to move a world between installations.
 - The largest continuous map is 256 × 256. Dense settlements and large battles can slow time. Conflict is frequent under ordinary rules.
 - Upgrade and startup tests use temporary QA signatures on Android x86_64 with software Vulkan. The production APK targets ARM64. Physical Fold behavior, frame rates, heat and battery use remain unmeasured.
 
