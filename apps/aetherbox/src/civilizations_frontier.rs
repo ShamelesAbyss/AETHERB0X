@@ -247,6 +247,7 @@ pub(super) struct Frontier {
 #[derive(Default)]
 struct District {
     population: usize,
+    hall_beds: usize,
     homes: Vec<usize>,
     farms: Vec<usize>,
     project: Option<usize>,
@@ -295,6 +296,18 @@ impl Civilizations {
             })
     }
 
+    /// Each manual Frontier settlement starts in a five-bed founding hall.
+    /// A migrant hall and every later residence each offer four beds.
+    pub fn housing_capacity(&self, town: u32) -> usize {
+        let Some(i) = self.index(town) else { return 0 };
+        self.frontier
+            .as_ref()
+            .map_or(usize::from(self.towns[i].houses) * 4, |f| {
+                let d = &f.districts[i];
+                d.hall_beds + (d.homes.len() - 1) * 4
+            })
+    }
+
     pub(super) fn change_population(&mut self, i: usize, add: bool) {
         let old = self.population(self.towns[i].id);
         let total = if add { old + 1 } else { old.saturating_sub(1) };
@@ -328,6 +341,7 @@ impl Civilizations {
         f.claimed.insert((t.x, t.y));
         f.districts.push(District {
             population: t.residents as usize,
+            hall_beds: 4.max(t.residents as usize),
             homes: vec![f.buildings.len()],
             ..District::default()
         });
@@ -434,6 +448,7 @@ impl Frontier {
         mix(0x46524f4e54494552);
         for d in &self.districts {
             mix(d.population as u64);
+            mix(d.hall_beds as u64);
             mix(d.homes.len() as u64);
             mix(d.project.map_or(0, |p| 1 + p as u64));
         }
@@ -475,6 +490,7 @@ impl Civilizations {
         terrain: &impl Fn(u16, u16) -> Option<EntropyCell>,
     ) {
         let t = self.towns[i];
+        let capacity = self.housing_capacity(t.id);
         let f = self.frontier.as_mut().unwrap();
         let n = f.districts[i].population;
         let houses = f.districts[i].homes.len();
@@ -497,7 +513,7 @@ impl Civilizations {
         let price = [(wood, stone), (wood + 2 * stone, 0), (0, stone + 2 * wood)]
             .into_iter()
             .find(|&(w, s)| stock.wood >= w && stock.stone >= s);
-        if self.construction[i].is_none() && n + 1 >= houses * 4 {
+        if self.construction[i].is_none() && n + 1 >= capacity {
             if let Some((w, s)) = price {
                 if let Some((x, y)) = f.lot(t, self.side, false, terrain) {
                     self.towns[i].wood -= w;
@@ -531,13 +547,14 @@ impl Civilizations {
                 }
             }
         }
-        // Each occupied building supports four real agents. A newborn starts
-        // in the newest inhabited block, not stacked on the old town center.
-        if n + usize::from(reserved) >= houses * 4 || usize::from(self.towns[i].food) < 2 * n + 8 {
+        // A newborn starts in the inhabited block with the next open bed.
+        if n + usize::from(reserved) >= capacity || usize::from(self.towns[i].food) < 2 * n + 8 {
             return;
         }
         let f = self.frontier.as_ref().unwrap();
-        let b = f.buildings[f.districts[i].homes[n / 4]];
+        let d = &f.districts[i];
+        let home = n.checked_sub(d.hall_beds).map_or(0, |extra| 1 + extra / 4);
+        let b = f.buildings[d.homes[home]];
         if !terrain(b.x, b.y).is_some_and(|cell| ground(&cell, t.culture.traits())) {
             return;
         }
