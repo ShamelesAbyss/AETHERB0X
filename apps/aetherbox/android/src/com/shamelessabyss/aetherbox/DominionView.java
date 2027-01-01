@@ -58,6 +58,9 @@ final class DominionView extends View {
     private DominionChart map;
     private SurfaceChart terrain;
     private int surfaceOpacity,focus=-1;
+    // Transient choices belong to this world and this map only.
+    private int wildlifeKind=-1;
+    private boolean lowOnly;
     private volatile int mode;
     private int options,opacity;
     private long revision=-1;
@@ -118,6 +121,7 @@ final class DominionView extends View {
         return ink(t);
     }
     private void clearSurvey(){
+        wildlifeKind=-1;lowOnly=false;
         map=null;terrain=null;fill=null;order.clear();tags.clear();pressed=null;
     }
     void accept(long epoch,byte[] lens,byte[] packet){
@@ -288,7 +292,7 @@ final class DominionView extends View {
         c.save();c.clipRect(world);
         for(int i=0;i<w.at.length;i++){
             int at=w.at[i],n=terrain.side;
-            if(focus>=0&&terrain.cells[at]!=focus)continue;
+            if(!terrain.visible(i,focus,wildlifeKind,lowOnly))continue;
             float x=sx(at%n+.5f),y=sy(at/n+.5f);
             if(x< -2*radius||y< -2*radius||x>getWidth()+2*radius||y>getHeight()+2*radius)continue;
             // Same individual, previous sample. A hollow point never implies
@@ -299,7 +303,7 @@ final class DominionView extends View {
                 paint.setColor(0xcce2faff);
                 c.drawCircle(sx(prior%n+.5f),sy(prior/n+.5f),radius,paint);
             }
-            boolean hungry=w.energy[i]<200;
+            boolean hungry=w.energy[i]<SurfaceChart.Wildlife.LOW_ENERGY;
             paint.setStyle(Paint.Style.FILL);paint.setColor(0xff101a2b);
             c.drawCircle(x,y,radius+d,paint);
             paint.setColor(hungry?(has(SAFE_COLORS)?0xffffde30:0xffff992d):0xffe9fff9);
@@ -630,7 +634,11 @@ final class DominionView extends View {
             }).setNegativeButton("Close",null).show();
     }
 
-    String legendTitle(){return mode==RELIGIONS?"Circles":focus<0?"Legend":bands()[focus].name;}
+    String legendTitle(){
+        if(mode==ECOLOGY&&terrain!=null&&(wildlifeKind>=0||lowOnly||focus>=0))
+            return "Wild · "+terrain.matches(focus,wildlifeKind,lowOnly);
+        return mode==RELIGIONS?"Circles":focus<0?"Legend":bands()[focus].name;
+    }
 
     private void circles(){
         final long epoch=revision;
@@ -662,6 +670,48 @@ final class DominionView extends View {
         dialog.show();
     }
 
+    private void wildlifeLegend(LinearLayout p,AlertDialog dialog,long epoch,SurfaceChart survey){
+        SurfaceChart.Wildlife w=survey.wildlife;
+        String who=wildlifeKind<0?"All species":SurfaceChart.Wildlife.NAMES[wildlifeKind];
+        String where=focus<0?"All habitats":SurfaceChart.HABITAT[focus].name;
+        int count=survey.matches(focus,wildlifeKind,lowOnly);
+        p.addView(paragraph(who+"  ·  "+where,PAPER,18));
+        p.addView(paragraph(count+" of "+w.at.length+" animals match"+(lowOnly?"  ·  Low energy":""),GOLD,15));
+        p.addView(paragraph("Dots can overlap. Rings mark energy below 200 of 1,000. Zoom in for hollow marks at earlier sightings.",PAPER,14));
+        if(w.elapsed>0)p.addView(paragraph("Across the world in "+w.elapsed+(w.elapsed==1?" tick, ":" ticks, ")
+            +w.moved+" changed tiles and "+w.lost+" were lost.",0xffbed1d6,14));
+        CheckBox low=new CheckBox(getContext());
+        low.setText("Low energy only");low.setTextColor(PAPER);low.setMinHeight(px(48));
+        low.setChecked(lowOnly);
+        low.setOnCheckedChangeListener((v,on)->{
+            dialog.dismiss();
+            if(epoch!=revision||mode!=ECOLOGY)return;
+            lowOnly=on;invalidate();redraw.run();
+        });
+        p.addView(low);
+        p.addView(paragraph("Tap a species to isolate it. Tap again to clear.",PAPER,14));
+        p.addView(paragraph("World totals  ·  Alive  /  Low energy  /  Lost",GOLD,13));
+        for(int i=0;i<w.totals.length;i++){
+            final int code=i;
+            boolean selected=code==wildlifeKind;
+            if(w.totals[i]+w.losses[i]==0&&!selected)continue;
+            String name=SurfaceChart.Wildlife.NAMES[i];
+            TextView row=paragraph((selected?"✓  ":"")+name+"    "+w.totals[i]+"  /  "+w.low[i]+"  /  "+w.losses[i],
+                selected?GOLD:PAPER,15);
+            row.setMinHeight(px(48));row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setFocusable(true);row.setSelected(selected);
+            if(selected)row.setBackgroundColor(0xff253c43);
+            row.setContentDescription(name+". "+w.totals[i]+" alive, "+w.low[i]+" low energy, "+w.losses[i]+" lost."
+                +(selected?" Show all species.":" Isolate species."));
+            row.setOnClickListener(v->{
+                dialog.dismiss();
+                if(epoch!=revision||mode!=ECOLOGY)return;
+                wildlifeKind=selected?-1:code;invalidate();redraw.run();
+            });
+            p.addView(row);
+        }
+    }
+
     void showLegend(){
         if(mode==RELIGIONS){circles();return;}
         if(!surfaceLayer())return;
@@ -673,24 +723,17 @@ final class DominionView extends View {
             :"Whole map";
         if(mode==ECOLOGY&&terrain!=null)summary="Tick "+terrain.tick;
         p.addView(paragraph((mode==ECOLOGY?"ECOLOGY":mire?"AETHERMIRE":"BIOMES")+"  ·  "+summary,GOLD,16));
-        if(mode==ECOLOGY&&terrain!=null){
-            SurfaceChart.Wildlife w=terrain.wildlife;
-            p.addView(paragraph(w.at.length+" Bestiary individuals",PAPER,18));
-            p.addView(paragraph("Each dot is a creature. Amber rings mark energy below 200 of 1,000. Zoom in to see earlier positions as hollow circles.",PAPER,14));
-            if(w.elapsed>0)p.addView(paragraph("Over "+w.elapsed+" ticks, "+w.moved+
-                " changed tiles and "+w.lost+" were lost.",GOLD,14));
-            p.addView(paragraph("Alive  ·  Low energy  ·  Losses to date",GOLD,14));
-            for(int i=0;i<w.totals.length;i++){
-                if(w.totals[i]+w.losses[i]==0)continue;
-                p.addView(paragraph(SurfaceChart.Wildlife.NAMES[i]+"    "+w.totals[i]+"  ·  "+w.low[i]+"  ·  "+w.losses[i],PAPER,15));
-            }
-        }
-        p.addView(paragraph(mode==ECOLOGY?"Tap a habitat to see the creatures on it. Percentages cover the whole map. Water takes priority over vegetation.":mire
-            ?"Cast Aethermire from Weather on dry ground. Stronger spills have larger rings. Watch water weaken the mire in slow motion. Tap a strength to isolate it."
-            :"Share of the whole map. Tap a biome to dim the rest and follow it as the world changes.",PAPER,14));
+        final int layer=mode;
         final AlertDialog dialog=new AlertDialog.Builder(getContext()).setView(sheet(p))
             .setPositiveButton("Done",null).setNeutralButton("Display",(a,b)->settings())
-            .setNegativeButton("Show all",(a,b)->highlight(epoch,-1)).create();
+            .setNegativeButton("Show all",(a,b)->{
+                if(epoch!=revision||mode!=layer)return;
+                wildlifeKind=-1;lowOnly=false;highlight(epoch,-1);
+            }).create();
+        if(mode==ECOLOGY&&terrain!=null)wildlifeLegend(p,dialog,epoch,terrain);
+        p.addView(paragraph(mode==ECOLOGY?"Tap a habitat to narrow the search. Shares cover the whole world. Water takes priority over vegetation.":mire
+            ?"Cast Aethermire from Weather on dry ground. Stronger spills have larger rings. Watch water weaken the mire in slow motion. Tap a strength to isolate it."
+            :"Share of the whole map. Tap a biome to dim the rest and follow it as the world changes.",PAPER,14));
         for(int i=0;i<bands().length;i++){
             final int code=i;
             SurfaceChart.Band band=bands()[i];
@@ -716,7 +759,7 @@ final class DominionView extends View {
             row.setContentDescription(band.name+". "+band.hint+". "+share
                 +(terrain==null||mire?"":", "+terrain.counts[code]+" tiles.")
                 +(code==focus?" Show all.":" Highlight this group."));
-            row.setOnClickListener(v->{dialog.dismiss();highlight(epoch,code==focus?-1:code);});
+            row.setOnClickListener(v->{dialog.dismiss();if(layer==mode)highlight(epoch,code==focus?-1:code);});
             p.addView(row);
         }
         dialog.show();
