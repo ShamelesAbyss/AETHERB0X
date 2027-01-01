@@ -962,6 +962,61 @@ mod closed_file_fixture {
         println!("\nAETHER_M6_NATIVE_ACCEPTED_{generation}");
     }
 
+    #[cfg(feature = "private-durable-preview")]
+    #[test]
+    #[ignore = "detached child for the actual Java DurableCheckpointPair listing probe"]
+    fn authenticated_slot_listing_witness() {
+        // The JVM owns its test key and sends these bytes only after its
+        // production-shaped pair verifies the mac/binding. This process
+        // interface is test-only, not an Android authentication endpoint.
+        let (generation, anchor_tick, terminal_tick) =
+            match std::env::var("AETHER_M6_LIST_GENERATION").as_deref() {
+                Ok("0") => (0, 4096, 4099),
+                Ok("1") => (1, 4099, 4102),
+                _ => panic!("no independently staged generation"),
+            };
+        let slot: [u8; 16] = [
+            0x3d, 0x64, 0x28, 0x09, 0x12, 0xfd, 0x4c, 0x7a, 0xa9, 0xe4, 0x00, 0x2c, 0x11, 0xd2,
+            0x10, 0xc0,
+        ];
+        let expected = DurableSlotDescriptor {
+            slot,
+            profile: PRIVATE_DURABLE_PROFILE,
+            seed: 4507,
+            side: 128,
+            preset: Preset::BoxWorld,
+            ruleset: Ruleset::V020,
+            generation,
+            anchor_tick,
+            terminal_tick,
+        };
+        let mut input = std::io::stdin().lock();
+        let mut descriptor_bytes = [0u8; 32];
+        input.read_exact(&mut descriptor_bytes).unwrap();
+        let mut bytes = Vec::new();
+        input
+            .take(MAX_FILE as u64 + 1)
+            .read_to_end(&mut bytes)
+            .unwrap();
+        let slot: [u8; 16] = descriptor_bytes[..16].try_into().unwrap();
+        let profile: [u8; 16] = descriptor_bytes[16..].try_into().unwrap();
+        let descriptor = DurableSlotDescriptor {
+            slot,
+            profile,
+            ..expected
+        };
+        let accepted = preview_authenticated_durable_slot(descriptor, &bytes, |d, b| {
+            d == expected && b == bytes.as_slice()
+        })
+        .expect("authenticated listing native profile or replay refused");
+        assert_eq!(accepted.descriptor, expected);
+        assert_eq!(
+            accepted.suffix_commands,
+            if generation == 0 { 2 } else { 0 }
+        );
+        println!("\nAETHER_M6_LISTED_{generation}_{terminal_tick}");
+    }
+
     #[test]
     #[ignore = "long native qualification: real 128 square world to 4096 plus two disk generations"]
     fn modern_128_rolls_a_closed_anchor_past_4096_without_extending_portable_abj() {
