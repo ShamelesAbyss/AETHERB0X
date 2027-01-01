@@ -26,6 +26,7 @@ mod landfall;
 mod forge;
 mod everbloom;
 mod field_notes;
+mod tracks;
 mod roaming;
 mod chart;
 mod corruption;
@@ -988,6 +989,7 @@ fn inspection_subject(world:&World, anchor_x:u16, anchor_y:u16, watched:Option<I
         let _=write!(out,"\nBestiary · {} #{}\nAge: {} ticks  ·  Health: {}  ·  Energy: {}\nLife stage: {:?}  ·  Gait family: {:?}\nDiet: {:?}  ·  Legs: {}\n",
             creature.kind.label(),creature.id,creature.age_ticks,creature.health,creature.energy,
             organism.blueprint.stage,organism.locomotion,organism.diet,organism.leg_count);
+        tracks::describe(world,creature,&mut out);
     }
     let owned = civ.owner_at(x, y);
     // Inspect the founding tile separately from the surrounding territory.

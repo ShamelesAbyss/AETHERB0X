@@ -52,6 +52,18 @@ fn timely_rain_prevents_a_shoal_loss_after_dryspell() {
     tap(&mut dry, &mut drought, Power::Dryspell);
     assert!(AbyssShoal.suitable(sea.cell(16, 34).unwrap()));
     assert_eq!(dry.cell(16, 34).unwrap().water_mu, 0);
+    let before = dry.canonical_bytes().unwrap();
+    let original = sea.habitat_signs(ids[0]).unwrap();
+    let stranded = dry.habitat_signs(ids[0]).unwrap();
+    assert!(!original.exposed && stranded.exposed && !stranded.can_feed_here);
+    assert!(original.open_exits >= 2);
+    assert_eq!(stranded.refuge, None);
+    assert_eq!(stranded.open_exits, 0);
+    assert!(dry.canonical_bytes().unwrap() == before);
+    assert_eq!(
+        stranded,
+        replay(&drought, &dry).1.habitat_signs(ids[0]).unwrap()
+    );
     for _ in 0..4 {
         base.advance(&mut sea).unwrap();
         drought.advance(&mut dry).unwrap();
@@ -64,6 +76,7 @@ fn timely_rain_prevents_a_shoal_loss_after_dryspell() {
     let (mut rain, mut refilled) = replay(&drought, &dry);
     tap(&mut refilled, &mut rain, Power::RainHalo);
     assert!(AbyssShoal.suitable(refilled.cell(16, 34).unwrap()));
+    assert!(!refilled.habitat_signs(ids[0]).unwrap().exposed);
     for _ in dry.tick()..12 {
         base.advance(&mut sea).unwrap();
         drought.advance(&mut dry).unwrap();
