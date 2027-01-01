@@ -51,4 +51,20 @@ javac -encoding UTF-8 -d "$TEMP_CLASSES" android/src/com/shamelessabyss/aetherbo
 java -ea -cp "$TEMP_CLASSES" com.shamelessabyss.aetherbox.FamilyBookTest
 ```
 
-Use a temporary class directory for `TEMP_CLASSES`. Cold replay of the two-decision run reproduced the household rows, canonical state and journal bytes. A separate control with family tracking disabled produced the same simulation and save bytes. Three v0.1.0 golden fixtures matched on reopening and after one and eight ticks. The host JVM also decoded snapshots taken directly from the Rust Android host. Android UI and instrumentation sources compiled, and the arm64 JNI syntax check passed. The on-device journey remains unrun on this branch.
+Use a temporary class directory for `TEMP_CLASSES`. Cold replay of the two-decision run reproduced the household rows, canonical state and journal bytes. A separate control with family tracking disabled produced the same simulation and save bytes. Three v0.1.0 golden fixtures matched on reopening and after one and eight ticks. The host JVM also decoded snapshots taken directly from the Rust Android host. Android UI and instrumentation sources compiled, and the arm64 JNI syntax check passed. The release and development Rust hosts both reproduced the two 680-tick histories from scratch and re-saved both backups byte for byte.
+
+## What the Android preview showed
+
+<img align="right" width="270" src="three-generations.png" alt="Krag Irondelve’s Year 22 register shows Krag Slate and grandchild Thorn Slate">
+
+On a fresh offline Android emulator, we opened the system file picker, imported the 992-byte three-generation save and loaded it from a new slot. The world reopened paused at tick 680, with 21 living residents. Under Krag Irondelve’s four descendants we found **Thorn Slate #22 · Grandchild via #18**. We opened Thorn’s record, chose the guardian and followed **Krag Slate #18** on the map.
+
+The side-by-side preview used a temporary QA key on disposable Android 15 x86_64 emulators with software Vulkan. At tick 100, Brial Briar #1 and Syla Briar #10 showed each other in the register. Selecting Syla showed Brial as her guardian and **Follow** moved to Syla. A second run at tick 107 confirmed the same family link and kept the follow label through play and pause.
+
+The first run exposed a welcome prompt that stayed on screen after the world started. In b23a80d, the first Play or successful single step replaces it with a hint about **Find & follow**. We checked the rendered text and its accessibility label. Other status messages survive the change. The feature branch passed 466 app tests, 49 Android host tests and eight JVM suites locally. Four app tests and two host tests remain opt-in. These results cover the development build. The v0.4.0 release contains the underlying worlds and has no family register.
+
+<br clear="all">
+
+### Source history
+
+[e728874](https://github.com/ShamelesAbyss/AETHERB0X/commit/e7288742c908e605859877ceed3c5cd612edd7fe) records births and losses and adds the family browser. [b23a80d](https://github.com/ShamelesAbyss/AETHERB0X/commit/b23a80d401f07cf551fb01aefabd959b3808b622) corrects the opening hint. [3369150](https://github.com/ShamelesAbyss/AETHERB0X/commit/3369150e9189ca09a2adeda2b9a52bcda73deadf) reproduces both worlds. The branch builds on [First Light](https://github.com/ShamelesAbyss/AETHERB0X/releases/tag/v0.4.0) and retains its journal format.
