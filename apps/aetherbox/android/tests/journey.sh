@@ -130,7 +130,7 @@ if stream.get("codec_name") != "h264" or float(stream.get("duration", 0)) < 25:
 required = {
     "upgrade": {"baseline-saved", "upgrade-restored", "upgrade-towns"},
     "journey": {"preview", "valley", "close", "pan", "raised", "annals", "journey-playing",
-                "following", "observe", "saved", "favorite-reopened", "towns", "people", "family",
+                "following", "observe", "observe-live", "saved", "favorite-reopened", "towns", "people", "family",
                 "town-history", "life-story", "family-trail", "family-loom"},
     "unfolded": {"wide-reopened", "wide-following", "wide-annals"},
 }
@@ -151,5 +151,5 @@ for phase, expected in required.items():
         raise SystemExit(f"{phase} capture never changed")
     print(f"{phase} verified {len(frames)} guest screenshots")
 PY
-echo "AETHERB0X_EMULATOR_PASS api=35 abi=x86_64 upgrade=5-6 journey=portrait reopen=unfolded" |
+echo "AETHERB0X_EMULATOR_PASS api=35 abi=x86_64 upgrade=5-7 journey=portrait reopen=unfolded" |
   tee "$out/result.txt"
