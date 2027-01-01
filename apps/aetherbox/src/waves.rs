@@ -13,6 +13,11 @@ const SHALLOW_MAX_MU: u32 = 120;
 const SHALLOW_ARC_PITCH: f32 = 12.0;
 const WATER_BLUE: [f32; 3] = [0.57, 0.79, 0.91];
 const EDGE_BLUE: [f32; 3] = [0.71, 0.89, 0.96];
+const RUNOFF_MIN_PITCH: f32 = 15.0;
+const RUNOFF_MIN_STEP_CM: i64 = 30;
+const RUNOFF_MIN_HEAD_DROP: i64 = 160;
+const RUNOFF_BODY: [f32; 3] = [0.38, 0.74, 0.86];
+const RUNOFF_FOAM: [f32; 3] = [0.76, 0.93, 0.95];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Face {
@@ -36,6 +41,16 @@ fn liquid(c: EntropyCell) -> bool {
 }
 fn head(c: EntropyCell) -> i64 {
     i64::from(c.elevation_cm) * 10 + i64::from(c.water_mu)
+}
+impl Face {
+    fn opposite(self) -> Self {
+        match self {
+            Self::North => Self::South,
+            Self::East => Self::West,
+            Self::South => Self::North,
+            Self::West => Self::East,
+        }
+    }
 }
 fn unit(h: u64) -> f32 {
     (h as u16) as f32 / 65536.0
@@ -106,6 +121,8 @@ pub fn append_waves(
             let mut shore: Option<(Face, bool)> = None;
             let mut downhill = None;
             let mut best_drop = 12;
+            let mut runoff = None;
+            let mut runoff_drop = RUNOFF_MIN_HEAD_DROP;
             for (face, dx, dy) in CARDINALS {
                 let Some(n) = at(x + dx, y + dy) else {
                     continue;
@@ -122,6 +139,12 @@ pub fn append_waves(
                         best_drop = drop;
                         downhill = Some(face);
                     }
+                    let step = i64::from(c.elevation_cm) - i64::from(n.elevation_cm);
+                    if pitch >= RUNOFF_MIN_PITCH && step >= RUNOFF_MIN_STEP_CM && drop > runoff_drop
+                    {
+                        runoff_drop = drop;
+                        runoff = Some((face, dx, dy));
+                    }
                 }
             }
             let deep = (c.water_mu.saturating_sub(WET_CONTACT) as f32 / 1000.0).clamp(0.0, 1.0);
@@ -131,6 +154,20 @@ pub fn append_waves(
             let cycle = (phase_s.rem_euclid(65536.0) * drift + unit(key) * 7.0).fract();
             let pulse = (std::f32::consts::PI * cycle).sin().max(0.0);
             let tile = [origin[0] + x as f32 * pitch, origin[1] + y as f32 * pitch];
+            if let Some((face, dx, dy)) = runoff {
+                if limit - out.len() >= 3 {
+                    let foot = [
+                        origin[0] + (x + dx) as f32 * pitch,
+                        origin[1] + (y + dy) as f32 * pitch,
+                    ];
+                    let phase =
+                        (f64::from(phase_s) * 0.76 + f64::from(unit(key))).rem_euclid(1.0) as f32;
+                    runoff_marks(out, pane, [tile, foot], pitch, face, phase);
+                    if out.len() >= limit {
+                        continue;
+                    }
+                }
+            }
             if let Some((face, genuine_bank)) = shore {
                 if genuine_bank && pitch >= SHALLOW_ARC_PITCH && limit - out.len() >= 3 {
                     // A shallow breaker can reach the neighboring deeper
@@ -231,6 +268,55 @@ fn coast_rect(face: Face, l: f32, r: f32, c: f32, d: f32) -> [f32; 4] {
         Face::South => [l, 1. - d, r, 1. - c],
         Face::West => [c, l, d, r],
     }
+}
+
+/// Visual cascade derived from a steep, wet-to-wet head drop. These
+/// quads do not simulate runoff; the source and foot never paint dry land.
+fn runoff_marks(
+    out: &mut Vec<LumenQuadInstance>,
+    pane: [u16; 2],
+    [source, foot]: [[f32; 2]; 2],
+    pitch: f32,
+    face: Face,
+    phase: f32,
+) {
+    let strength = (std::f32::consts::PI * phase).sin();
+    push(
+        out,
+        pane,
+        source,
+        pitch,
+        coast_rect(face, 0.17, 0.83, 0.0, 0.23),
+        RUNOFF_BODY,
+        0.25,
+    );
+    let fall = 0.015 + 0.19 * (1.0 - phase);
+    push(
+        out,
+        pane,
+        source,
+        pitch,
+        coast_rect(face, 0.27, 0.73, fall, fall + 0.045),
+        RUNOFF_FOAM,
+        0.12 + 0.30 * strength,
+    );
+    let toe = 0.04 + 0.17 * phase;
+    let spread = 0.14 + 0.12 * phase;
+    push(
+        out,
+        pane,
+        foot,
+        pitch,
+        coast_rect(
+            face.opposite(),
+            0.5 - spread,
+            0.5 + spread,
+            toe,
+            toe + 0.055,
+        ),
+        RUNOFF_FOAM,
+        0.10 + 0.28 * strength,
+    );
 }
 
 /// Adjacent wet cells sample precisely the same crest at their shared grid
@@ -545,6 +631,49 @@ mod tests {
             .iter()
             .chain(&gap)
             .all(|q| q.flags == 0 && q.y0 >= north && q.y1 <= north + pitch));
+    }
+
+    #[test]
+    fn wet_steps_draw_a_bounded_moving_cascade_only_with_real_downhill_head() {
+        use eidolith::entropy::EntropyMaterial;
+        let mut cam = Camera::fit(32, PANE);
+        cam.zoom_at(32, PANE, [265.5, 178.2], 1.55);
+        let render = |phase, lower_height, lower_water, frozen| {
+            collect(cam, phase, |x, y| {
+                Some(EntropyCell {
+                    material: EntropyMaterial::Sand,
+                    water_mu: match (x, y) {
+                        (15, 12) => 260,
+                        (16, 12) => lower_water,
+                        _ => 0,
+                    },
+                    elevation_cm: if x == 15 { 78 } else { lower_height },
+                    ice_mu: u32::from(frozen && (x, y) == (16, 12)),
+                    ..EntropyCell::default()
+                })
+            })
+            .into_iter()
+            .filter(|q| [RUNOFF_BODY[0], RUNOFF_FOAM[0]].contains(&q.tr))
+            .collect::<Vec<_>>()
+        };
+        let a = render(0.15, 18, 300, false);
+        let b = render(0.55, 18, 300, false);
+        assert_eq!(a.len(), 3);
+        assert_eq!(b.len(), 3);
+        assert_ne!(a, b);
+        let o = cam.origin(PANE);
+        let p = cam.pitch();
+        let seam = o[0] + 16.0 * p;
+        assert!((a[0].x1 - seam).abs() < 0.001);
+        assert!(a[1].x1 <= seam + 0.001 && a[2].x0 >= seam - 0.001);
+        assert!(a
+            .iter()
+            .chain(&b)
+            .all(|q| q.flags == 0 && q.y0 >= o[1] + 12.0 * p && q.y1 <= o[1] + 13.0 * p + 0.001));
+        assert!(render(0.15, 18, 0, false).is_empty());
+        assert!(render(0.15, 18, 300, true).is_empty());
+        assert!(render(0.15, 72, 300, false).is_empty());
+        assert!(render(0.15, 18, 2_000, false).is_empty());
     }
 
     #[test]

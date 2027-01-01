@@ -622,3 +622,11 @@ coast with a 100-to-140 water-depth transition. The before/after showed
 changed pixels with 140 identical ground quads, and the new frames
 continued to move at different display phases with unchanged canonical
 world bytes. No Android panel or device measurement was involved.
+
+### Wet-step cascade (development)
+
+At close zoom a steep drop between two liquid cells now draws a short
+fall and moving foam at its foot. It uses native elevation and liquid
+head only as a visual cue. Dry, frozen, lava-covered and counter-head
+neighbors do not receive cascade marks. The bounded LUMEN pass fits
+within the existing wave budget, leaving simulation and saves unchanged.
