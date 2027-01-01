@@ -23,6 +23,7 @@ use std::{
 };
 
 mod landfall;
+mod forge;
 mod everbloom;
 mod field_notes;
 mod roaming;
@@ -305,6 +306,18 @@ pub extern "C" fn ab_android_create_sized(
     seed: u64, preset: u32, ecology: bool, side: u32,
 ) -> *mut Host {
     boundary(ptr::null_mut(), || {
+        if (10..=16).contains(&(preset & 255)) {
+            if ecology {return ptr::null_mut();}
+            let Some((world,journal)) = forge::prepare(seed,preset,side) else {return ptr::null_mut()};
+            let Some(atlas) = board_atlas(seed) else {return ptr::null_mut()};
+            return Box::into_raw(Box::new(Host {
+                chart: chart::Atlas::default(), visits: Vec::new(), pantheon: Default::default(),
+                owner: thread::current().id(), world, journal, atlas, ui: WorldUi::compact(),
+                camera: None, following: None, roaming: None, inspected: None,
+                selected_creature: None, auxiliary_watch: None, prepared_export: Vec::new(),
+                prepared_checkpoint: Vec::new(), paint_gesture: None, passive_pan: None,
+            }));
+        }
         let ruleset = if (preset & RULESET_V020_FLAG) != 0 {
             aetherbox::Ruleset::V020
         } else {

@@ -457,7 +457,7 @@ impl World {
             atlas,
             paint_overrides: BTreeMap::new(),
             governor,
-            bestiary: bestiary::Bestiary::new(seed, side),
+            bestiary: bestiary::Bestiary::for_world(seed, side, preset.is_forged()),
             age: powers::PowerState::default(),
             age_changes: VecDeque::with_capacity(32),
             age_cycle: None,
@@ -2375,6 +2375,40 @@ impl World {
             .ok()
     }
 
+    // Graze and decay share the same plant mass that workers can harvest.
+    // A rotating strip of the map grows existing cover only. Empty ground
+    // needs a nearby source. No animal can be created by this pass.
+    fn forage_cycle(&mut self, tick: u64) -> Result<(), WorldError> {
+        for (x, y, change) in self.bestiary.forage() {
+            let Some(mut c) = self.cell(x,y) else {continue};
+            if c.burning || c.lava_mu > 0 {continue;}
+            c.vegetation_mu = (i32::from(c.vegetation_mu) + i32::from(change)).clamp(0,1000) as u16;
+            if change < 0 { c.fuel_mu = c.fuel_mu.min(c.vegetation_mu/2); }
+            self.surface.set_cell(i32::from(x), i32::from(y), c)?;
+        }
+        let n = self.side;
+        for y in ((tick % 32) as u16..n).step_by(32) {
+            for x in 0..n {
+                let Some(mut c) = self.cell(x,y) else {continue};
+                if c.burning || c.lava_mu > 0 || c.ice_mu > 0 || !(20..=380).contains(&c.temp_d10) {continue;}
+                let aquatic = c.water_mu >= 180;
+                let limit = if aquatic && c.water_mu <= 760 {
+                    ((761-c.water_mu)/4) as u16
+                } else if c.water_mu <= 32 && c.material == eidolith::entropy::EntropyMaterial::Soil {
+                    c.soil_moisture_mu.min(800)
+                } else {continue};
+                if limit < 40 || c.vegetation_mu >= limit { continue; }
+                if c.vegetation_mu == 0 && ![(x.wrapping_sub(1),y),(x+1,y),(x,y.wrapping_sub(1)),(x,y+1)]
+                    .into_iter().any(|(i,j)| i<n && j<n && self.cell(i,j).is_some_and(|v|
+                        (v.water_mu>=180)==aquatic && v.vegetation_mu>=60)) {continue;}
+                let rate = if tick/96%4 == 3 {1} else {3 + limit/120};
+                c.vegetation_mu = limit.min(c.vegetation_mu + rate);
+                self.surface.set_cell(i32::from(x),i32::from(y),c)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn advance(&mut self) -> Result<(), WorldError> {
         self.nexus.check_thread_affinity()?;
         // Close the current tick only after all of its commands have been applied.
@@ -2466,6 +2500,9 @@ impl World {
                 )
                 .map_err(WorldError::FieldRejected)?;
             self.field_previous = report.moves.into_iter().map(|m| (m.id, m.from)).collect();
+        }
+        if self.preset.is_forged() {
+            self.forage_cycle(tick)?;
         }
         self.step_tornadoes(tick)?;
         for kind in bestiary_tick.extinctions {

@@ -279,7 +279,7 @@ pub(crate) fn thaw_bound(
     }
     let era = EraCheckpoint::decode(r.blob(MAX)?, tick).ok()?;
     let p = PresentationCursors::decode(r.blob(MAX)?, tick, side).ok()?;
-    let bestiary = Bestiary::decode(r.blob(MAX)?, seed, side).ok()?;
+    let bestiary = Bestiary::decode_world(r.blob(MAX)?, seed, side, d.preset.is_forged()).ok()?;
     let biome_creep = BiomeCreep::decode_substrate(r.blob(MAX)?)?;
     let runes = RunicPatterns::decode(r.blob(MAX)?, &ground.surface).ok()?;
     let mire = Aethermire::decode(r.blob(MAX)?).ok()?;
