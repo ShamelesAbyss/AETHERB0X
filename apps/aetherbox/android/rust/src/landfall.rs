@@ -94,7 +94,15 @@ impl Host {
         let civ = self.world.civilizations();
         let mut out = String::new();
         for t in civ.towns() {
-            let _=writeln!(out,"{}|{}  ·  {}  ·  {} residents  ·  {} homes",t.id,self.world.town_name(t.id).unwrap_or_default(),t.culture.name(),t.residents,t.houses);
+            // Vacant sites keep their navigation key, even after the last resident leaves.
+            let name = self.world.town_name(t.id).unwrap_or_default();
+            let people = civ.population(t.id);
+            if people == 0 {
+                let _ = writeln!(out, "{}|{name}  ·  Vacant town site  ·  {}", t.id, t.culture.name());
+            } else {
+                let _ = writeln!(out, "{}|{name}  ·  {}  ·  {people} residents  ·  {} homes",
+                    t.id, t.culture.name(), civ.house_count(t.id));
+            }
         }
         // Stable IDs only. A dead worker must never transfer a watch to a replacement.
         let migrants:std::collections::BTreeMap<_,_>=civ.expeditions().map(|m|(m.worker_id,m)).collect();
