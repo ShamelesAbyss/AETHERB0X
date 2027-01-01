@@ -7,6 +7,7 @@ use eidolith::entropy::EntropyCell;
 use eidolith::lumen_aion::LumenQuadInstance;
 
 mod ocean;
+use crate::presentation::countryside;
 pub(crate) use ocean::Tide;
 
 pub const STUDIO_TEXTURE_SELECTOR: u32 = 2;
@@ -414,6 +415,7 @@ pub fn build_studio_frame(
         pane,
         studio,
         GroundDetail {
+            streets: None,
             tide: None,
             relief: true,
             paths: None,
@@ -425,6 +427,7 @@ pub fn build_studio_frame(
 }
 
 pub(crate) struct GroundDetail<'a> {
+    pub streets: Option<&'a crate::presentation::settlement::Streets>,
     pub tide: Option<Tide>,
     pub relief: bool,
     pub paths: Option<&'a crate::road_traffic::RoadTraffic>,
@@ -447,7 +450,8 @@ pub(crate) fn build_studio_frame_with_relief(
     if pane.contains(&0) || side == 0 || !pitch.is_finite() || pitch <= 0. {
         return Vec::new();
     }
-    if pitch < MIN_TEXTURE_PITCH {
+    let frontier = detail.streets.is_some();
+    if !frontier && pitch < MIN_TEXTURE_PITCH {
         return build_frame(side, camera, pane, get);
     }
     let origin = camera.origin(pane);
@@ -461,7 +465,9 @@ pub(crate) fn build_studio_frame_with_relief(
     let (left, right) = axis(0);
     let (top, bottom) = axis(1);
     let span = (right - left).max(bottom - top);
-    let stride = (u32::from(span) + u32::from(AXIS_BUDGET - 1)) / u32::from(AXIS_BUDGET);
+    // Reserve space for roads, crops, dense settlements and the Android HUD.
+    let axis_budget = if frontier { 92 } else { AXIS_BUDGET };
+    let stride = (u32::from(span) + u32::from(axis_budget - 1)) / u32::from(axis_budget);
     let stride = (stride as u16).max(1);
     let aligned = |a, b| ((a / stride * stride)..b).step_by(stride.into());
     let grid = TerrainGrid::new(side, stride, [left, top, right, bottom], &mut get);
@@ -473,9 +479,11 @@ pub(crate) fn build_studio_frame_with_relief(
     // the foliage budget along the north edge on large or lush worlds.
     let wooded = |c: &EntropyCell| c.vegetation_mu >= 440 && !c.burning
         && StudioFrame::terrain(c) == StudioFrame::Woodland;
-    let tree_odds = if pitch >= MIN_SPRITE_PITCH && stride == 1 {
+    let flora_limit = if frontier { 520 } else { FLORA_QUOTA };
+    let tree_odds = if (pitch >= MIN_SPRITE_PITCH && stride == 1) || frontier && pitch >= 4.5 {
         let count = grid.cells.iter().flatten().filter(|c| wooded(c)).count();
-        ((FLORA_QUOTA * 7 / 8) * 65536 / count.max(1)).min(if pitch >= 24.0 { 31_000 } else { 19_000 })
+        let chance = if frontier { 45_000 } else if pitch >= 24.0 { 31_000 } else { 19_000 };
+        ((flora_limit * 7 / 8) * 65536 / count.max(1)).min(chance)
     } else {
         0
     };
@@ -498,6 +506,9 @@ pub(crate) fn build_studio_frame_with_relief(
             let mut top_color = terrain_gradient(&grid, x, y, c, color, -1);
             let mut bottom_color = terrain_gradient(&grid, x, y, c, color, 1);
             let mut uv = terrain_uv(atlas, key, x, y);
+            if frontier {
+                countryside::light([x,y], key, &mut top_color, &mut bottom_color);
+            }
             if let Some(tide) = detail.tide {
                 if matches!(key, StudioFrame::DeepWater | StudioFrame::Shallows) && !c.burning {
                     tide.refract([x, y], stride, &mut uv, &mut top_color, &mut bottom_color);
@@ -528,7 +539,17 @@ pub(crate) fn build_studio_frame_with_relief(
                     return ground;
                 }
             }
-            if tree_odds > 0 && flora.len() < FLORA_QUOTA && wooded(&c) {
+            if let Some(streets) = detail.streets {
+                if (detail.relief || key == StudioFrame::Woodland) && flora.len() < flora_limit && !streets.roofs.contains(&(x,y))
+                    && !streets.ground.contains_key(&(x,y)) {
+                    let breeze = detail.tide.map_or(0., |t| t.wind(x,y));
+                    if let Some(o) = countryside::detail([x,y], c, pitch, tree_odds, breeze) {
+                        if let Some(q) = world_sprite(atlas, origin, pitch, pane, side, o) {
+                            flora.push(q);
+                        }
+                    }
+                }
+            } else if tree_odds > 0 && flora.len() < flora_limit && wooded(&c) {
                 let h = (u32::from(x).wrapping_mul(0x9e37_79b1)
                     ^ u32::from(y).wrapping_mul(0x85eb_ca77))
                 .wrapping_mul(0xc2b2_ae35);
@@ -600,19 +621,41 @@ pub(crate) fn build_studio_frame_with_relief(
             &mut ground,
         );
     }
-    if pitch < MIN_SPRITE_PITCH {
+    if let Some(streets) = detail.streets {
+        for (&(x,y), &(key,alpha)) in &streets.ground {
+            if ground.len() >= 10_750 { break; }
+            let l=origin[0]+f32::from(x)*pitch;
+            let t=origin[1]+f32::from(y)*pitch;
+            if let Some(q) = (Drawing {
+                bounds:[l,t,l+pitch,t+pitch],
+                uv:atlas.uv(key),
+                color:[1.,1.,1.,alpha],
+            }).clipped(pane) { ground.push(q); }
+        }
+    }
+    if !frontier && pitch < MIN_SPRITE_PITCH {
         return ground;
     }
+    let quota = if frontier { 13_000usize.saturating_sub(ground.len()).min(3600) } else { OVERLAY_QUOTA };
     let mut sprites = Vec::new();
     for o in overlays.into_iter().take(OVERLAY_SCAN) {
         if let Some(q) = world_sprite(atlas, origin, pitch, pane, side, o) {
             sprites.push(q);
         }
-        if sprites.len() == OVERLAY_QUOTA {
+        if sprites.len() == quota && !frontier {
             break;
         }
     }
-    let left = OVERLAY_QUOTA - sprites.len();
+    if sprites.len() > quota {
+        // Never spend the whole allowance on the first settlement. Preserve
+        // halls and active voyages, then decimate ordinary offers by stable ID.
+        sprites.select_nth_unstable_by_key(quota, |&(_, id, _)| {
+            let important = matches!(id >> 60, 2 | 5 | 6 | 14);
+            (!important, id.wrapping_mul(0x9e37_79b9_7f4a_7c15))
+        });
+        sprites.truncate(quota);
+    }
+    let left = quota - sprites.len();
     flora.truncate(left);
     flora.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     sprites.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
@@ -620,13 +663,14 @@ pub(crate) fn build_studio_frame_with_relief(
     // clipped UV span. Shadows only consume spare sprite slots. In particular
     // a crowded settlement can never discard a person to admit a shadow.
     if detail.relief && detail.tide.is_some() && pitch >= 15.0 {
-        let mut budget = (left - flora.len()).min(160);
+        let mut budget = (left - flora.len()).min(if frontier { 512 } else { 160 });
         for &(feet, id, q) in sprites.iter().chain(&flora) {
             if budget == 0 {
                 break;
             }
             let (reach, offset, alpha) = match id >> 60 {
-                2 => (0.25, 0.14, 0.39), // settlement
+                2 | 12 => (0.25, 0.14, 0.39), // settlement
+                14 => (0.19, 0.09, 0.46), // wagons
                 3 => (0.32, 0.045, 0.40), // inhabitant
                 8 => (0.30, 0.13, 0.35), // tree
                 _ => continue,
@@ -799,6 +843,7 @@ mod native_silt_bank_tests {
                 pane,
                 Some(&atlas),
                 GroundDetail {
+                    streets: None,
                     tide: None,
                     relief: enabled,
                     paths: None,
