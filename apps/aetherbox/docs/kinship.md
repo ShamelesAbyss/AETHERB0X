@@ -2,6 +2,14 @@
 
 **Menu → Chronicle → People → Explore families** opens a snapshot of a modern Watershed world. Choose a resident to see their guardian and descendants, including those who have died. **Follow** tracks a living resident by worker ID. **Everyone** returns to the register. A favorite stays at the top even after a loss.
 
+## A move becomes a memory
+
+Choose **Town history** to see who founded a settlement, who reached a new home by sea, who took office or left it vacant, and which households welcomed or lost a resident. Each row gives the settlement, civic year and exact tick. The newest events appear first. Tap a row marked **Open** to meet the person it names.
+
+Choose **Residents**, open a name and tap **Life story**. Here the same events are filtered to that resident, their guardian and their adopted children. A change of leadership gives you a path from the departing leader to the successor, even if they are unrelated. Follow a living resident to see where they are now.
+
+In the three-generation world below, find **Krag Irondelve #6**. His home at the start was Cairnwick. Read his life story to see how Cairnford began, then find **Krag Slate #18** and see who arrived at tick 680. In Hilda Irondelve’s story, look for the year her adopted child Boric was lost. The record stays with the family even after the town’s short event log has moved on.
+
 ## Replaying three generations
 
 From `apps/aetherbox`, give the example a new directory name. It creates two ordinary ABJ8 backups. Both start from the same recorded First Light opening on seed **9181**, size **64 × 64**, through tick 120.
@@ -37,7 +45,11 @@ Both histories start with nine founders. The first two adoptions occurred at tic
 
 The register records **adoption**. Names and shared addresses never prove a relation. Only a successful birth paid for by the town can create a link. Eligible guardians are living members of the same town who are present and either founders or at least 16 civic years past birth. Fewer prior adoptions, shorter distance to the town center and lower worker ID break ties in that order. A child can have no guardian. Every guardian predates the child, so the links form a forest.
 
-Replaying ABJ8 or ABJ9 reconstructs this history. The register uses no random draws, changes no decisions and adds no journal or checkpoint bytes. A separate history keeps early links after the civic event log rolls over. The bound of 12 towns, three founders per town and at most one birth per town per eight ticks allows 98,340 records over 65,536 ticks. The Android reader only requests the private ABK1 snapshot when opened. It uses a name table and 17 bytes per resident under the 2 MiB transfer limit.
+Replaying ABJ8 or ABJ9 reconstructs this history. The register uses no random draws, changes no decisions and adds no journal or checkpoint bytes. A separate history keeps early links after the civic event log rolls over. The bound of 12 towns, three founders per town and at most one birth per town per eight ticks allows 98,340 records over 65,536 ticks.
+
+The timeline keeps the latest 8,192 town events. If any fall outside that window the register reports the count and keeps every recorded family link. A destination appears only after arrival or a new settlement’s successful founding. A vacant office and a death are separate events. There is no assumption that a relative inherits leadership.
+
+The Android reader requests a private ABK2 snapshot only when opened. It carries a name table, 17 bytes per resident and 14 per witnessed event within the 2 MiB transfer limit. The reader still understands earlier ABK1 rows. Neither format is written into a world save.
 
 ## Focused checks
 
@@ -53,7 +65,9 @@ java -ea -cp "$TEMP_CLASSES" com.shamelessabyss.aetherbox.FamilyBookTest
 
 Use a temporary class directory for `TEMP_CLASSES`. Cold replay of the two-decision run reproduced the household rows, canonical state and journal bytes. A separate control with family tracking disabled produced the same simulation and save bytes. Three v0.1.0 golden fixtures matched on reopening and after one and eight ticks. The host JVM also decoded snapshots taken directly from the Rust Android host. Android UI and instrumentation sources compiled, and the arm64 JNI syntax check passed. The release and development Rust hosts both reproduced the two 680-tick histories from scratch and re-saved both backups byte for byte.
 
-## What the Android preview showed
+For a cross-language check, set `AETHERBOX_FAMILY_FIXTURE` to a new scratch file before the Android Rust test and pass the resulting file as the final argument to `FamilyBookTest`. The test refuses to overwrite an existing file. It checks that Java can read Krag’s move and appointment, Boric’s death and Thorn’s adoption from the native replay.
+
+## What the original family preview showed
 
 <img align="right" width="270" src="three-generations.png" alt="Krag Irondelve’s Year 22 register shows Krag Slate and grandchild Thorn Slate">
 
