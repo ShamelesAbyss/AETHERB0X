@@ -10,9 +10,25 @@
 | :--- | ---: | :--- |
 | [First Light](https://github.com/ShamelesAbyss/AETHERB0X/releases/tag/v0.4.0) | 5 | Published |
 | [Living History](apps/aetherbox/RELEASE_NOTES_v0.5.0.md) | 6 | [Published](https://github.com/ShamelesAbyss/AETHERB0X/releases/tag/v0.5.0) · [ARM64 APK](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.5.0/AETHERB0X-v0.5.0-arm64.apk) |
-| [Rise of Empires](apps/aetherbox/RELEASE_NOTES_v0.6.0.md) | 7 | Signed candidate · Long-world restoration work in progress |
+| [Rise of Empires](apps/aetherbox/RELEASE_NOTES_v0.6.0.md) | 7 | In qualification · Checkpoints, cities and the Pantheon |
 
 ## In development · Rise of Empires
+
+[![Paved lanes meet the water. Harvesters work on both banks under three town banners.](docs/rise-of-empires/river.png)](docs/rise-of-empires/river.png)
+
+**Follow the timber.** A stack appears at a building site when a worker delivers it. Watch another resident walk through the gate carrying tools. Move along the water to see where the paving changes at a junction. Zoom out and follow the road to the next town.
+
+| Delivered timber | The new keep | A prayer answered |
+| :---: | :---: | :---: |
+| [![A worker delivers supplies to a construction site](docs/rise-of-empires/timber.png)](docs/rise-of-empires/timber.png) | [![Stone towers flank a green roof at the water’s edge](docs/rise-of-empires/keep.png)](docs/rise-of-empires/keep.png) | [![Aelanis answers Garrin in Sunford](docs/rise-of-empires/prayer.png)](docs/rise-of-empires/prayer.png) |
+
+The river view, building site and keep come from the desktop Vulkan player. In this controlled demonstration we ordered the town to fortify at tick 192. The town spent 12 wood and 16 stone. The wall and towers appeared around its existing hall.
+
+**A different fate for Sunford.** In a separate Android 15 emulator game, Garrin Millwright began copying the signs of Aelanis at tick 16. Caelen Briar asked for help four ticks later. Silence. At tick 32 Garrin’s petition brought a Seed Blessing to Sunford. The exported world recorded the blessing on the town’s founding tile. By tick 63, six circles had formed among 41 residents in seven towns.
+
+To try this, open a Frontier world with ordinary councils. Scroll down in **Menu**, choose **The Pantheon → Awaken** and press **Play**. Revisit the panel to see who comes forward. **Quiet the gods** stops new answers. The world keeps the effects of interventions after loading. The list of petitions starts afresh.
+
+## From four halls to a border war
 
 <p align="center"><img src="docs/rise-of-empires/first-minute.png" width="100%" alt="The same river bend at ticks 0, 65, 248 and 464. Fields, houses and roads spread from the four founding halls."></p>
 
@@ -39,7 +55,9 @@ Town 49 brought five patrolling workers to the unfortified hall of Town 27. Only
 
 ## What to know before starting a long world
 
-The largest continuous map is 256 × 256. Living World saves replay from founding and have finite command and tick budgets. Restoring an older 30-minute world took nearly six minutes on a software-rendered emulator. Physical Fold performance, thermals and battery life remain unmeasured. [Read the limits and upgrade instructions](apps/aetherbox/RELEASE_NOTES_v0.6.0.md).
+Keep a portable backup before choosing **World → Private worlds → Create copy**. The private copy can grow past the portable replay limit. It stays on this installation, so uninstalling or clearing storage removes it.
+
+A 10,802-tick world reopened from its checkpoint in 1.74 seconds in the native Windows test, including rebuilding the artwork. First imports and recovery from a lost cache can still take minutes. The largest continuous map is 256 × 256. Physical Fold performance, thermals and battery use remain unmeasured. [Read the measurements and upgrade instructions](apps/aetherbox/RELEASE_NOTES_v0.6.0.md).
 
 ## Living History · 0.5.0
 

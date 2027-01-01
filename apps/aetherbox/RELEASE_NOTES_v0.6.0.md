@@ -20,9 +20,13 @@ Zoom in near the first halls. The founders have different proportions, faces, ha
 
 Look for flowers in damp grass and woodland clearings. Butterflies move near flowering patches in daylight. Fungal lights and fireflies appear at dusk. Weather, available space and camera distance limit these details. Jobs and military assignments influence the tools and clothes you see. Lineage currently affects appearance and identification. It does not change lifespan or confer combat bonuses.
 
+Watch the building site as a worker delivers the first timber. Roads now join at paved crossings. Hall silhouettes, roofs and materials vary with the settlement. A workshop expands its parent hall. A town that pays for fortifications gains a visible stone gate and towers in the same place.
+
 ## Awaken the Pantheon
 
 In a standard Frontier world, choose **Menu → The Pantheon → Awaken**. Let time run, then return to see who is gathering witnesses. An individual’s memories of fire or flooding, a shortage, a death or a war can change their appeal. A circle can find silence, receive an answer or attempt a dangerous rite. Well-stocked defenses can help avert it. Choose **Quiet the gods** to stop future interventions. A creature already on the map stays there.
+
+In the Android emulator on Watershed 9181, Garrin Millwright’s request resulted in a Seed Blessing at Sunford on tick 32. Two other prayers went unanswered. We quieted the gods, exported the world and reopened it. All 20 census values matched at tick 63, and the blessing survived as a recorded world action.
 
 This early Pantheon feature is optional. The world records actual blessings and summons as ordinary commands. The circles and their account of petitions last for the session. Loading starts with the gods quiet. Peaceful councils and older saves remain outside the experiment.
 
@@ -53,7 +57,7 @@ Earlier journals keep their original rules. To use the demonstration worlds, ext
 
 ## Returning to an empire
 
-Saving an eligible Frontier world now pairs the original portable journal with a private checkpoint. A repeat visit can restore roads, travelers, cargo, family records, controller memories, workshop payments and armies in place. A bad or missing checkpoint sends the load back through the journal. A world imported from a file starts with normal replay. Storage writes run on a separate worker and the previous save stays available during replacement.
+Saving an eligible Frontier world now pairs the original portable journal with a private checkpoint. A repeat visit can restore roads, travelers, cargo, family records, controller memories, workshop payments and armies in place. A bad or missing checkpoint sends the load back through the journal. Importing a file still requires full validation by replay. If the resulting Frontier journal matches byte for byte, the game can keep a private checkpoint in the newly created slot and skip the second replay when you open it. Storage writes run on a separate worker and the previous save stays available during replacement.
 
 The first wide-screen layout now reserves room for all six toolbar controls. Camera and time controls stay accessible after reopening the world. Rendering can also reuse the live artwork for another world with the same seed. Worlds and their simulation state remain separate.
 
