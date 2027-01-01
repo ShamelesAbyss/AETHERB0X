@@ -781,6 +781,22 @@ struct AgentSlot {
 }
 
 impl AgentSlot {
+    // A vacancy carries only its generation. Creating the next agent
+    // replaces every other field through the normal allocation path.
+    fn vacant(generation: u32) -> Self {
+        Self {
+            generation, alive: false, stable_id: 0, template_idx: 0, template_gen: 0,
+            mode: ControllerMode::FrozenInference, fallback: FallbackPolicy::FirstAvailable,
+            learning: LearningConfig::default(), completed_steps: 0,
+            obs_buf: Vec::new(), has_observation: false, hidden_state: Vec::new(),
+            prev_hidden_state: Vec::new(), out_buf: Vec::new(), last_available_mask: Vec::new(),
+            reward_baseline: 0.0, has_baseline: false, weight_deltas: Vec::new(),
+            eligibility: Vec::new(), pending_action: None, pending_tick: 0,
+            last_reward: 0.0, last_selected: None, last_executed: None,
+            last_update_stats: None, learn_cursor: 0,
+        }
+    }
+
     fn memory_bytes(&self) -> usize {
         (self.obs_buf.len()
             + self.hidden_state.len()
@@ -1510,6 +1526,61 @@ impl CortexRuntime {
         })
     }
 
+    /// Restore a frozen, non-plastic population into a fresh runtime with
+    /// registered templates. Slots are identity-bearing. Retain their exact
+    /// generations and free stack without replaying former occupants.
+    /// The caller supplies current snapshots only, in any order.
+    pub fn restore_frozen_slots(
+        &mut self,
+        generations: &[u32],
+        free_order: &[u32],
+        live: &[(AgentHandle, TemplateHandle, AgentBrainSnapshot)],
+    ) -> Result<(), CortexError> {
+        let count = generations.len();
+        if !self.agents.is_empty() || count > self.max_agents || count > u32::MAX as usize
+            || live.len().checked_add(free_order.len()) != Some(count)
+            || generations.contains(&0)
+        {
+            return Err(CortexError::CorruptState);
+        }
+        let mut occupied = vec![false; count];
+        let mut by_index = vec![None; count];
+        for &slot in free_order {
+            let seen = occupied.get_mut(slot as usize).ok_or(CortexError::CorruptState)?;
+            if std::mem::replace(seen, true) { return Err(CortexError::CorruptState); }
+        }
+        for (handle, template, snap) in live {
+            let index = handle.index as usize;
+            let seen = occupied.get_mut(index).ok_or(CortexError::CorruptState)?;
+            if std::mem::replace(seen, true) || handle.world_id != self.world_id
+                || handle.generation != generations[index]
+                || snap.mode != ControllerMode::FrozenInference
+                || !snap.weight_deltas.is_empty() || !snap.eligibility_traces.is_empty()
+                || snap.last_available_mask.len() != self.template(*template)?.output_count
+                || !snap.reward_baseline.is_finite()
+            {
+                return Err(CortexError::CorruptState);
+            }
+            by_index[index] = Some((*template, snap));
+        }
+        self.agents.try_reserve_exact(count).map_err(|_| CortexError::CapacityExceeded)?;
+        for (index, slot) in by_index.into_iter().enumerate() {
+            if let Some((template, snap)) = slot {
+                // Keep the free stack empty until all slots are in place.
+                if let Err(error) = self.restore_agent(template, snap) {
+                    self.agents.clear();
+                    self.live_agent_count = 0;
+                    return Err(error);
+                }
+                self.agents[index].generation = generations[index];
+            } else {
+                self.agents.push(AgentSlot::vacant(generations[index]));
+            }
+        }
+        self.free_agents.extend_from_slice(free_order);
+        Ok(())
+    }
+
     /// Restore an agent from a validated snapshot bound to `tmpl_handle`.
     pub fn restore_agent(
         &mut self,
@@ -2099,6 +2170,47 @@ mod tests {
             total_learned > total_frozen,
             "learned {total_learned} should beat frozen {total_frozen} (heuristic={total_heuristic})"
         );
+    }
+
+    #[test]
+    fn frozen_restore_preserves_free_order_and_generation_wrap() {
+        let mut hot = CortexRuntime::new(44, 4);
+        let mut cold = CortexRuntime::new(44, 4);
+        let desc = hand_calc_descriptor(TopologyKind::Dense);
+        let tmpl = hot.register_template(&desc).unwrap();
+        assert_eq!(tmpl, cold.register_template(&desc).unwrap());
+        let create = |rt: &mut CortexRuntime, id| {
+            rt.create_agent(tmpl, id, ControllerMode::FrozenInference, false, 0, 0.0).unwrap()
+        };
+        let a = create(&mut hot, 1);
+        let b = create(&mut hot, 2);
+        let c = create(&mut hot, 3);
+        let d = create(&mut hot, 4);
+        hot.destroy_agent(c).unwrap();
+        hot.destroy_agent(a).unwrap();
+        hot.agents[0].generation = u32::MAX;
+        let generations = [u32::MAX, 1, 1, 1];
+        let mut rows = [(d, tmpl, hot.snapshot_agent(d).unwrap()),
+                        (b, tmpl, hot.snapshot_agent(b).unwrap())];
+        for free in [[2, 2], [2, 1], [2, 4]] {
+            assert!(cold.restore_frozen_slots(&generations, &free, &rows).is_err());
+        }
+        rows[0].2.hidden_state[0] = f32::NAN;
+        assert!(cold.restore_frozen_slots(&generations, &[2, 0], &rows).is_err());
+        assert_eq!(cold.live_agents(), 0);
+        assert!(cold.agents.is_empty());
+        rows[0].2 = hot.snapshot_agent(d).unwrap();
+        assert!(cold.restore_frozen_slots(&[0, 1, 1, 1], &[2, 0], &rows).is_err());
+        cold.restore_frozen_slots(&generations, &[2, 0], &rows).unwrap();
+        assert_eq!(hot.state_hash(), cold.state_hash());
+        assert_eq!(cold.stable_id(c), Err(CortexError::StaleHandle));
+        assert!(cold.restore_frozen_slots(&generations, &[2, 0], &rows).is_err());
+        for (id, index, generation) in [(5, 0, 1), (6, 2, 2)] {
+            let handle = create(&mut hot, id);
+            assert_eq!((handle.index, handle.generation), (index, generation));
+            assert_eq!(create(&mut cold, id), handle);
+        }
+        assert_eq!(hot.state_hash(), cold.state_hash());
     }
 
     #[test]
