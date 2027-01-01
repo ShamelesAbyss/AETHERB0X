@@ -57,7 +57,9 @@ fn forge_identity_preserves_recipe_and_all_four_founding_laws() {
                 assert_eq!(world.canonical_bytes().unwrap()[14], id as u8);
                 assert_eq!(world.civilizations().dominion_law(), Some(independent));
                 assert_eq!(world.civilizations().peaceful(), peaceful);
-                let rolling = opened.new_rolling_copy(&world).unwrap();
+                let rolling = opened.new_rolling_copy(&world).unwrap_or_else(|err| {
+                    panic!("rolling {preset:?}, flags {:02x}: {err:?}", abj[15])
+                });
                 let (base, tail) = rolling.rolling_parts().unwrap();
                 assert_eq!(&base[12..24], &abj[4..16]);
                 assert_eq!(&tail[4..16], &abj[4..16]);
@@ -150,4 +152,44 @@ fn forge_identity_only_new_recipes_can_restore_large_founding_halls() {
         }
         assert!(after.canonical_bytes().unwrap() == w.canonical_bytes().unwrap());
     }
+}
+
+#[test]
+fn forge_identity_lava_at_a_full_tail_can_roll_before_the_first_cooling_step() {
+    let pour = Command::Terrain {
+        x: 12,
+        y: 7,
+        tool: Tool::Lava,
+    };
+    let p = Preset::BlankCanvas;
+    let mut w = World::new_dominion(SEED, p, SIDE, false, true).unwrap();
+    let mut j = Journal::new_dominion(SEED, p, SIDE, false, true).unwrap();
+    let mut rolling = j.new_rolling_copy(&w).unwrap();
+    let (_, mut portable) = Journal::reopen(&j.encode()).unwrap();
+    for _ in 0..rollover::MAX_TAIL_TICKS {
+        rolling.advance(&mut w).unwrap();
+        j.advance(&mut portable).unwrap();
+    }
+    rolling.commit(&mut w, pour).unwrap();
+    j.commit(&mut portable, pour).unwrap();
+    assert_eq!(w.cell(12, 7).unwrap().temp_d10, 8_000);
+    let live = w.canonical_bytes().unwrap();
+    let abj = j.encode();
+    let cache = capture_local_payload(&portable, &j).unwrap();
+    let (_, warm) = reopen_local_payload(&abj, &cache, |a, c| a == abj && c == cache).unwrap();
+    assert!(live == warm.canonical_bytes().unwrap());
+    let (mut replay, mut cold) = Journal::reopen(&abj).unwrap();
+    assert!(live == cold.canonical_bytes().unwrap());
+    rolling.advance(&mut w).unwrap();
+    replay.advance(&mut cold).unwrap();
+    let roll = rolling.encode_rolling().unwrap();
+    let (_, restored) = Journal::reopen_rolling(&roll, |b| b == roll).unwrap();
+    assert!(restored.canonical_bytes().unwrap() == cold.canonical_bytes().unwrap());
+
+    let mut old = World::new_dominion(SEED, Preset::Watershed, SIDE, false, true).unwrap();
+    let mut journal = Journal::new_dominion(SEED, Preset::Watershed, SIDE, false, true).unwrap();
+    journal.commit(&mut old, pour).unwrap();
+    let (_, replay) = Journal::reopen(&journal.encode()).unwrap();
+    assert_eq!(replay.cell(12, 7).unwrap().temp_d10, 11_000);
+    assert!(replay.canonical_bytes().unwrap() == old.canonical_bytes().unwrap());
 }
