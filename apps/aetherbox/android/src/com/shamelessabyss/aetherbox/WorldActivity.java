@@ -454,13 +454,36 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         });
     }
 
+    static final class PlayerControls {
+        private static final String SPEED="Simulation speed · ";
+
+        static String speedNote(String previous,String selected,boolean watching){
+            // A speed change in Watch must not displace a follow link or a save warning.
+            return watching&&!previous.startsWith(SPEED)?previous:SPEED+selected;
+        }
+
+        static int bottomInset(int safe,int navigation,int tappable,int smallestWidthDp){
+            // On tablets the taskbar buttons can straddle the advertised inset.
+            // Android may retain a tappable region even with navigation hidden
+            // in Watch. Reserve extra room only above visible navigation buttons.
+            if(smallestWidthDp<600||navigation==0||tappable==0)return safe;
+            return Math.max(safe,navigation+(Math.min(navigation,tappable)+1)/2);
+        }
+    }
+
+    private void selectSpeed(int index){
+        speed=index;
+        nextStepMs=0;
+        String note=PlayerControls.speedNote(baseNote,STEP_SPEED[index],observing);
+        if(!note.equals(baseNote))announce(note);
+        if(observing)updateWatch(true);
+        kick();
+    }
+
     private void watchSpeed(boolean normal){
         work.post(()->{
             if(!active()||!observing||studioOpen)return;
-            speed=normal||speed==STEP_SPEED.length-1?1:speed+1;
-            nextStepMs=0;
-            updateWatch(true);
-            kick();
+            selectSpeed(normal||speed==STEP_SPEED.length-1?1:speed+1);
         });
     }
     private void stopSimulation() {
@@ -522,7 +545,11 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
                 // Watch hides all top controls. Map pixels may reach behind a
                 // camera cutout there. Keep the time strip inside safe edges.
-                v.setPadding(bars.left,observing?0:bars.top,bars.right,bars.bottom);
+                int navigation=insets.getInsets(WindowInsets.Type.navigationBars()).bottom;
+                int taps=insets.getInsets(WindowInsets.Type.tappableElement()).bottom;
+                int bottom=PlayerControls.bottomInset(bars.bottom,navigation,taps,
+                        v.getResources().getConfiguration().smallestScreenWidthDp);
+                v.setPadding(bars.left,observing?0:bars.top,bars.right,bottom);
             }
             return insets;
         });
@@ -741,11 +768,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                         dialog.dismiss();
                         work.post(()->{
                             if(!active()||studioOpen)return;
-                            speed=index;
-                            nextStepMs=0;
-                            if(observing)updateWatch(true);
-                            else announce("Simulation speed · "+STEP_SPEED[index]);
-                            kick();
+                            selectSpeed(index);
                         });
                     }).setNegativeButton("Cancel",null).show();
             });
