@@ -67,6 +67,17 @@ Use a temporary class directory for `TEMP_CLASSES`. Cold replay of the two-decis
 
 For a cross-language check, set `AETHERBOX_FAMILY_FIXTURE` to a new scratch file before the Android Rust test and pass the resulting file as the final argument to `FamilyBookTest`. The test refuses to overwrite an existing file. It checks that Java can read Krag’s move and appointment, Boric’s death and Thorn’s adoption from the native replay.
 
+### Household history verification
+
+The Android Rust host produced a 1,096-byte snapshot at tick 680. The JVM reader recovered all 22 resident records and 26 town events. The larger valley had 59 events. Both timelines replayed exactly. The two ABJ8 files retained their original hashes from the earlier family experiment.
+
+| File | SHA-256 |
+| --- | --- |
+| `three-generations.abj` | `891b3a4a320e9c681a103ba800b1b795e9dc035688cb6ac8d643103176e62603` |
+| `continuous-expansion.abj` | `f8bcf6faf3addb8c2f359db3f4c525239f500d2c78c24e12823aa3f6b637a79f` |
+
+A separate controlled loss test removed a town’s leader. A different living resident took office at the next decision. After the remaining residents died, the office became vacant exactly once. The register kept both the departing and incoming worker IDs. The updated Android instrumentation opens **Town history** and **Life story**, takes screenshots, follows a favorite and checks that the save bytes remain unchanged. The timeline controls still need an emulator run. The capture below is from the earlier family browser.
+
 ## What the original family preview showed
 
 <img align="right" width="270" src="three-generations.png" alt="Krag Irondelve’s Year 22 register shows Krag Slate and grandchild Thorn Slate">
