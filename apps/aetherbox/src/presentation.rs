@@ -223,6 +223,7 @@ fn world_frame(
     }
     if pressure < 3 {
         crate::caravan_art::append(state, camera, pane, &mut frame);
+        crate::harbor_delivery_art::append(state, camera, pane, progress, &mut frame);
         append_banners(state, camera, pane, progress, &mut frame);
         append_charters(state, camera, pane, &mut frame);
         append_clouds(state, camera, pane, &mut frame);

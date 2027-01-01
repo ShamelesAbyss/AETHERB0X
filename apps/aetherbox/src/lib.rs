@@ -23,6 +23,7 @@ pub mod footbridges;
 pub mod gales;
 pub mod godcraft;
 pub mod ground_checkpoint;
+mod harbor_delivery_art;
 pub mod harbor_pact;
 pub mod hud;
 pub mod industry;
