@@ -350,7 +350,10 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         static final String WELCOME="First Light  ·  Press Play to wake the valley";
 
         static String afterPlayback(String note,boolean started){
-            return started&&WELCOME.equals(note)?"First Light  ·  Menu → Find & follow":note;
+            if(!started)return note;
+            if(WELCOME.equals(note))return "First Light  ·  Menu → Find & follow";
+            String pause=" · paused";
+            return note.endsWith(pause)?note.substring(0,note.length()-pause.length()):note;
         }
     }
 

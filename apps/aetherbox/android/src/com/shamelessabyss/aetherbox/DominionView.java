@@ -204,7 +204,7 @@ final class DominionView extends View {
         float l=Math.min(Math.max(3*d,x-width*.5f),getWidth()-width-3*d);
         for(int step=0;step<4;step++){
             float top=y+(step%2==0?-height-6*d:6*d)+(step==2?-height-4*d:step==3?height+4*d:0);
-            if(top<3*d||top+height>getHeight()-14*d)continue;
+            if(top<3*d||top+height>getHeight()-Math.min(42*d,getHeight()*.18f))continue;
             scratch.set(l-2*d,top-2*d,l+width+2*d,top+height+2*d);
             boolean clear=true;
             for(Tag prev:tags)if(RectF.intersects(prev.rect,scratch)){clear=false;break;}
@@ -295,9 +295,11 @@ final class DominionView extends View {
             Town t=map.cities.get(a.origin);
             if(t!=null)tag(c,t,a,(a.contact?"⚔ ":"⚑ ")+a.count,sx(a.x+.5f),sy(a.y+.5f),false);
         }
+        // Base detail on the visible tile span even on a wide tablet.
+        boolean close=Math.min(1f/dx,1f/dy)<32;
         if(has(NAMES))for(Town t:order){
             if(tags.size()>=max)break;
-            if(!(mode==CITIES||zoom>6||t.court()||mode==STORES||mode==PEOPLE))continue;
+            if(!(mode==CITIES||close||t.court()||mode==STORES||mode==PEOPLE))continue;
             boolean realm=t.court()&&mode!=CITIES;
             String label=(t.court()?"♛ ":"")+t.name;
             if(mode==SPECIES)label+=" · "+t.species()+(has(POP)?" · "+t.people:"");

@@ -38,7 +38,7 @@ pub struct Heraldry {
 pub fn heraldry(seed: u64, capital: u32) -> Heraldry {
     const HUES: [u32; 16] = [
         0xf09020, 0x4070f0, 0x40c070, 0xe04070, 0x20c0d0, 0xb050e0, 0xe0d030, 0x309090, 0xf06030,
-        0x8080f0, 0x90d040, 0xc040b0, 0x30a0f0, 0xf080b0, 0x00b090, 0xc07030,
+        0x8080f0, 0x90d040, 0xc040b0, 0x30a0f0, 0xf080b0, 0x00b090, 0xe05090,
     ];
     let salt = (seed ^ (seed >> 16) ^ (seed >> 32) ^ (seed >> 48)) as u16;
     let code = (capital as u16).wrapping_mul(0x9e31).wrapping_add(salt);

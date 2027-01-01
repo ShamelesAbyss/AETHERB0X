@@ -378,8 +378,11 @@ public final class PlayerJourney extends Instrumentation {
             if(b.getLong(4)!=seed)continue;
             check(found==null,"Ambiguous test slot");
             boolean frontier=seed==9181 || seed==584;
+            // 584 is created on the previous APK and must retain its old law.
+            // Both fresh 9181 paths (launch and Create) require Independent.
+            int rules=seed==9181?0xa1:seed==584?0x81:1;
             check(b.getInt(0)==(frontier?0x464a4241:0x384a4241)
-                    &&(bytes[15]&255)==(frontier?129:1),"Wrong simulation rules in save");
+                    &&(bytes[15]&255)==rules,"Wrong rules for seed "+seed+": "+(bytes[15]&255));
             check(b.getShort(12)==64,"Unexpected world side");
             int commands=b.getInt(24);
             check(commands>0 && bytes.length==32+commands*32,"Incorrect journal size");

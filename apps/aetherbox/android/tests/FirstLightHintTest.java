@@ -13,6 +13,13 @@ public final class FirstLightHintTest {
         assert started.contains("Find & follow") && !started.contains("Press Play");
         assert FirstLightHint.afterPlayback(started, false).equals(started);
         assert FirstLightHint.afterPlayback(started, true).equals(started);
+        for (String message : new String[]{"World saved", "Saved world reopened · checkpoint",
+                "Private world reopened · Tick 24", "Back to world"}) {
+            String paused = message + " · paused";
+            assert FirstLightHint.afterPlayback(paused, false).equals(paused);
+            assert FirstLightHint.afterPlayback(paused, true).equals(message);
+            assert FirstLightHint.afterPlayback(message, false).equals(message);
+        }
         for (String note : new String[]{"Following Brial Briar · drag to release",
                 "Saved worlds  ·  World → Load", "Sound muted", "Simulation step refused",
                 "First Light  ·  Press Play to wake the valley · custom notice"}) {
