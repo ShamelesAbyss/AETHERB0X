@@ -96,7 +96,7 @@ impl CalamityTape {
             valid: ruleset == crate::Ruleset::V010,
         })
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "private-durable-preview"))]
     pub(crate) fn new_v020_proof(side: u16) -> Result<Self, TapeError> {
         let mut tape = Self::new_with_ruleset(side, crate::Ruleset::V020)?;
         tape.valid = true;
@@ -177,7 +177,7 @@ impl CalamityTape {
     }
     pub fn burst(&mut self, id: u32, dx: i8, dy: i8) -> Result<u16, CalamityError> {
         let count = self.scene.burst(id, dx, dy)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "private-durable-preview"))]
         if self.valid && self.ruleset == crate::Ruleset::V020 {
             let mut f = vec![5, dx as u8, dy as u8];
             num(&mut f, id.to_le_bytes());
@@ -215,7 +215,7 @@ impl CalamityTape {
             return Vec::new();
         }
         self.tick = tick;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "private-durable-preview"))]
         if self.ruleset == crate::Ruleset::V020 && !defenders.is_empty() {
             // CAL2 proof has no native defender input tape. Even a missed
             // target is unsupported; never reconstruct by removing inputs.
@@ -280,7 +280,7 @@ impl CalamityTape {
         self.encode_body(b"CAL1")
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "private-durable-preview"))]
     pub(crate) fn encode_v020_proof(&self) -> Result<Vec<u8>, TapeError> {
         if !self.valid || self.ruleset != crate::Ruleset::V020 {
             return Err(TapeError::UnsupportedHistory);
@@ -305,7 +305,7 @@ impl CalamityTape {
         Self::decode_body(bytes, side, tick, b"CAL1", || Self::new(side))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "private-durable-preview"))]
     pub(crate) fn decode_v020_proof(bytes: &[u8], side: u16, tick: u64) -> Result<Self, TapeError> {
         Self::decode_body(bytes, side, tick, b"CAL2", || Self::new_v020_proof(side))
     }
@@ -389,7 +389,7 @@ impl CalamityTape {
                     q.finish()?;
                     tape.tick = t;
                 }
-                #[cfg(test)]
+                #[cfg(any(test, feature = "private-durable-preview"))]
                 5 if tape.ruleset == crate::Ruleset::V020 => {
                     let (dx, dy, id, expected) = (r.u8()? as i8, r.u8()? as i8, r.u32()?, r.u16()?);
                     if tape.scene.burst(id, dx, dy) != Ok(expected) {

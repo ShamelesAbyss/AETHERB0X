@@ -13,7 +13,7 @@ use eidolith::{
 };
 use std::collections::VecDeque;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "private-durable-preview"))]
 #[path = "staged_siege_custody.rs"]
 mod staged_siege_custody;
 
@@ -4619,6 +4619,6 @@ pub use migrant_custody::{
     MigrationError, MigrationPhase, MigrationStatus, MIGRATION_FOOD, MIGRATION_WOOD,
 };
 
-#[cfg(test)]
+#[cfg(any(test, feature = "private-durable-preview"))]
 #[path = "staged_civic_v020.rs"]
 mod staged_civic_v020;

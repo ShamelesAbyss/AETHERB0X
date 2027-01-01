@@ -159,9 +159,9 @@ impl<'a> Reader<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Profile {
     Legacy,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "private-durable-preview"))]
     Modern,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "private-durable-preview"))]
     ModernSiege,
 }
 
@@ -169,7 +169,7 @@ impl Profile {
     fn ruleset(self) -> crate::Ruleset {
         match self {
             Self::Legacy => crate::Ruleset::V010,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "private-durable-preview"))]
             Self::Modern | Self::ModernSiege => crate::Ruleset::V020,
         }
     }
@@ -178,19 +178,19 @@ impl Profile {
         match (self, dense) {
             (Self::Legacy, true) => b"CIV1",
             (Self::Legacy, false) => b"CIV2",
-            #[cfg(test)]
+            #[cfg(any(test, feature = "private-durable-preview"))]
             (Self::Modern, true) => b"CVB1",
-            #[cfg(test)]
+            #[cfg(any(test, feature = "private-durable-preview"))]
             (Self::Modern, false) => b"CVB2",
-            #[cfg(test)]
+            #[cfg(any(test, feature = "private-durable-preview"))]
             (Self::ModernSiege, true) => b"CVB3",
-            #[cfg(test)]
+            #[cfg(any(test, feature = "private-durable-preview"))]
             (Self::ModernSiege, false) => b"CVB4",
         }
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "private-durable-preview"))]
 const MAX_V020_FLIGHT: usize = 16 * 1024;
 
 impl Civilizations {
@@ -243,7 +243,7 @@ impl Civilizations {
         self.encode_civic_body(Profile::Legacy)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "private-durable-preview"))]
     fn encode_modern_civic_base_for_test(&self) -> Result<Vec<u8>> {
         // No app installer or old public codec can invoke this path. Any
         // unsupported journey ledger is a refusal, not an omitted worker.
@@ -258,7 +258,7 @@ impl Civilizations {
         self.encode_civic_body(Profile::Modern)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "private-durable-preview"))]
     pub(crate) fn encode_modern_siege_for_test(&self) -> Result<Vec<u8>> {
         if self.ruleset != crate::Ruleset::V020
             || self.has_migration_history()
@@ -397,9 +397,9 @@ impl Civilizations {
             return Err(NativeCodec);
         }
         w.blob(&memories);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "private-durable-preview"))]
         let native_siege = profile == Profile::ModernSiege;
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "private-durable-preview")))]
         let native_siege = false;
         w.u16(if native_siege {
             0
@@ -467,7 +467,7 @@ impl Civilizations {
         } else {
             w.u8(0);
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "private-durable-preview"))]
         if matches!(profile, Profile::Modern | Profile::ModernSiege) {
             // Every accepted modern body carries both subowners. Missing or
             // truncated extras cannot become a partially restored civ.
@@ -506,7 +506,7 @@ impl Civilizations {
         Self::decode_civic_body(bytes, seed, side, tick, Profile::Modern)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "private-durable-preview"))]
     pub(crate) fn decode_modern_siege_for_test(
         bytes: &[u8],
         seed: u64,
@@ -971,7 +971,7 @@ impl Civilizations {
         }
         let canonical = match profile {
             Profile::Legacy => out.encode_civic_checkpoint()?,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "private-durable-preview"))]
             Profile::Modern | Profile::ModernSiege => {
                 if !out.voyages.is_empty() || !out.maritime_events.is_empty() {
                     return Err(UnsupportedHistory);

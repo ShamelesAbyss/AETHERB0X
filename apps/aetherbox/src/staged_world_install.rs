@@ -70,7 +70,7 @@ pub(crate) fn reopen_world_with_journal(
     )
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "private-durable-preview"))]
 pub(crate) fn reopen_modern_for_test(
     bytes: &[u8],
     binding: Binding,

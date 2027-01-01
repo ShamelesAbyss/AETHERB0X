@@ -58,9 +58,9 @@ fn civic_header_matches(civic: &[u8], side: u16, seed: u64, tick: u64, ruleset: 
     (26..=MAX_CIVIC).contains(&civic.len())
         && match ruleset {
             Ruleset::V010 => matches!(&civic[..4], b"CIV1" | b"CIV2"),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "private-durable-preview"))]
             Ruleset::V020 => matches!(&civic[..4], b"CVB3" | b"CVB4"),
-            #[cfg(not(test))]
+            #[cfg(not(any(test, feature = "private-durable-preview")))]
             Ruleset::V020 => false,
         }
         && civic[4..12] == seed.to_le_bytes()
@@ -71,11 +71,11 @@ fn civic_header_matches(civic: &[u8], side: u16, seed: u64, tick: u64, ruleset: 
 fn encode_civic(civic: &Civilizations, ruleset: Ruleset) -> Result<Vec<u8>, CapsuleError> {
     match ruleset {
         Ruleset::V010 => civic.encode_civic_checkpoint().map_err(CapsuleError::Civic),
-        #[cfg(test)]
+        #[cfg(any(test, feature = "private-durable-preview"))]
         Ruleset::V020 => civic
             .encode_modern_siege_for_test()
             .map_err(CapsuleError::Civic),
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "private-durable-preview")))]
         Ruleset::V020 => Err(CapsuleError::Envelope),
     }
 }
@@ -182,9 +182,9 @@ pub(crate) fn decode_realm_capsule_profile(
     }
     let civic = match ruleset {
         Ruleset::V010 => Civilizations::decode_civic_checkpoint(civic_bytes, seed, side, tick),
-        #[cfg(test)]
+        #[cfg(any(test, feature = "private-durable-preview"))]
         Ruleset::V020 => Civilizations::decode_modern_siege_for_test(civic_bytes, seed, side, tick),
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "private-durable-preview")))]
         Ruleset::V020 => return Err(CapsuleError::Envelope),
     }
     .map_err(CapsuleError::Civic)?;

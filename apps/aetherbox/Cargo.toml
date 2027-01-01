@@ -8,6 +8,10 @@ description = "Opt-in procedural planar sandbox powered by EIDOLITH"
 
 [workspace]
 
+[features]
+# Native-only detached inspection. Never opens a slot or adopts a World.
+private-durable-preview = []
+
 [dependencies]
 eidolith = { path = "../../engine/eidolith" }
 eidolith-prometheus = { path = "../../engine/eidolith-prometheus" }

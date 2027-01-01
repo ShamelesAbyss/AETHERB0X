@@ -74,7 +74,7 @@ pub fn capture_staged_world(world: &World) -> Result<Vec<u8>, StagedWorldError> 
     capture_profile(world, Ruleset::V010)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "private-durable-preview"))]
 pub(crate) fn capture_modern_world_for_test(world: &World) -> Result<Vec<u8>, StagedWorldError> {
     if world.ruleset() != Ruleset::V020
         || world.trails.is_some()
@@ -111,9 +111,9 @@ fn capture_profile(world: &World, ruleset: Ruleset) -> Result<Vec<u8>, StagedWor
     }
     let calamities = match ruleset {
         Ruleset::V010 => tape.encode(),
-        #[cfg(test)]
+        #[cfg(any(test, feature = "private-durable-preview"))]
         Ruleset::V020 => tape.encode_v020_proof(),
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "private-durable-preview")))]
         Ruleset::V020 => return Err(StagedWorldError::UnsupportedModernWorld),
     }
     .map_err(StagedWorldError::Calamity)?;
@@ -339,7 +339,7 @@ pub(crate) fn decode_core_profile<'a>(
         .transpose()
         .map_err(StagedWorldError::History)?;
     if let Some(payload) = sections.get(SectionTag::CivicFlight) {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "private-durable-preview"))]
         if ruleset == Ruleset::V020
             && capsule
                 .civic
@@ -361,19 +361,19 @@ pub(crate) fn decode_core_profile<'a>(
         .map(|payload| {
             let tape = match ruleset {
                 Ruleset::V010 => CalamityTape::decode(payload, binding.side, binding.tick),
-                #[cfg(test)]
+                #[cfg(any(test, feature = "private-durable-preview"))]
                 Ruleset::V020 => {
                     CalamityTape::decode_v020_proof(payload, binding.side, binding.tick)
                 }
-                #[cfg(not(test))]
+                #[cfg(not(any(test, feature = "private-durable-preview")))]
                 Ruleset::V020 => return Err(StagedWorldError::UnsupportedModernWorld),
             }
             .map_err(StagedWorldError::Calamity)?;
             let canonical = match ruleset {
                 Ruleset::V010 => tape.encode(),
-                #[cfg(test)]
+                #[cfg(any(test, feature = "private-durable-preview"))]
                 Ruleset::V020 => tape.encode_v020_proof(),
-                #[cfg(not(test))]
+                #[cfg(not(any(test, feature = "private-durable-preview")))]
                 Ruleset::V020 => return Err(StagedWorldError::UnsupportedModernWorld),
             }
             .map_err(StagedWorldError::Calamity)?;

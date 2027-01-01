@@ -15,12 +15,14 @@ use crate::{
 
 const MAX_SEGMENT_TICKS: u64 = 128;
 const MAX_SEGMENT_COMMANDS: usize = 256;
+#[cfg(test)]
 const MAX_PAID_RECEIPTS: usize = 12 * 3;
 
 #[derive(Debug)]
 pub(super) enum SegmentError {
     Binding,
     Limit,
+    #[cfg(test)]
     NoProgress,
     Capture(StagedWorldError),
     Install(InstallError),
@@ -69,6 +71,7 @@ struct Anchor {
     paid: Vec<CraftReceipt>,
 }
 impl Anchor {
+    #[cfg(test)]
     fn capture(source: &World) -> Result<(Self, World), SegmentError> {
         if source.tick() > MAX_CURSOR_TICK || source.craft_receipts().len() > MAX_PAID_RECEIPTS {
             return Err(SegmentError::Limit);
@@ -158,11 +161,14 @@ pub(super) struct LocalSegment {
     entries: Vec<Logged>,
     rollovers: u32,
     failed: bool,
+    #[cfg(test)]
     max_ticks: u64,
+    #[cfg(test)]
     max_commands: usize,
 }
 
 impl LocalSegment {
+    #[cfg(test)]
     pub(super) fn capture(source: &World) -> Result<Self, SegmentError> {
         let (anchor, current) = Anchor::capture(source)?;
         Ok(Self {
@@ -172,7 +178,9 @@ impl LocalSegment {
             entries: Vec::new(),
             rollovers: 0,
             failed: false,
+            #[cfg(test)]
             max_ticks: MAX_SEGMENT_TICKS,
+            #[cfg(test)]
             max_commands: MAX_SEGMENT_COMMANDS,
         })
     }
@@ -199,6 +207,7 @@ impl LocalSegment {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(super) fn commit(&mut self, command: Command) -> Result<Receipt, SegmentError> {
         self.ensure_live()?;
         if self.anchor.ruleset == Ruleset::V020
@@ -235,6 +244,7 @@ impl LocalSegment {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn advance(&mut self) -> Result<(), SegmentError> {
         self.ensure_live()?;
         let next = self
@@ -256,6 +266,7 @@ impl LocalSegment {
         Ok(())
     }
 
+    #[cfg(test)]
     fn recover(&mut self) -> Result<(), SegmentError> {
         // If an engine operation ever fails after mutating a prefix, don't
         // retain that partial commit. Restoring here can reset ephemeral FX,
@@ -272,6 +283,7 @@ impl LocalSegment {
         }
     }
 
+    #[cfg(test)]
     fn replay(&self) -> Result<World, SegmentError> {
         if self.terminal_tick < self.anchor.binding.tick
             || self.terminal_tick > MAX_CURSOR_TICK
@@ -297,6 +309,7 @@ impl LocalSegment {
         Ok(w)
     }
 
+    #[cfg(test)]
     pub(super) fn reopen(&self) -> Result<World, SegmentError> {
         self.ensure_live()?;
         let cold = self.replay()?;
@@ -311,6 +324,7 @@ impl LocalSegment {
         Ok(cold)
     }
 
+    #[cfg(test)]
     pub(super) fn rollover(&mut self) -> Result<(), SegmentError> {
         self.ensure_live()?;
         if self.entries.is_empty() && self.anchor.binding.tick == self.terminal_tick {
@@ -462,14 +476,63 @@ mod tests {
     }
 }
 
-// This module, including its file frame, is compiled only as a child of the
-// journal's test-only LocalSegment. It makes no portable save-format claim.
-#[cfg(test)]
+/// Compatibility ID of this deliberately limited private decoder, not an
+/// Android schema or a portable backup format.
+#[cfg(feature = "private-durable-preview")]
+pub const PRIVATE_DURABLE_PROFILE: [u8; 16] = *b"ABX-V020-ALS-001";
+
+#[cfg(feature = "private-durable-preview")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DurableSlotDescriptor {
+    pub slot: [u8; 16],
+    pub profile: [u8; 16],
+    pub seed: u64,
+    pub side: u16,
+    pub preset: Preset,
+    pub ruleset: Ruleset,
+    pub generation: u32,
+    pub anchor_tick: u64,
+    pub terminal_tick: u64,
+}
+
+#[cfg(feature = "private-durable-preview")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DurableSlotPreview {
+    pub descriptor: DurableSlotDescriptor,
+    pub suffix_commands: usize,
+}
+
+#[cfg(feature = "private-durable-preview")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DurablePreviewError {
+    Binding,
+    Unauthenticated,
+    Rejected,
+}
+
+/// Validate an externally authenticated descriptor + exact payload and return
+/// metadata only. Caller must authenticate both against an independent private
+/// slot; a permissive callback is not authority. No JNI, slot IO, World
+/// exposure, generation selection, or adoption. Operate on the owner thread.
+#[cfg(feature = "private-durable-preview")]
+pub fn preview_authenticated_durable_slot(
+    descriptor: DurableSlotDescriptor,
+    payload: &[u8],
+    authenticate: impl FnOnce(DurableSlotDescriptor, &[u8]) -> bool,
+) -> Result<DurableSlotPreview, DurablePreviewError> {
+    closed_file_fixture::preview_checked(descriptor, payload, authenticate)
+}
+
+// Existing bounded private frame; only the opt-in preview or tests can
+// decode it. File generation, export, and mutation are test-only.
 mod closed_file_fixture {
     use super::super::{decode_entry, encode_entry, PRESETS, RECORD};
     use super::*;
     use crate::checkpoint_sections::MAX_ENVELOPE_BYTES;
-    use eidolith::{entropy::EntropyMaterial, nexus::crc32_ieee};
+    #[cfg(test)]
+    use eidolith::entropy::EntropyMaterial;
+    use eidolith::nexus::crc32_ieee;
+    #[cfg(test)]
     use std::{
         fs,
         io::{Read, Write},
@@ -650,7 +713,9 @@ mod closed_file_fixture {
             entries,
             rollovers,
             failed: false,
+            #[cfg(test)]
             max_ticks: MAX_SEGMENT_TICKS,
+            #[cfg(test)]
             max_commands: MAX_SEGMENT_COMMANDS,
         };
         if fixture_frame(&value)? != bytes {
@@ -659,7 +724,58 @@ mod closed_file_fixture {
         Ok(value)
     }
 
+    #[cfg(feature = "private-durable-preview")]
+    pub(super) fn preview_checked(
+        descriptor: DurableSlotDescriptor,
+        bytes: &[u8],
+        authenticate: impl FnOnce(DurableSlotDescriptor, &[u8]) -> bool,
+    ) -> Result<DurableSlotPreview, DurablePreviewError> {
+        use DurablePreviewError::*;
+        if !(HEADER + CRC..=MAX_FILE).contains(&bytes.len())
+            || descriptor.profile != PRIVATE_DURABLE_PROFILE
+            || descriptor.side != 128
+            || descriptor.ruleset != Ruleset::V020
+            || descriptor.slot[6] >> 4 != 4
+            || descriptor.slot[8] >> 6 != 2
+            || descriptor.anchor_tick > descriptor.terminal_tick
+            || descriptor.terminal_tick > MAX_CURSOR_TICK
+            || descriptor.terminal_tick - descriptor.anchor_tick > MAX_SEGMENT_TICKS
+        {
+            return Err(Binding);
+        }
+        if !authenticate(descriptor, bytes) {
+            return Err(Unauthenticated);
+        }
+        let expected = Expected {
+            side: descriptor.side,
+            ruleset: descriptor.ruleset,
+            seed: descriptor.seed,
+            preset: descriptor.preset,
+            generation: descriptor.generation,
+        };
+        let recovered = recover_frame(bytes, expected).map_err(|_| Rejected)?;
+        let stats = recovered.stats();
+        if (stats.anchor_tick, stats.tick, stats.rollovers)
+            != (
+                descriptor.anchor_tick,
+                descriptor.terminal_tick,
+                descriptor.generation,
+            )
+        {
+            return Err(Binding);
+        }
+        // Native replay can autonomously produce an unsupported owner
+        // after the anchor. Refuse that terminal state too; never return it.
+        capture_anchor_bytes(recovered.world()).map_err(|_| Rejected)?;
+        Ok(DurableSlotPreview {
+            descriptor,
+            suffix_commands: stats.actions,
+        })
+    }
+
+    #[cfg(test)]
     struct Scratch(PathBuf);
+    #[cfg(test)]
     impl Scratch {
         fn new() -> Self {
             static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -678,6 +794,7 @@ mod closed_file_fixture {
             }
         }
     }
+    #[cfg(test)]
     impl Drop for Scratch {
         fn drop(&mut self) {
             // The helper only wrote these three fixed private fixture files.
@@ -688,6 +805,7 @@ mod closed_file_fixture {
         }
     }
 
+    #[cfg(test)]
     fn closed_file(path: &Path, bytes: &[u8]) {
         let mut f = fs::OpenOptions::new()
             .write(true)
@@ -698,6 +816,7 @@ mod closed_file_fixture {
         f.sync_all().unwrap();
     }
 
+    #[cfg(test)]
     fn read_closed(path: &Path, expected: Expected) -> Result<LocalSegment, SegmentError> {
         let file = fs::File::open(path).map_err(|_| SegmentError::Binding)?;
         let mut bytes = Vec::new();
@@ -705,6 +824,106 @@ mod closed_file_fixture {
             .read_to_end(&mut bytes)
             .map_err(|_| SegmentError::Binding)?;
         recover_frame(&bytes, expected)
+    }
+
+    #[cfg(feature = "private-durable-preview")]
+    #[test]
+    fn private_durable_preview_requires_auth_descriptor_and_exact_native_recovery() {
+        use crate::calamity_tape::CalamityTape;
+        let preset = Preset::BoxWorld;
+        let mut owner = World::new_with_ruleset(4507, preset, 128, Ruleset::V020).unwrap();
+        owner.calamities = CalamityTape::new_v020_proof(128).unwrap();
+        owner.advance().unwrap();
+        let mut rolling = LocalSegment::capture(&owner).unwrap();
+        rolling.advance().unwrap();
+        rolling
+            .commit(Command::Terrain {
+                x: 127,
+                y: 127,
+                tool: crate::Tool::Paint(EntropyMaterial::Stone),
+            })
+            .unwrap();
+        let bytes = fixture_frame(&rolling).unwrap();
+        let mut slot = [0u8; 16];
+        slot[6] = 0x40;
+        slot[8] = 0x80;
+        let d = DurableSlotDescriptor {
+            slot,
+            profile: PRIVATE_DURABLE_PROFILE,
+            seed: 4507,
+            side: 128,
+            preset,
+            ruleset: Ruleset::V020,
+            generation: 0,
+            anchor_tick: 1,
+            terminal_tick: 2,
+        };
+        let authenticate = |desc, candidate: &[u8]| desc == d && candidate == bytes.as_slice();
+        assert_eq!(
+            preview_authenticated_durable_slot(d, &bytes, authenticate),
+            Ok(DurableSlotPreview {
+                descriptor: d,
+                suffix_commands: 1
+            })
+        );
+        assert_eq!(
+            preview_authenticated_durable_slot(d, &bytes, |_, _| false),
+            Err(DurablePreviewError::Unauthenticated)
+        );
+        assert_eq!(
+            preview_authenticated_durable_slot(
+                DurableSlotDescriptor {
+                    terminal_tick: 3,
+                    ..d
+                },
+                &bytes,
+                |_, _| true
+            ),
+            Err(DurablePreviewError::Binding)
+        );
+        assert_eq!(
+            preview_authenticated_durable_slot(
+                DurableSlotDescriptor { generation: 1, ..d },
+                &bytes,
+                |_, _| true
+            ),
+            Err(DurablePreviewError::Rejected)
+        );
+        assert_eq!(
+            preview_authenticated_durable_slot(
+                DurableSlotDescriptor {
+                    profile: [0; 16],
+                    ..d
+                },
+                &bytes,
+                |_, _| panic!("wrong profile passed auth")
+            ),
+            Err(DurablePreviewError::Binding)
+        );
+        let mut foreign_slot = slot;
+        foreign_slot[0] ^= 1;
+        assert_eq!(
+            preview_authenticated_durable_slot(
+                DurableSlotDescriptor {
+                    slot: foreign_slot,
+                    ..d
+                },
+                &bytes,
+                authenticate
+            ),
+            Err(DurablePreviewError::Unauthenticated)
+        );
+        let mut malformed = bytes.clone();
+        let at = malformed.len() - CRC - 1;
+        malformed[at] = 255;
+        let crc_at = malformed.len() - CRC;
+        let repaired = crc32_ieee(&malformed[..crc_at]);
+        malformed[crc_at..].copy_from_slice(&repaired.to_le_bytes());
+        assert_eq!(
+            preview_authenticated_durable_slot(d, &malformed, |_, _| true),
+            Err(DurablePreviewError::Rejected)
+        );
+        assert_eq!(owner.tick(), 1);
     }
 
     #[test]

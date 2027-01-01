@@ -3036,6 +3036,12 @@ mod tests {
 }
 
 // Internal large-realm checkpoint and suffix qualification only.
-#[cfg(test)]
+#[cfg(any(test, feature = "private-durable-preview"))]
 #[path = "local_segment.rs"]
 mod local_segment;
+
+#[cfg(feature = "private-durable-preview")]
+pub use local_segment::{
+    preview_authenticated_durable_slot, DurablePreviewError, DurableSlotDescriptor,
+    DurableSlotPreview, PRIVATE_DURABLE_PROFILE,
+};
