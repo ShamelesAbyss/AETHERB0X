@@ -210,6 +210,11 @@ impl Civilizations {
                 }
             }
         }
+        // A single set of local survey buffers serves all districts on this
+        // tick. Keep the original scan order and tie breaking exactly.
+        let mut crops = Vec::new();
+        let mut logs = Vec::new();
+        let mut rock = Vec::new();
         for (tidx, crews) in available.iter_mut().enumerate() {
             if crews.is_empty() {
                 continue;
@@ -253,9 +258,9 @@ impl Civilizations {
             }
             // Survey each district once. Every resource choice comes from
             // an actual local tile and is paid through the world's harvest.
-            let mut crops = Vec::new();
-            let mut logs = Vec::new();
-            let mut rock = Vec::new();
+            crops.clear();
+            logs.clear();
+            rock.clear();
             let reach = 6u16.max(u16::from(t.radius) + 3);
             let food_low = (t.food as usize) < d.population * 4 + 16;
             let wood_low = t.wood < 64;

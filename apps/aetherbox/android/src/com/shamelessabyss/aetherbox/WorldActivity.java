@@ -1083,7 +1083,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         if(storagePending||studioOpen||destroyed||!foreground)return;
         new AlertDialog.Builder(this).setTitle("Menu")
             .setItems(new String[]{"Step one tick","Simulation speed",requestedAudio?"Mute sound":"Enable sound","World tools",
-                "Sound level: "+audio.soundLevel().label,"Observe fullscreen","Chronicle","Find & follow","Tool size"},
+                "Sound level: "+audio.soundLevel().label,"Observe fullscreen","Chronicle","Find & follow","Tool size","The Pantheon"},
                     (d,index)->{
                         if(index==0)postInput(0,0,0,1);
                         else if(index==1)chooseSimulationSpeed();
@@ -1094,7 +1094,40 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                         else if(index==6)showAnnals();
                         else if(index==7)showDirectory();
                         else if(index==8)chooseToolScale();
+                        else if(index==9)showPantheon();
                     }).setNegativeButton("Close",null).show();
+    }
+
+    private void showPantheon(){
+        final long revision=worldRevision;
+        work.post(()->{
+            if(!active()||storagePending||studioOpen||revision!=worldRevision)return;
+            byte[] bytes=prepareExport(nativeHost,12);
+            if(bytes==null||bytes.length==0||bytes.length>32768)return;
+            String report=new String(bytes,StandardCharsets.UTF_8);
+            ui.post(()->{
+                if(!foreground||destroyed||storagePending||revision!=worldRevision)return;
+                int line=report.indexOf('\n');
+                if(line<0)return;
+                String body=report.substring(line+1);
+                if(report.startsWith("Unavailable")){
+                    showReport("The Pantheon",body);
+                    return;
+                }
+                boolean awake=report.startsWith("Awake");
+                String help=awake
+                    ?"Let the world play and return to read the latest petitions. Quiet the gods to prevent further interventions."
+                    :"Awaken the gods for this session. Residents may call down blessings or summon destructive creatures. A stocked fort can turn a dangerous rite aside.";
+                new AlertDialog.Builder(this).setTitle("The Pantheon · "+(awake?"Awake":"Quiet"))
+                    .setMessage(help+"\n\nWorld changes are saved. The circles and their petitions reset on load.\n\n"+body)
+                    .setNegativeButton("Close",null)
+                    .setPositiveButton(awake?"Quiet the gods":"Awaken",(dialog,which)->work.post(()->{
+                        if(!active()||storagePending||studioOpen||revision!=worldRevision)return;
+                        if(action(nativeHost,17,0,0,awake?0:1)==1)
+                            announce(awake?"The gods fall quiet":"The gods are listening · press Play");
+                    })).show();
+            });
+        });
     }
 
     private void chooseSoundLevel() {

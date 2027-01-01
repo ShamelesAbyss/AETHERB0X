@@ -8,6 +8,9 @@
 use crate::combat::{has_terrain_los, Element, StatusKind};
 use crate::kinetics_v2::{sweep_circle_aabb_toi, TerrainQuery2D, TileSurface2D, UniformSpatialHash2D};
 
+mod checkpoint;
+pub use checkpoint::{ProjectilePoolState, ProjectileSlotState};
+
 /// All 13 core projectile archetypes supported concurrently in `ProjectileWorld2D`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]

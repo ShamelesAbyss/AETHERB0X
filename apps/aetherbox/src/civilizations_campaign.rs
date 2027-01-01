@@ -276,20 +276,26 @@ impl Civilizations {
         if self.councils.armies.is_empty() {
             return;
         }
-        let living: BTreeMap<_, _> = self
-            .workers
-            .iter()
-            .enumerate()
-            .filter(|(_, w)| w.hp > 0)
-            .map(|(i, w)| (w.id, i))
-            .collect();
-        let mut remaining = Vec::new();
+        // Worker IDs only append and retire in order. Look up just the
+        // mustered ranks, reusing their aligned indices for each army.
+        let mut ranks = Vec::new();
+        let mut remaining = Vec::with_capacity(self.councils.armies.len());
         self.councils.roles.clear();
         for mut army in std::mem::take(&mut self.councils.armies) {
             let key = pair(army.origin, army.target);
             let home = self.towns[army.origin as usize - 1];
             let enemy = self.towns[army.target as usize - 1];
-            army.roster.retain(|id| living.contains_key(id));
+            ranks.clear();
+            army.roster.retain(|id| {
+                let Ok(i) = self.workers.binary_search_by_key(id, |w| w.id) else {
+                    return false;
+                };
+                if self.workers[i].hp == 0 {
+                    return false;
+                }
+                ranks.push(i);
+                true
+            });
             let strength = army.roster.len();
             let age = self.tick - army.ordered;
             if age % 8 == 0 {
@@ -331,8 +337,7 @@ impl Civilizations {
             let returning = army.phase == CampaignPhase::Return;
             let mut arrived = 0;
             let mut moving = false;
-            for (rank, &id) in army.roster.iter().enumerate() {
-                let i = living[&id];
+            for (rank, &i) in ranks.iter().enumerate() {
                 let w = &mut self.workers[i];
                 w.job = Job::Patrol;
                 let here = (w.x, w.y);
@@ -409,40 +414,58 @@ fn route(
     traits: Traits,
     terrain: &impl Fn(u16, u16) -> Option<EntropyCell>,
 ) -> Option<Vec<Tile>> {
-    let mut parent = BTreeMap::from([(start, start)]);
-    let mut open = VecDeque::from([start]);
-    while let Some(p) = open.pop_front() {
+    if start.0 >= side || start.1 >= side || end.0 >= side || end.1 >= side {
+        return None;
+    }
+    // One predecessor byte per tile. Direction order, queue order and
+    // termination at the 1,024th discovery must match older ABJF battles.
+    const STEPS: [(i16, i16); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
+    let width = usize::from(side);
+    let index = |p: Tile| usize::from(p.1) * width + usize::from(p.0);
+    let mut parent = vec![0u8; width * width];
+    let mut open = Vec::with_capacity(128);
+    open.push(start);
+    parent[index(start)] = 5;
+    let mut cursor = 0;
+    while cursor < open.len() {
+        let p = open[cursor];
+        cursor += 1;
         if p == end {
-            let mut back = vec![p];
             let mut at = p;
+            let mut back = vec![p];
             while at != start {
-                at = parent[&at];
+                let (dx, dy) = STEPS[usize::from(parent[index(at)] - 1)];
+                at = (at.0.checked_add_signed(-dx)?, at.1.checked_add_signed(-dy)?);
                 back.push(at);
             }
             back.reverse();
             return Some(back);
         }
-        if parent.len() >= 1024 {
+        if open.len() >= 1024 {
             break;
         }
-        for (dx, dy) in [(1i16, 0i16), (0, 1), (-1, 0), (0, -1)] {
+        for (k, (dx, dy)) in STEPS.into_iter().enumerate() {
             let (Some(x), Some(y)) = (p.0.checked_add_signed(dx), p.1.checked_add_signed(dy))
             else {
                 continue;
             };
             if x >= side
                 || y >= side
-                || parent.contains_key(&(x, y))
+                || parent[index((x, y))] != 0
                 || !terrain(x, y).is_some_and(|c| safe(&c, traits) && !c.is_pillar && c.ice_mu == 0)
             {
                 continue;
             }
-            parent.insert((x, y), p);
-            open.push_back((x, y));
+            parent[index((x, y))] = k as u8 + 1;
+            open.push((x, y));
         }
     }
     None
 }
+
+#[cfg(test)]
+#[path = "campaign_route_tests.rs"]
+mod route_tests;
 
 impl Councils {
     pub(super) fn hash(&self, mut mix: impl FnMut(u64)) {

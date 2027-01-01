@@ -6,6 +6,7 @@ mod follow;
 mod chart;
 pub(crate) mod bloom;
 pub(crate) mod countryside;
+pub(crate) mod figures;
 #[cfg(test)]
 mod proof;
 pub(crate) mod settlement;
@@ -931,8 +932,11 @@ fn phased_overlays_with_facing(
         let Some(&culture) = town_cultures.get(&unit.town) else {
             continue;
         };
+        let old = state
+            .previous_worker_tile(unit.id)
+            .unwrap_or((unit.x, unit.y));
         let frame = match culture {
-            _ if frontier => F::ALL[F::DawnCitizen as usize + 2 * culture as usize],
+            _ if frontier => figures::frame(state.lineage(unit.id), old.1.checked_sub(unit.y) == Some(1)),
             Culture::Dawnfolk => F::Human,
             Culture::Stonekin => F::Dwarf,
             Culture::Verdant => F::Elf,
@@ -940,9 +944,6 @@ fn phased_overlays_with_facing(
             Culture::Mycelial => F::Mycelite,
         };
         let id = (3u64 << 60) | u64::from(unit.id);
-        let old = state
-            .previous_worker_tile(unit.id)
-            .unwrap_or((unit.x, unit.y));
         let tick = state.tick();
         let from = crate::motion::MotionObservation {
             id,
@@ -966,9 +967,9 @@ fn phased_overlays_with_facing(
         } else { (0.,0.45) };
         overlays.push(StudioOverlay {
             frame,
-            motion: if frontier { Some(F::ALL[frame as usize + 1]) } else { frame.citizen_motion() },
+            motion: if frontier { None } else { frame.citizen_motion() },
             moving: pose.moving,
-            phase: pose.phase,
+            phase: if frontier && pose.moving { (progress.clamp(0., 1.) * 255.) as u8 } else { pose.phase },
             feet: [pose.feet[0] + lane, pose.feet[1] + depth],
             size_tiles: if let Some((_, command)) = orders {
                 let desired = if command { 39. } else { 31. };
@@ -977,7 +978,7 @@ fn phased_overlays_with_facing(
                 let size=0.56+0.095*((identity>>24)&7) as f32/7.;
                 window.map_or(size, |w| (9.0 / w.pitch).clamp(size, 0.99))
             } else { 0.90 },
-            facing_left: pose.facing_left,
+            facing_left: pose.facing_left || (frontier && old == (unit.x, unit.y) && lane > 0.),
             tint: if frontier && orders.is_none() {
                 [0.86+0.14*warmth,0.91+0.09*warmth,1.-0.19*warmth,1.]
             } else { [1.0;4] },
