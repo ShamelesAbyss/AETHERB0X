@@ -555,6 +555,213 @@ impl Pen {
             }
         }
     }
+    // Mask order follows the same compass as lanes. The edge profile melts
+    // consecutive banks into the inside of a rounded cove. Mid-channel texels
+    // are transparent, exposing the original motion and depth tint below.
+    fn bank(&mut self, mask: u32) {
+        for y in 0..32i32 {
+            for x in 0..32i32 {
+                let mut d = 64;
+                if mask == 0 {
+                    d = x + y + (x - y).abs() / 4;
+                } else {
+                    let edges = [y, 31 - x, 31 - y, x];
+                    for i in 0..4 {
+                        if mask & (1 << i) == 0 {
+                            continue;
+                        }
+                        let a = edges[i];
+                        let b = edges[(i + 1) % 4];
+                        let along = if i % 2 == 0 { x } else { y };
+                        let wobble = match along {
+                            4..=7 | 18..=23 => 1,
+                            10..=12 | 26..=27 => -1,
+                            _ => 0,
+                        };
+                        d = d.min(a - wobble);
+                        if mask & (1 << ((i + 1) % 4)) != 0 {
+                            d = d.min(a + b - 6);
+                        }
+                    }
+                }
+                let pebble = (x * 37 + y * 43 + x * y * 3) % 19;
+                let color = match d {
+                    ..=0 if pebble < 6 => 0x6e805b,
+                    ..=0 => 0x9f9965,
+                    1 if pebble < 6 => 0xf4d290,
+                    1 => 0xdfb276,
+                    2 => 0x88bd9f,
+                    3 if pebble % 5 != 0 => 0xeffdd7,
+                    3..=4 => 0x69e4d1,
+                    5 if pebble < 10 => 0x46c2c0,
+                    6 if pebble < 2 => 0xc0ffff,
+                    _ => continue,
+                };
+                self.dot(x, y, color)
+            }
+        }
+    }
+
+    fn swell(&mut self, k: F) {
+        for (d, y, w) in [(4, 10, 14i32), (12, 17, 15), (9, 23, 8)] {
+            for u in 0..w {
+                let fine = (u * 7 + y * 5) % 11;
+                if fine == 1 {
+                    continue;
+                }
+                let dx = if k == F::SwellB { (y % 3) - 1 } else { 0 };
+                let x = d + u + dx;
+                let v = y + (2 * u - w).abs() / 5 + dx;
+                let tint = if fine > 4 { 0xe5ffff } else { 0x85d8ef };
+                match k {
+                    F::CurrentSouth => {
+                        self.dot(x, v, tint);
+                        if fine > 6 {
+                            self.dot(x, v - 2, 0x358fbc);
+                        }
+                    }
+                    F::CurrentEast => {
+                        self.dot(v, x, tint);
+                        if fine > 6 {
+                            self.dot(v - 2, x, 0x358fbc);
+                        }
+                    }
+                    _ => {
+                        self.dot(x, v - 1, 0x429ac0);
+                        self.dot(x, v, tint);
+                        if fine > 6 {
+                            self.dot(x + 1, v + 1, 0xb3ffff);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn mountain(&mut self, k: F) {
+        let snowy = k == F::Glacier;
+        let fields: [(i32, i32, i32, i32); 3] = if k == F::Scree {
+            [(11, 7, 24, 12), (20, 8, 25, 16), (8, 6, 27, 8)]
+        } else if snowy {
+            [(20, 10, 23, 20), (11, 10, 26, 24), (21, 9, 27, 12)]
+        } else {
+            [(9, 8, 24, 16), (17, 11, 26, 24), (22, 8, 27, 14)]
+        };
+        for (x, w, base, h) in fields {
+            for j in 0..h {
+                let left = x - (w * j + j % 3) / h;
+                let right = (x + (w * j + j % 4) / h).min(30);
+                let spine = x - j / 6;
+                let y = base - h + j;
+                for i in left..=right {
+                    let fissure = (i * 13 + y * 7 + i * y) % 11;
+                    let snow =
+                        j < h / if snowy { 2 } else { 4 } + (2 * i + fissure) % 4 && k != F::Scree;
+                    let c = match (snow, i <= spine) {
+                        (true, true) => {
+                            if fissure < 4 {
+                                0xe6ebed
+                            } else {
+                                0xfff8dc
+                            }
+                        }
+                        (true, false) => {
+                            if fissure < 6 {
+                                0x9bb4d6
+                            } else {
+                                0xbad6ec
+                            }
+                        }
+                        (false, true) => {
+                            if i == left {
+                                0xe8cc9e
+                            } else if (i + j / 2) % 4 == 0 {
+                                0x857b79
+                            } else {
+                                0xb0a194
+                            }
+                        }
+                        (false, false) => {
+                            if (i - j / 3).rem_euclid(5) == 0 {
+                                0x414364
+                            } else if fissure < 6 {
+                                0x576184
+                            } else {
+                                0x697592
+                            }
+                        }
+                    };
+                    self.dot(i, y, c);
+                }
+                if j > h / 3 && j % 5 == 0 {
+                    self.line(spine, y, spine + 1, y + 1, 0x393858);
+                }
+            }
+        }
+    }
+
+    fn grove(&mut self, k: F) {
+        if k == F::FirGroup || k == F::Timberline {
+            for (x, base, h) in [(7, 24, 13), (24, 25, 17), (15, 27, 25)] {
+                self.line(x, base, x, base - 6, DARK);
+                for n in (0..h - 3).rev() {
+                    let y = base - h + n;
+                    let span = (1 + n / 3 - n % 4 / 2).clamp(0, 6);
+                    for j in -span..=span {
+                        let c = if k == F::Timberline && n % 5 < 2 {
+                            if j < 1 {
+                                0xfaf2dc
+                            } else {
+                                0x9bc4dc
+                            }
+                        } else if n % 4 == 3 {
+                            0x17354a
+                        } else if j > 0 {
+                            0x1f544f
+                        } else if n % 3 == 0 {
+                            0x9ab659
+                        } else {
+                            0x45865a
+                        };
+                        self.dot(x + j, y + j.abs() / 3, c);
+                    }
+                }
+            }
+            return;
+        }
+        let [dark, mid, lit, tip] = match k {
+            F::RedMaple => [0x5b2d4d, 0xac3441, 0xdf5949, 0xffb36a],
+            F::Mangrove => [0x143d49, 0x21675b, 0x44a569, 0x92e067],
+            _ => [0x183a3d, 0x2d6539, 0x76a646, 0xcae658],
+        };
+        for j in -2..=2i32 {
+            self.line(16 + j, 23, 16 + j * 4, 27 + j.abs() % 2, DARK);
+            self.line(16 + j, 24, 16 + 6 * j, 14 + j.abs(), BEAM);
+        }
+        for (x, y, r) in [
+            (8, 17, 6),
+            (23, 15, 7),
+            (15, 16, 7),
+            (8, 10, 7),
+            (22, 9, 6),
+            (16, 8, 7),
+        ] {
+            self.oval(x, y, r, r - 1, dark);
+            self.oval(x, y - 1, r - 1, r - 2, mid);
+            self.oval(x - 1, y - 2, r - 2, r - 3, lit);
+            self.line(x - 2, y - 4, x + 1, y - 4, tip);
+            for j in -3..=3 {
+                self.dot(
+                    x + j,
+                    y - (j * 3 + x) % 4,
+                    if j % 2 == 0 { mid } else { tip },
+                );
+                if k == F::Mangrove && j % 2 == 0 {
+                    self.line(x + j * 2, y, x + j * 2, y + 5 + (j + x) % 4, lit);
+                }
+            }
+        }
+    }
     fn accent(&mut self, k: F) {
         match k {
             F::SunStar => {
@@ -680,8 +887,14 @@ pub(crate) fn paint(k: F) -> ImageRgba {
         p.person(off / 2, off % 2 == 1);
     } else if (F::Lane1 as usize..=F::Lane15 as usize).contains(&i) {
         p.lane((i - F::Lane1 as usize + 1) as u32);
+    } else if (F::Bank1 as usize..=F::Bank15 as usize).contains(&i) {
+        p.bank((i - F::Bank1 as usize + 1) as u32);
     } else {
         match k {
+            F::FoamCorner => p.bank(0),
+            F::CurrentEast | F::CurrentSouth | F::SwellA | F::SwellB => p.swell(k),
+            F::Summit | F::Glacier | F::Scree => p.mountain(k),
+            F::Timberline | F::OldOak | F::FirGroup | F::Mangrove | F::RedMaple => p.grove(k),
             F::StonePad | F::TimberFrame | F::RoofFrame | F::Ruin | F::Citadel => p.site(k),
             F::Clinker => p.sail(),
             F::TimberWagon | F::StoneWagon => p.wagon(k),
@@ -702,7 +915,11 @@ mod tests {
         use eidolith_prometheus::png::encode_rgba_png;
         use std::io::Write;
         let folder = std::path::PathBuf::from(std::env::var_os("ASTRA_EVIDENCE").unwrap());
-        let mut out = ImageRgba::new(8 * 108, 9 * 108, [161, 188, 110, 255]);
+        let mut out = ImageRgba::new(
+            8 * 108,
+            (F::ALL.len() - F::DawnHall as usize).div_ceil(8) * 108,
+            [161, 188, 110, 255],
+        );
         for (i, &key) in F::ALL[F::DawnHall as usize..].iter().enumerate() {
             let image = paint(key);
             for y in 0..96 {
@@ -730,7 +947,7 @@ mod tests {
             let img = paint(key);
             let solid = img.data.chunks_exact(4).filter(|p| p[3] == 255).count();
             assert!(solid > 12 && solid < INNER * INNER, "{key:?} {solid}");
-            if !(F::Lane1 as usize..=F::Lane15 as usize).contains(&(key as usize)) {
+            if !key.edge_to_edge() {
                 for x in 0..INNER {
                     for (a, b) in [(x, 0), (0, x), (31, x), (x, 31)] {
                         assert_eq!(img.get(a, b)[3], 0, "{key:?} touches {a},{b}");

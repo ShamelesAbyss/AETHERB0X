@@ -222,6 +222,8 @@ pub(super) fn townscape(
 /// junction. Even opposite-oriented passages share exactly one tile sprite.
 #[derive(Default)]
 pub(crate) struct Streets {
+    pub plots: Vec<eidolith::lumen_aion::LumenQuadInstance>,
+    pub surface_phase: f32,
     pub ground: BTreeMap<Tile, (F, f32)>,
     pub roofs: BTreeSet<Tile>,
     pub gear: BTreeMap<u64, Gear>,

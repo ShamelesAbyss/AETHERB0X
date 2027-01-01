@@ -22,7 +22,8 @@ use eidolith_prometheus::{
 
 pub const INNER: usize = 32;
 pub const GUTTER: usize = 2;
-const COLUMNS: usize = 6;
+const CORE_COLUMNS: usize = 6;
+const COLUMNS: usize = CORE_COLUMNS + 1;
 const ROWS: usize = (StudioFrame::ALL.len() + COLUMNS - 1) / COLUMNS;
 const CELL: usize = INNER + 2 * GUTTER;
 
@@ -198,6 +199,34 @@ pub enum StudioFrame {
     Bloom,
     DuneGrass,
     Ripple,
+    Bank1,
+    Bank2,
+    Bank3,
+    Bank4,
+    Bank5,
+    Bank6,
+    Bank7,
+    Bank8,
+    Bank9,
+    Bank10,
+    Bank11,
+    Bank12,
+    Bank13,
+    Bank14,
+    Bank15,
+    FoamCorner,
+    CurrentEast,
+    CurrentSouth,
+    SwellA,
+    SwellB,
+    Summit,
+    Glacier,
+    Scree,
+    Timberline,
+    OldOak,
+    FirGroup,
+    Mangrove,
+    RedMaple,
 }
 
 const NAMES: &[&str] = &[
@@ -369,6 +398,34 @@ const NAMES: &[&str] = &[
     "bloom",
     "dune_grass",
     "ripple",
+    "bank1",
+    "bank2",
+    "bank3",
+    "bank4",
+    "bank5",
+    "bank6",
+    "bank7",
+    "bank8",
+    "bank9",
+    "bank10",
+    "bank11",
+    "bank12",
+    "bank13",
+    "bank14",
+    "bank15",
+    "foam_corner",
+    "current_east",
+    "current_south",
+    "swell_a",
+    "swell_b",
+    "summit",
+    "glacier",
+    "scree",
+    "timberline",
+    "old_oak",
+    "fir_group",
+    "mangrove",
+    "red_maple",
 ];
 
 /// Four-frame procedural animation set (2 idle + 2 locomotion frames) sharing one
@@ -382,7 +439,7 @@ pub struct LivingFrames {
 }
 
 impl StudioFrame {
-    pub const ALL: [Self; 168] = [
+    pub const ALL: [Self; 196] = [
         Self::DeepWater,
         Self::Shallows,
         Self::Sand,
@@ -551,7 +608,40 @@ impl StudioFrame {
         Self::Bloom,
         Self::DuneGrass,
         Self::Ripple,
+        Self::Bank1,
+        Self::Bank2,
+        Self::Bank3,
+        Self::Bank4,
+        Self::Bank5,
+        Self::Bank6,
+        Self::Bank7,
+        Self::Bank8,
+        Self::Bank9,
+        Self::Bank10,
+        Self::Bank11,
+        Self::Bank12,
+        Self::Bank13,
+        Self::Bank14,
+        Self::Bank15,
+        Self::FoamCorner,
+        Self::CurrentEast,
+        Self::CurrentSouth,
+        Self::SwellA,
+        Self::SwellB,
+        Self::Summit,
+        Self::Glacier,
+        Self::Scree,
+        Self::Timberline,
+        Self::OldOak,
+        Self::FirGroup,
+        Self::Mangrove,
+        Self::RedMaple,
     ];
+
+    pub(crate) fn edge_to_edge(self)->bool{
+        (Self::Lane1 as usize..=Self::Lane15 as usize).contains(&(self as usize))
+            || (Self::Bank1 as usize..=Self::FoamCorner as usize).contains(&(self as usize))
+    }
 
     /// A fixed-camera passing/contact pose paired to the existing rest sprite.
     /// Callers select motion only for a real live worker move.
@@ -844,8 +934,7 @@ impl StudioAtlas {
                 return Err(StudioError::Frame(key.name().to_owned()));
             }
             if i >= StudioFrame::Oak as usize {
-                let lane = (StudioFrame::Lane1 as usize..=StudioFrame::Lane15 as usize).contains(&i);
-                if !lane && (0..INNER).any(|u| {
+                if !key.edge_to_edge() && (0..INNER).any(|u| {
                     sprite.get(u, 0)[3] > 0
                         || sprite.get(u, INNER - 1)[3] > 0
                         || sprite.get(0, u)[3] > 0
@@ -896,7 +985,7 @@ impl StudioAtlas {
             {
                 return Err(StudioError::Frame(format!("{} alpha", key.name())));
             }
-            frames.push(AtlasFrame {
+            frames.push((Self::slot(key), AtlasFrame {
                 name: key.name().to_owned(),
                 clip: key.name().to_owned(),
                 frame_index: 0,
@@ -906,8 +995,10 @@ impl StudioAtlas {
                 duration_ms: 0,
                 anchors: Vec::new(),
                 image: sprite,
-            });
+            }));
         }
+        frames.sort_unstable_by_key(|(slot,_)|*slot);
+        let frames:Vec<_>=frames.into_iter().map(|(_,f)|f).collect();
         let (mut image, manifest) = pack_atlas(&frames, COLUMNS, GUTTER);
         // ICONOGRAPH extrudes four edges by design. Complete the corner guards
         // for bilinear filtering here, then validate all guards and frame bytes.
@@ -931,8 +1022,18 @@ impl StudioAtlas {
         atlas.validate()?;
         Ok(atlas)
     }
-    pub const fn frame_rect(key: StudioFrame) -> [usize; 4] {
+    // A seventh column keeps every established 6 × 28 pixel slot in place.
+    // Logical frame IDs, pivots and source recipes remain append-only.
+    const fn slot(key:StudioFrame)->usize{
         let i = key as usize;
+        if i < StudioFrame::Bank1 as usize {
+            i/CORE_COLUMNS*COLUMNS + i%CORE_COLUMNS
+        }else{
+            (i-StudioFrame::Bank1 as usize)*COLUMNS+CORE_COLUMNS
+        }
+    }
+    pub const fn frame_rect(key: StudioFrame) -> [usize; 4] {
+        let i = Self::slot(key);
         [
             i % COLUMNS * CELL + GUTTER,
             i / COLUMNS * CELL + GUTTER,
@@ -2496,7 +2597,7 @@ mod tests {
     #[test]
     fn calamity_frames_are_distinct_and_preserve_the_fixed_atlas() {
         let a = StudioAtlas::bake(52).unwrap();
-        assert_eq!((a.image.width, a.image.height), (216, 1008));
+        assert_eq!((a.image.width, a.image.height), (252, 1008));
         let frames = [
             StudioFrame::Cindercoil,
             StudioFrame::Flintskitter,
@@ -2528,7 +2629,7 @@ mod tests {
     #[test]
     fn exotic_pairs_append_without_reindexing_and_have_distinct_silhouettes() {
         let a = StudioAtlas::bake(52).unwrap();
-        assert_eq!((a.image.width, a.image.height), (216, 1008));
+        assert_eq!((a.image.width, a.image.height), (252, 1008));
         assert_eq!(a.rect(StudioFrame::CalamityGlint), [182, 182, 32, 32]);
         let mask = |k| {
             let [x, y, w, h] = a.rect(k);
@@ -2701,7 +2802,7 @@ mod tests {
     #[test]
     fn living_bestiary_frames_have_distinct_silhouettes_motion_and_life_stages() {
         let atlas = StudioAtlas::bake(6209).unwrap();
-        assert_eq!(StudioFrame::ALL.len(), 168);
+        assert_eq!(StudioFrame::ALL.len(), 196);
         assert!(atlas.image.width <= 1024 && atlas.image.height <= 1024);
         let mask = |key| {
             let [x, y, w, h] = atlas.rect(key);
