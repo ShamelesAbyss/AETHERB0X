@@ -2,37 +2,27 @@
 
 A standalone, original god-sandbox prototype on EIDOLITH v0.8.0 ETHELIA. This checkout adds only the opt-in app. No existing engine workspaces, native targets, save codecs or release tags are changed.
 
-## Android v0.2.1: World Creation Fix
+## Android v0.3.0: Living Worlds
 
-The signed ARM64 release requires Android 8.0 (API 26) or newer and Vulkan.
-Get it from the [v0.2.1 release on GitHub](https://github.com/ShamelesAbyss/AETHERB0X/releases/tag/v0.2.1).
+Build 4 is the ARM64 release for Android 8.0 (API 26) or newer with Vulkan.
+See the [GitHub release](https://github.com/ShamelesAbyss/AETHERB0X/releases/tag/v0.3.0)
+and [full notes](RELEASE_NOTES_v0.3.0.md). The EIDOLITH v0.8.0 ETHELIA pin is unchanged.
 
-Choose **World → New World → Create** to start a normal playable world. Tap
-**World** to fit the entire map, pinch to zoom in, and tap **Play** to advance
-the simulation. **World** also offers portable world backups. Import adds a
-separate slot and never opens or replaces your current world.
+Choose **World → New World → Create** for a normal world. Tap **World** to
+fit it, pinch to zoom, and tap **Play** to advance. The **Life** tools place
+creatures on suitable ground: Shale Step makes rock for Crystal Grazers,
+and Cinderwash prepares hot, dry rocks for Cinder Shells. Rooted Sprouts
+can mature into Walking Groves with **Awaken Grove** when eligible.
 
-See [the v0.2.1 fix notes](RELEASE_NOTES_v0.2.1.md) and
-[the Living Kingdoms notes](RELEASE_NOTES_v0.2.0.md) for release details.
+Drag Rain or Snow to aim a front. Zoom in to see structures progress from
+foundation to roof, damaged forts, and supplies after real harbor deliveries.
+Game effects remain audible over the optional live score.
 
-## Development checkpoint (not in v0.2.1)
-
-- Drag **Rain** or **Snow** to preview and steer a weather front before casting.
-- **Walking Grove** in **Life** places a mobile mature woodland organism.
-  **Rooted Sprout** places its stationary dormant form. While paused, **Awaken
-  Grove** can mature an eligible rooted sprout in place, using 40 vegetation.
-  Only a successful awakening changes that world's save journal to ABJ9.
-- Paid houses show their foundation, frame, and roof in progress up close.
-  Forts visibly crack as they lose health.
-- Drag with **Inspect** to pan even when Brush drag is enabled.
-  **Menu → Sound level** changes game volume without changing Android media volume.
-
-The 1,000-tick deterministic terrain replay, 10 civilization integration
-tests, and 9 god-tool integration tests passed on the host. The Android host
-qualifies all six standard presets for creation and exact save/reopen. These
-checks do not establish Fold performance. Component-level save experiments
-are not yet a live long-session save format, and playable 256×256 worlds
-are not yet qualified.
+Existing portable backups stay separate from the current slot on import.
+Successful grove awakening uses ABJ9; older builds cannot necessarily reopen
+those newly saved worlds. This version does not raise the map-size or live
+replay limits. See [the previous world-creation fix](RELEASE_NOTES_v0.2.1.md)
+and [qualification ledger](AETHERBOX_HANDOFF.md) for scope and evidence.
 
 ## Run the internal qualification checkpoint
 

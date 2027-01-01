@@ -1,4 +1,4 @@
-# AETHERB0X qualification ledger (internal, not released)
+# AETHERB0X qualification ledger
 
 EIDOLITH input: immutable v0.8.0 ETHELIA, `e35589df9d6f43b42ec987c7b088bde65bf0afd4`.
 The application lives under this opt-in directory; existing engine sources,
@@ -15,9 +15,9 @@ modules; it is distinct from the stock Android SDK archive.
 | 5 • Audio/reporting | Original procedural SONORA and trust-weighted Ethelia audio; actual cues are generated from accepted world events; CPU PNG output verified independently; bounded read-only ORACLE reports with honest missing values. | Physical-device playback and graceful long sustained use on-device. |
 | 6 • Integrated verification | Six upstream crate default test suites previously passed (297 tests); stock ARM64 archive binaries verified no 3D/Prometheus/ETHELIA symbols; app tests and independent replay; arm64 package static checks (JDK/NDK/AAPT2/16 KiB). | A single exact-source pass of all mandatory gates plus final live device proof, distribution/signing, and a qualified release. |
 
-## Current post-release checkpoint
+## Post-v0.2.1 development evidence
 
-The development branch is separate from the published v0.2.1 Android APK.
+This ledger includes both v0.3.0 gameplay changes and detached, non-shipping proofs.
 Verification includes software Vulkan and host tests, not an on-device Fold run. App all-target Cargo
 check and strict all-target Clippy passed; Clippy also passed with the private
 durable preview feature enabled. The full workspace test matrix is still open.
