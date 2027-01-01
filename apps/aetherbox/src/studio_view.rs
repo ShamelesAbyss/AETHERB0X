@@ -719,7 +719,8 @@ pub(crate) fn build_studio_frame_with_relief(
             break;
         }
     }
-    if sprites.len() > quota {
+    let all_admitted = sprites.len() <= quota;
+    if !all_admitted {
         // Never spend the whole allowance on the first settlement. Preserve
         // halls and active voyages, then decimate ordinary offers by stable ID.
         sprites.select_nth_unstable_by_key(quota, |&(_, id, _)| {
@@ -784,7 +785,7 @@ pub(crate) fn build_studio_frame_with_relief(
         }
     }
     // Fund both layers only from spare slots, after people and their shadows.
-    let garden = match (detail.garden, detail.streets) {
+    let garden = match (detail.garden.as_ref(), detail.streets) {
         (Some(garden), Some(streets)) if stride == 1 && detail.relief => {
             let spare = 12_550usize.saturating_sub(ground.len() + flora.len() + sprites.len());
             garden.draw(streets, [left, top, right, bottom], spare, &mut crowns, |x, y| grid.get(x, y))
@@ -858,6 +859,12 @@ pub(crate) fn build_studio_frame_with_relief(
     }
     // Standards rise above the marching ranks, including the next row.
     ground.extend(standards);
+    // Only when both residents survived clipping and the actor quota.
+    if all_admitted && stride == 1 && detail.relief {
+        if let Some(garden) = detail.garden {
+            garden.greet(|id| dressed.get(&id).map(|(actor, _)| *actor), &mut ground);
+        }
+    }
     ground
 }
 

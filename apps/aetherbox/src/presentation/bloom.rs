@@ -13,6 +13,7 @@ use eidolith::{entropy::EntropyCell, lumen_aion::LumenQuadInstance as Quad};
 use std::f32::consts::TAU;
 
 mod everbloom;
+mod greeting;
 use everbloom::Crown;
 
 const LIMIT: usize = 360;
@@ -240,7 +241,7 @@ impl<'a> Garden<'a> {
     }
 
     pub(crate) fn draw(
-        self,
+        &self,
         streets: &Streets,
         [l, t, r, b]: [u16; 4],
         spare: usize,
