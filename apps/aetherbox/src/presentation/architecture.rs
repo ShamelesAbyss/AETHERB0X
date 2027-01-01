@@ -47,11 +47,31 @@ pub(super) fn climate(c: Option<EntropyCell>, style: u32, occupied: bool) -> [f3
     tint
 }
 
-pub(crate) fn paving(frame: F, alpha: f32, cell: Option<EntropyCell>) -> [f32; 4] {
+// Local limewash and tile glaze come from the founding site. A change of
+// sovereign does not repaint existing houses or move a chimney.
+pub(super) fn regional(mut tint: [f32; 4], origin: u32) -> [f32; 4] {
+    let glaze = match origin & 3 {
+        0 => [1., 0.94, 0.83],
+        1 => [0.84, 0.94, 1.],
+        2 => [1., 0.85, 0.94],
+        _ => [0.92, 1., 0.91],
+    };
+    for (channel, scale) in tint.iter_mut().zip(glaze) {
+        *channel *= scale;
+    }
+    tint
+}
+
+pub(crate) fn paving(
+    frame: F,
+    alpha: f32,
+    cell: Option<EntropyCell>,
+    culture: Option<Culture>,
+) -> [f32; 4] {
     if !(F::Lane1 as usize..=F::Lane15 as usize).contains(&(frame as usize)) {
         return [1., 1., 1., alpha];
     }
-    match cell {
+    let mut color = match cell {
         Some(c) if c.water_mu > 0 || c.soil_moisture_mu >= 160 => [0.72, 0.81, 0.9, alpha],
         Some(c)
             if matches!(
@@ -63,7 +83,20 @@ pub(crate) fn paving(frame: F, alpha: f32, cell: Option<EntropyCell>) -> [f32; 4
         }
         Some(c) if c.material == EntropyMaterial::Sand => [1., 0.94, 0.8, alpha],
         _ => [1., 1., 1., alpha],
+    };
+    // Lane stone retains its wetness, wear and exact traffic connections.
+    let surface = match culture {
+        Some(Culture::Dawnfolk) => [1., 0.92, 0.74],
+        Some(Culture::Stonekin) => [0.57, 0.85, 1.],
+        Some(Culture::Verdant) => [0.56, 1., 0.79],
+        Some(Culture::Emberborn) => [0.93, 0.58, 0.48],
+        Some(Culture::Mycelial) => [0.94, 0.71, 1.],
+        None => return color,
+    };
+    for (channel, scale) in color.iter_mut().zip(surface) {
+        *channel *= scale;
     }
+    color
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -128,12 +161,30 @@ impl Detail {
                 fortified,
             } => {
                 if fortified {
-                    // The shared stone bastions frame the town's own cupola.
-                    add(frame(culture, 0), [8., 0., 24., 15.], [9., -4., 23., 10.]);
+                    // Keep the actual keep, with enough of the founding
+                    // roofline to see its spires, horns or stepped stone.
+                    let crest = match culture {
+                        Culture::Dawnfolk => [8., 0., 24., 15.],
+                        Culture::Stonekin => [3., 1., 29., 14.],
+                        Culture::Verdant => [1., 0., 31., 14.],
+                        Culture::Emberborn => [2., 0., 30., 18.],
+                        Culture::Mycelial => [3., 1., 29., 15.],
+                    };
+                    add(frame(culture, 0), crest, [7., -4., 25., 10.]);
                 } else if stage != SettlementStage::Camp {
-                    add(frame(culture, 2), [5., 3., 24., 19.], [-1., 13., 12., 24.]);
+                    // A porch on one side of a hamlet hall, a second gallery
+                    // on the upper floor of a town. No additional building.
+                    let wing = match culture {
+                        Culture::Dawnfolk | Culture::Stonekin | Culture::Verdant => 3,
+                        Culture::Emberborn | Culture::Mycelial => 2,
+                    };
+                    add(
+                        frame(culture, wing),
+                        [1., 1., 31., 23.],
+                        [0., 13., 13., 24.],
+                    );
                     if stage == SettlementStage::Town {
-                        add(frame(culture, 2), [5., 1., 27., 19.], [18., 0., 31., 12.]);
+                        add(frame(culture, 1), [2., 5., 30., 20.], [19., 4., 32., 13.]);
                     }
                 }
                 let x = match tier {
@@ -199,6 +250,56 @@ mod tests {
         presentation::woodcut,
         Preset,
     };
+
+    #[test]
+    fn each_culture_has_a_distinct_roof_at_half_size_without_colour() {
+        for pose in 0..4 {
+            let mut profiles = std::collections::BTreeSet::new();
+            for c in 0..5 {
+                let key = F::ALL[F::DawnHall as usize + 4 * c + pose];
+                let image = woodcut::paint(key);
+                // Match nearest sampling at each of the possible phases.
+                for dy in 0..2 {
+                    for dx in 0..2 {
+                        let mut mask = [0u16; 16];
+                        for (y, bits) in mask.iter_mut().enumerate() {
+                            for x in 0..16 {
+                                if image.get(2 * x + dx, 2 * y + dy)[3] != 0 {
+                                    *bits |= 1 << x;
+                                }
+                            }
+                        }
+                        assert!(
+                            profiles.insert((dx, dy, mask)),
+                            "same silhouette for {key:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn regional_materials_preserve_wear_and_never_recolour_crops() {
+        let mut pavers = std::collections::BTreeSet::new();
+        for culture in [
+            Culture::Dawnfolk,
+            Culture::Stonekin,
+            Culture::Verdant,
+            Culture::Emberborn,
+            Culture::Mycelial,
+        ] {
+            let color = paving(F::Lane1, 0.43, None, Some(culture));
+            assert_eq!(color[3], 0.43);
+            assert!(pavers.insert(color.map(f32::to_bits)));
+            assert_eq!(paving(F::Barley, 1., None, Some(culture)), [1.; 4]);
+        }
+        assert_eq!(paving(F::Lane1, 0.43, None, None), [1., 1., 1., 0.43]);
+        let finishes: std::collections::BTreeSet<_> = (0..4)
+            .map(|offset| regional([1.; 4], offset).map(f32::to_bits))
+            .collect();
+        assert_eq!(finishes.len(), 4);
+    }
 
     #[test]
     fn real_deliveries_and_paid_hall_upgrades_gate_the_artwork() {
