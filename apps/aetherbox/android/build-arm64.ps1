@@ -29,7 +29,11 @@ if(!(& "$ndk/llvm-readelf.exe" -h $native | Select-String 'Machine:\s+AArch64'))
 $loads
 "JNI exports verified $($exports.Count)"
 $javaFiles=@(Get-ChildItem -LiteralPath "$app/src" -Recurse -Filter '*.java' | Sort-Object FullName | Select-Object -ExpandProperty FullName)
-& javac -encoding UTF-8 -proc:none -source 8 -target 8 '-Xlint:-options' -classpath $platform -d "$Out/classes" @javaFiles
+& javac -encoding UTF-8 -proc:none -source 8 -target 8 '-Xlint:-options' -classpath $platform -h "$Out/jni" -d "$Out/classes" @javaFiles
+$header=Get-Content -Raw -LiteralPath "$Out/jni/com_shamelessabyss_aetherbox_WorldActivity.h"
+$declared=@([regex]::Matches($header,'Java_com_shamelessabyss_aetherbox_WorldActivity_\w+') | ForEach-Object { $_.Value })
+$linked=@($exports | ForEach-Object { ($_.Trim() -split '\s+')[-1] })
+if(Compare-Object -CaseSensitive -ReferenceObject $declared -DifferenceObject $linked){throw 'Java and JNI method names differ'}
 $classes=@(Get-ChildItem -LiteralPath "$Out/classes" -Recurse -Filter '*.class' | Sort-Object FullName | Select-Object -ExpandProperty FullName)
 & java -cp "$bt/lib/d8.jar" com.android.tools.r8.D8 --release --min-api 26 --lib $platform --output "$Out/dex" @classes
 & "$bt/aapt2.exe" compile --dir "$app/res" -o "$Out/resources.zip"

@@ -33,7 +33,7 @@ cargo build --manifest-path "$here/rust/Cargo.toml" --offline --locked --target 
   -landroid -lvulkan -llog -o "$out/libaetherbox_android.so"
 mapfile -d '' sources < <(find "$here/src" -type f -name '*.java' -print0)
 "$JAVA_HOME/bin/javac" -encoding UTF-8 -proc:none -source 8 -target 8 -Xlint:-options \
-  -classpath "$platform" -d "$out/classes" "${sources[@]}"
+  -classpath "$platform" -h "$out/jni" -d "$out/classes" "${sources[@]}"
 mapfile -d '' classes < <(find "$out/classes" -type f -name '*.class' -print0)
 "$JAVA_HOME/bin/java" -cp "$ANDROID_SDK_ROOT/build-tools/$ver/lib/d8.jar" com.android.tools.r8.D8 \
   --release --min-api 26 --lib "$platform" --output "$out/dex" "${classes[@]}"
@@ -41,6 +41,11 @@ mapfile -d '' classes < <(find "$out/classes" -type f -name '*.class' -print0)
 exports=$("$tools/llvm-nm" --dynamic --defined-only "$out/libaetherbox_android.so" | grep ' Java_com_shamelessabyss_aetherbox_')
 printf '%s\n' "$exports"
 [[ $(printf '%s\n' "$exports" | wc -l) -eq 31 ]] || { echo "Unexpected AETHERB0X JNI export count (expected 31)" >&2; exit 1; }
+# Compare the entire Java contract. An old, unused export can mask a missing new one.
+header="$out/jni/com_shamelessabyss_aetherbox_WorldActivity.h"
+grep -o 'Java_com_shamelessabyss_aetherbox_WorldActivity_[[:alnum:]_]*' "$header" | LC_ALL=C sort > "$out/jni/expected.txt"
+awk '{print $NF}' <<< "$exports" | LC_ALL=C sort > "$out/jni/actual.txt"
+diff -u "$out/jni/expected.txt" "$out/jni/actual.txt"
 grep -q '_WorldActivity_inspectorReport$' <<< "$exports"
 grep -q '_WorldActivity_surveyReport$' <<< "$exports"
 grep -q '_WorldActivity_specimenStudio$' <<< "$exports"

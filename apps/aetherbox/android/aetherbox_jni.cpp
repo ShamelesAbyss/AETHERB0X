@@ -12,7 +12,6 @@
 
 extern "C" {
 struct AppWorld;
-bool ab_android_preview(uint64_t,uint32_t,uint32_t,uint32_t*,size_t);
 AppWorld* ab_android_create(uint64_t seed,uint32_t preset,bool ecology);
 size_t ab_android_forge_preview(uint64_t seed,uint32_t preset,uint32_t side,uint8_t* data,size_t cap);
 AppWorld* ab_android_create_sized(uint64_t seed,uint32_t preset,bool ecology,uint32_t side);
@@ -133,18 +132,6 @@ extern "C" JNIEXPORT jbyteArray JNICALL APP(forgePreview)(JNIEnv* env,jclass,jlo
         auto out=env->NewByteArray(static_cast<jsize>(n));
         if(!out)return nullptr;
         env->SetByteArrayRegion(out,0,static_cast<jsize>(n),reinterpret_cast<const jbyte*>(data.data()));
-        return env->ExceptionCheck()?nullptr:out;
-    } catch (...) {return nullptr;}
-}
-
-extern "C" JNIEXPORT jintArray JNICALL APP(terrainPreview)(JNIEnv* env,jclass,jlong seed,jint index,jint side) {
-    if(index<0 || index>6 || (side!=64 && side!=96 && side!=128 && side!=256))return nullptr;
-    try {
-        std::vector<uint32_t> pixels(side*side);
-        if(!ab_android_preview(static_cast<uint64_t>(seed),index,side,pixels.data(),pixels.size()))return nullptr;
-        auto out=env->NewIntArray(side*side);
-        if(!out)return nullptr;
-        env->SetIntArrayRegion(out,0,side*side,reinterpret_cast<const jint*>(pixels.data()));
         return env->ExceptionCheck()?nullptr:out;
     } catch (...) {return nullptr;}
 }
