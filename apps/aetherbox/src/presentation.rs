@@ -703,7 +703,6 @@ fn append_banners(
             flags: 0,
         });
     };
-    use crate::civilizations::Culture;
     for town in civ.towns().iter().filter(|t| t.residents > 0) {
         let capital = state.capital_of(town.id);
         let united = frontier && state.realm_size(town.id) > 1;
@@ -714,13 +713,7 @@ fn append_banners(
             // Shared heraldry crosses culture boundaries without repainting
             // houses or residents. Only the actual capital carries the crown.
             settlement::heraldry(capital)
-        } else { match town.culture {
-            Culture::Dawnfolk => [0.94, 0.66, 0.29],
-            Culture::Stonekin => [0.36, 0.70, 0.87],
-            Culture::Verdant => [0.30, 0.78, 0.42],
-            Culture::Emberborn => [0.84, 0.32, 0.25],
-            Culture::Mycelial => [0.71, 0.48, 0.89],
-        }};
+        } else { settlement::colors(town.culture) };
         let period = ((state.tick() + u64::from(town.id) * 13) % 16) as f32 + progress;
         let swing = 1.0 - (period * 0.125 - 1.0).abs();
         let x = origin[0] + (f32::from(town.x) + 0.86) * pitch;

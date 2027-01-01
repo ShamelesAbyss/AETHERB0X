@@ -2,7 +2,7 @@
 //! Top-down frontier projection. Every roof, field and street depends on a
 //! current simulation record. No inference from town radius or population.
 use crate::{
-    civilizations::{BuildStage, Cargo, CivicBuilding, CivicBuildingKind, Culture},
+    civilizations::{BuildStage, Cargo, CivicBuilding, CivicBuildingKind, CivicRole, Culture, Job},
     studio::StudioFrame as F,
     studio_view::StudioOverlay,
     view::Camera,
@@ -11,6 +11,16 @@ use crate::{
 use std::collections::{BTreeMap, BTreeSet};
 
 type Tile = (u16, u16);
+pub(super) fn colors(culture: Culture) -> [f32; 3] {
+    match culture {
+        Culture::Dawnfolk => [0.94, 0.66, 0.29],
+        Culture::Stonekin => [0.36, 0.70, 0.87],
+        Culture::Verdant => [0.30, 0.78, 0.42],
+        Culture::Emberborn => [0.84, 0.32, 0.25],
+        Culture::Mycelial => [0.71, 0.48, 0.89],
+    }
+}
+
 pub(super) fn heraldry(capital: u32) -> [f32; 3] {
     [
         [0.99, 0.25, 0.32],
@@ -28,11 +38,13 @@ pub(super) fn heraldry(capital: u32) -> [f32; 3] {
 #[derive(Clone, Copy)]
 pub(crate) enum Gear {
     Infantry { commander: bool, colors: [f32; 3] },
+    Parcel { goods: F, crop: [f32; 4] },
 }
 
 impl Gear {
     pub(crate) fn layers(self, actor: StudioOverlay) -> [Option<StudioOverlay>; 2] {
         match self {
+            Gear::Parcel { .. } => [None, None],
             Gear::Infantry {
                 commander,
                 colors: [r, g, b],
@@ -119,12 +131,6 @@ pub(super) fn townscape(
         .iter()
         .map(|t| (t.id, (t.culture, civ.is_fortified(t.id))))
         .collect();
-    let inhabited: BTreeSet<_> = civ
-        .workers()
-        .iter()
-        .filter(|w| w.hp > 0)
-        .map(|w| w.town)
-        .collect();
     let pitch = window.map_or(32., |w| w.pitch);
     for &site in civ.buildings() {
         if window.is_some_and(|w| !w.sees(site.x, site.y)) {
@@ -133,7 +139,7 @@ pub(super) fn townscape(
         let Some(&(culture, fort)) = towns.get(&site.town) else {
             continue;
         };
-        let occupied = inhabited.contains(&site.town);
+        let occupied = civ.population(site.town) > 0;
         let hall = site.kind == CivicBuildingKind::Hall;
         let h = hash(site.x, site.y);
         let frame = roof(site, culture, occupied, fort);
@@ -247,6 +253,16 @@ impl Streets {
         let window = Window::new(camera, pane);
         let civ = state.civilizations();
         for army in civ.campaigns() {
+            let Some(origin) = civ.towns().iter().find(|t| t.id == army.origin) else {
+                continue;
+            };
+            // The ruler is a worker. The army flies the same town or realm
+            // colors as its hall, irrespective of who now occupies the throne.
+            let colors = if state.realm_size(origin.id) > 1 {
+                heraldry(state.capital_of(origin.id))
+            } else {
+                colors(origin.culture)
+            };
             for &worker in &army.roster {
                 let Some((target, commander)) = civ.campaign_role(worker) else {
                     continue;
@@ -254,10 +270,7 @@ impl Streets {
                 if target == army.target {
                     streets.gear.insert(
                         (3u64 << 60) | u64::from(worker),
-                        Gear::Infantry {
-                            commander,
-                            colors: heraldry(army.ruler),
-                        },
+                        Gear::Infantry { commander, colors },
                     );
                 }
             }
@@ -268,6 +281,30 @@ impl Streets {
                 .filter(|s| window.sees(s.x, s.y))
                 .map(|s| (s.x, s.y)),
         );
+        // Crop the carried good from its existing atlas art. A worker with an
+        // assigned gathering trip has no payload until delivery actually starts.
+        if window.pitch >= 16. {
+            for w in civ
+                .workers()
+                .iter()
+                .filter(|w| w.hp > 0 && window.sees(w.x, w.y))
+            {
+                let Some(task) = civ.task(w.id) else { continue };
+                if task.role != CivicRole::Deliver || task.units == 0 {
+                    continue;
+                }
+                let (goods, crop) = match task.job {
+                    Job::Forage => (F::Barley, [6., 3., 23., 13.]),
+                    Job::Quarry => (F::StoneWagon, [3., 6., 23., 16.]),
+                    Job::Fell => (F::TimberWagon, [3., 7., 23., 16.]),
+                    _ => continue,
+                };
+                streets
+                    .gear
+                    .entry((3u64 << 60) | u64::from(w.id))
+                    .or_insert(Gear::Parcel { goods, crop });
+            }
+        }
         if window.pitch < 3.5 {
             return streets;
         }
