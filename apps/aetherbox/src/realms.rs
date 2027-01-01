@@ -171,6 +171,8 @@ impl World {
                         self.protector_of(a) == Some(b) || self.protector_of(b) == Some(a)
                     } else {
                         self.civilizations.accord(a, b) == Some(Accord::Alliance)
+                            && (!self.independent_civilizations()
+                                || self.founding_house(a) == self.founding_house(b))
                     };
                     if joined {
                         unseen.remove(&b);
@@ -306,7 +308,7 @@ impl World {
                 {
                     return;
                 }
-                if a.culture == p.culture
+                if self.civilizations.can_resettle(a, *p)
                     && a.residents > p.residents.saturating_add(3)
                     && self.launch_voyage(a.id, p.id).is_ok()
                 {
@@ -342,12 +344,12 @@ impl World {
             .count()
             >= 2;
         if pact == Some(Accord::None)
-            && (trading || a.culture == b.culture)
+            && (trading || self.civilizations.same_house(a, b))
             && a.food >= reserve
             && b.food >= 2 * u16::from(b.residents)
             && self.protector_of(a.id).is_none()
             && self.protector_of(b.id).is_none()
-            && (a.culture == b.culture || rel == Some(Relation::Trade))
+            && (self.civilizations.same_house(a, b) || rel == Some(Relation::Trade))
         {
             let _ = self.decree(a.id, b.id, Decree::Alliance);
         }
@@ -378,7 +380,7 @@ impl World {
                 _ => {}
             }
         }
-        if a.culture == b.culture && a.residents > b.residents.saturating_add(2) {
+        if self.civilizations.can_resettle(a, b) && a.residents > b.residents.saturating_add(2) {
             let _ = self.launch_voyage(a.id, b.id);
         }
     }

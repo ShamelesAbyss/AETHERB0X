@@ -14,6 +14,7 @@ mod wire;
 pub(crate) use wire::{fields, variants, Reader, Wire};
 
 const MAGIC: &[u8; 4] = b"PCV1";
+const DOMINION: &[u8; 4] = b"PCV2";
 const MAX_BYTES: usize = 128 * 1024 * 1024;
 const MAX_BRAIN: usize = 256;
 
@@ -141,7 +142,7 @@ macro_rules! civic_body {
     ($($field:ident),+ $(,)?) => {
         impl Civilizations {
             pub(crate) fn freeze_frontier(&self) -> Option<Vec<u8>> {
-                let Self {seed, side, tick, ruleset, templates, cortex, memory, flight, $($field),+} = self;
+                let Self {seed, side, tick, ruleset, templates, cortex, memory, flight, heritage, $($field),+} = self;
                 if *ruleset != crate::Ruleset::V020 || !self.is_frontier()
                     || !matches!(side,64 | 96 | 128 | 256)
                     || templates.iter().any(Option::is_none)
@@ -149,13 +150,17 @@ macro_rules! civic_body {
                     || self.flight_history.rows().next_back().copied() != flight.latest()
                 { return None; }
                 let mut out = Vec::new();
-                out.extend_from_slice(MAGIC);
+                out.extend_from_slice(if heritage.is_some() { DOMINION } else { MAGIC });
                 seed.put(&mut out);
                 side.put(&mut out);
                 tick.put(&mut out);
                 self.state_hash().put(&mut out);
                 flight.total_recorded().put(&mut out);
                 $($field.put(&mut out);)+
+                if let Some(h) = heritage {
+                    h.validate(self, *tick)?;
+                    h.put(&mut out);
+                }
                 let memories = encode_memory_store(memory).ok()?;
                 put_blob(&mut out, &memories)?;
                 for worker in &self.workers {
@@ -172,7 +177,7 @@ macro_rules! civic_body {
             pub(crate) fn thaw_frontier(bytes:&[u8])->Option<Self> {
                 if !(42..=MAX_BYTES).contains(&bytes.len()){return None;}
                 let (body,crc)=bytes.split_at(bytes.len()-4);
-                if !body.starts_with(MAGIC) || crc!=crc32_ieee(body).to_le_bytes(){return None;}
+                if (!body.starts_with(MAGIC) && !body.starts_with(DOMINION)) || crc!=crc32_ieee(body).to_le_bytes(){return None;}
                 let mut r=Reader::new(&body[4..]);
                 let seed=u64::get(&mut r)?;
                 let side=u16::get(&mut r)?;
@@ -184,6 +189,11 @@ macro_rules! civic_body {
                 owner.tick=tick;
                 $(owner.$field=Wire::get(&mut r)?;)+
                 owner.validate_frame()?;
+                if body.starts_with(DOMINION) {
+                    let h = crate::lineage::Heritage::get(&mut r)?;
+                    h.validate(&owner, tick)?;
+                    owner.heritage = Some(h);
+                }
                 owner.flight=owner.flight_history.restore_ring(tick,owner.cortex.max_agents())?;
                 if recorded!=owner.flight.total_recorded(){return None;}
                 owner.read_memory(&mut r)?;

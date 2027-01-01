@@ -104,7 +104,7 @@ pub(super) fn frame(lineage: Option<Lineage>, back: bool) -> F {
         Some(Lineage::Dwarf) => F::SlateCitizen,
         Some(Lineage::Elf) => F::LeafCitizen,
         Some(Lineage::Orc) => F::EmberCitizen,
-        None => F::LanternCitizen,
+        Some(Lineage::Mycelial) | None => F::LanternCitizen,
     };
     F::ALL[start as usize + usize::from(back)]
 }

@@ -124,7 +124,7 @@ impl Civilizations {
     ) -> Option<(u32, u32, DisputeCause)> {
         let (l, r) = (self.towns[a], self.towns[b]);
         let key = pair(l.id, r.id);
-        if l.culture == r.culture
+        if self.same_house(l, r)
             || self
                 .councils
                 .cooldown
