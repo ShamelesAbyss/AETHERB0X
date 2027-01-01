@@ -18,6 +18,7 @@ pub mod civilizations;
 pub mod common_defense;
 mod crop_art;
 pub mod crop_plots;
+pub mod dominion;
 pub mod era_checkpoint;
 pub mod exotics;
 pub mod field_specimens;
