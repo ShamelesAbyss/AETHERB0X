@@ -2,11 +2,11 @@
 
 A standalone, original god-sandbox prototype on EIDOLITH v0.8.0 ETHELIA. This checkout adds only the opt-in app. No existing engine workspaces, native targets, save codecs or release tags are changed.
 
-## First Light · Android 0.4.0-dev
+## First Light · Android 0.4.0
 
 Begin on Watershed seed 9181, press **Play** and use **Menu → Find & follow** to travel with a founder. Hold **World** for fullscreen observation. Visit **Menu → Chronicle** to see who arrived, which settlements grew and who ran out of food. Clear **First Light** in the new-world preview to begin with empty land.
 
-See the [Omnigenesis checkpoint](OMNIGENESIS.md) for replayable experiments, Android testing, build instructions and release boundaries. The published v0.3.0 release remains separate.
+See the [Omnigenesis checkpoint](OMNIGENESIS.md) for replayable experiments, Android testing, build instructions and release boundaries. See [First Light release notes](RELEASE_NOTES_v0.4.0.md) for changes since Living Worlds.
 
 ## Android v0.3.0: Living Worlds
 

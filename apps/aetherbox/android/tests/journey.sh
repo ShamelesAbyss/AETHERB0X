@@ -75,10 +75,16 @@ finish() {
 trap finish EXIT
 adb -s "$serial" logcat -v threadtime -s EIDOLITH-LUMEN:I AndroidRuntime:E Vulkan:E libc:F ActivityManager:W >"$out/guest.log" &
 log_job=$!
+# Settle System UI before the first resize and keep touch hit targets
+# stable while dialogs open. These settings only affect the named AVD.
+for scale in animator_duration_scale transition_animation_scale window_animation_scale; do
+  device shell settings put global "$scale" 0
+done
 device shell settings put secure immersive_mode_confirmations confirmed
 device shell wm dismiss-keyguard
-device shell wm size 1080x2400
-device shell wm density 420
+sleep 10
+device shell wm size 864x1728
+device shell wm density 320
 sleep 2
 timeout 360s bash "$instr/run-upgrade.sh" "$tests" "$out/upgrade" | tee "$out/upgrade.log"
 device shell dumpsys package "$package" >"$out/installed.txt"
@@ -91,7 +97,9 @@ timeout 185s adb -s "$serial" shell \
   >"$out/record.log" 2>&1 &
 record_job=$!
 sleep 1
-timeout 165s bash "$instr/run-phase.sh" journey "$out/journey"
+# Guest screenrecord stops at its own time limit. Let slow software
+# Vulkan hosts finish the independent save and restore assertions.
+timeout 420s bash "$instr/run-phase.sh" journey "$out/journey"
 stop_recording
 
 # Cold-open the same shelf with a tablet-like viewport. No app data is cleared.
@@ -99,7 +107,7 @@ device shell am force-stop "$package"
 device shell wm size 1024x1000
 device shell wm density 216
 sleep 3
-timeout 180s bash "$instr/run-phase.sh" unfolded "$out/unfolded"
+timeout 300s bash "$instr/run-phase.sh" unfolded "$out/unfolded"
 saved="$(sed -n 's/^INSTRUMENTATION_RESULT: watershed=//p' "$out/journey/journey.txt")"
 reopened="$(sed -n 's/^INSTRUMENTATION_RESULT: watershed=//p' "$out/unfolded/unfolded.txt")"
 [[ "$saved" =~ ^[0-9a-f]{64}$ && "$saved" == "$reopened" ]]
@@ -117,12 +125,12 @@ import sys
 
 out = Path(sys.argv[1])
 stream, = json.loads((out / "video.json").read_text())["streams"]
-if stream.get("codec_name") != "h264" or float(stream.get("duration", 0)) < 4:
+if stream.get("codec_name") != "h264" or float(stream.get("duration", 0)) < 25:
     raise SystemExit("Missing or truncated guest video")
 required = {
     "upgrade": {"baseline-saved", "upgrade-restored", "upgrade-towns"},
     "journey": {"preview", "valley", "close", "pan", "raised", "annals", "journey-playing",
-                "following", "observe", "saved", "favorite-reopened"},
+                "following", "observe", "saved", "favorite-reopened", "towns", "people"},
     "unfolded": {"wide-reopened", "wide-following", "wide-annals"},
 }
 for phase, expected in required.items():

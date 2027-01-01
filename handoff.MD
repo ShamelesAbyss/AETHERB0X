@@ -1,4 +1,4 @@
-> **Current development** · [Operation Omnigenesis · First Light](apps/aetherbox/OMNIGENESIS.md) records build 5, the Android gameplay and upgrade checks, outstanding limitations and continuation steps. The original build 4 release handoff follows.
+> **First Light · v0.4.0 · build 5** · [PR #5](https://github.com/ShamelesAbyss/AETHERB0X/pull/5) carries the complete development checkpoint into the release branch. Read the [release notes](apps/aetherbox/RELEASE_NOTES_v0.4.0.md), [qualification record](apps/aetherbox/OMNIGENESIS.md) and [living chronicle](docs/first-light/CHRONICLE.md). The [signed release](https://github.com/ShamelesAbyss/AETHERB0X/releases/tag/v0.4.0) was verified after publication. Keep its original signing identity for the next release. The previous handoff follows.
 
 # AETHERB0X handoff · v0.3.0 Living Worlds
 

@@ -143,7 +143,9 @@ public final class PlayerJourney extends Instrumentation {
         Bundle b = new Bundle();
         b.putString("shot", label);
         sendStatus(1,b);
-        waitMs(1080);
+        // Allow the host to finish pulling this frame before another tab
+        // replaces it. The Annals text scrolls as a single native view.
+        waitMs("annals".equals(label) ? 2500 : 1250);
     }
     private void send(MotionEvent e) {
         try {
@@ -333,8 +335,16 @@ public final class PlayerJourney extends Instrumentation {
         press("People");expect("living residents");shot("people");
         press("Find");expect("Towns & residents");
         // A living leader, never a generated list index.
-        click(node("+Leader"));press("Favorite");
-        expect("★");click(node("+★"));press("Follow");
+        click(node("+Leader"));
+        // The dialog's accessibility tree can appear before its hit targets
+        // settle on a software-rendered display. Never send a speculative
+        // second tap, as the same action would clear an existing favorite.
+        expect("Follow keeps this resident in view.");
+        waitMs(550);
+        press("Favorite");
+        expect("Towns & residents");
+        expect("★");click(node("+★"));
+        node("=Unstar");waitMs(400);press("Follow");
         expect("Following ");ready();shot("following");
         press("Menu");press("Observe fullscreen");
         Rect fullscreen=bounds(node("+Observation mode."));
