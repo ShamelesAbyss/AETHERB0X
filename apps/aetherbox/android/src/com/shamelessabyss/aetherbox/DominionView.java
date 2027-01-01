@@ -1,0 +1,452 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.shamelessabyss.aetherbox;
+
+import android.app.AlertDialog;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.graphics.*;
+import android.view.*;
+import android.widget.*;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import com.shamelessabyss.aetherbox.DominionChart.Town;
+import com.shamelessabyss.aetherbox.DominionChart.Column;
+import com.shamelessabyss.aetherbox.DominionChart.Route;
+
+/** Screen-space cartography over the actual Vulkan surface. No simulation commands. */
+final class DominionView extends View {
+    interface Visit {void city(int key,String title,long revision);}
+    private static final int NATURAL=0,AUTO=1,KINGDOMS=2,CITIES=3,SPECIES=4,
+        CULTURE=5,DIPLOMACY=6,MILITARY=7,PEOPLE=8,STORES=9,TRADE=10;
+    private static final String[] MODES={"Natural world","Automatic","Kingdoms","Cities","Species",
+        "Cultures","Diplomacy","Military","Population","Food stores","Trade routes"};
+    private static final String[] KEY={"","Zoom out for borders","Crown · capital    ◆ · dispute","Thin lines · provinces",
+        "Founding peoples","Local traditions","Choose a flag to compare","Standards · troops    Lines · targets",
+        "Darker gold · larger towns","Amber · hunger    Mint · food","Cargo in transit"};
+    private static final int[] TIES={0xffa5adbb,0xff48cf81,0xfff25350,0xff50acff,0xffffd554,0xffff9040,0xffb391ff,0xfffcfaf0};
+    private static final int[] SAFE={0xff57bdee,0xffed9729,0xff009e73,0xffe18dc1,0xfff4dc50,0xff8679ee,0xffff6245,0xff46e6cf};
+    private static final int[] KIN={0xffefb753,0xff49d69f,0xff9dbbff,0xffff7356,0xffce87f2,0xff9fabb5};
+    private static final int INK=0xf215222a, PAPER=0xfffff3d8, GOLD=0xfff4bf61;
+    private static final String[] OPT={"Names","Borders","Population","Rulers","Armies","Diplomatic ties",
+        "High contrast","Colorblind palette","March destinations"};
+    private static final int NAMES=1,EDGES=2,POP=4,KINGS=8,ARMIES=16,TREATIES=32,CONTRAST=64,SAFE_COLORS=128,DEST=256;
+    private final SharedPreferences prefs;
+    private final Runnable redraw;
+    private final Visit visit;
+    private final float d;
+    private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG),tiles=new Paint();
+    private final RectF world=new RectF(),scratch=new RectF();
+    private final Path shield=new Path();
+    private final HashMap<Integer,Path> lines=new HashMap<>();
+    private final Path provinces=new Path(), disputed=new Path(), occupied=new Path();
+    private final List<Tag> tags=new ArrayList<>();
+    private final List<Town> order=new ArrayList<>();
+    private final HashMap<Integer,Integer> growth=new HashMap<>();
+    private Bitmap fill;
+    private DominionChart map;
+    private volatile int mode;
+    private int options,opacity;
+    private long revision=-1;
+    private float left,top,dx,dy;
+    private Tag pressed;
+    private float downX,downY;
+    volatile int seat;
+    final AtomicBoolean refresh=new AtomicBoolean(true);
+
+    DominionView(Context context,Runnable redraw,Visit visit){
+        super(context);
+        this.redraw=redraw;this.visit=visit;
+        d=getResources().getDisplayMetrics().density;
+        prefs=context.getSharedPreferences("dominion.display",Context.MODE_PRIVATE);
+        mode=prefs.getInt("layer",AUTO);
+        if(mode<0||mode>=MODES.length)mode=AUTO;
+        options=prefs.getInt("options",NAMES|EDGES|POP|ARMIES|TREATIES|DEST);
+        opacity=prefs.getInt("opacity",33);
+        paint.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+        setWillNotDraw(false);
+    }
+    boolean enabled(){return mode!=NATURAL;}
+    private boolean has(int bit){return (options&bit)!=0;}
+    private int px(float n){return (int)(n*d+0.5f);}
+    private int ink(Town t){return has(SAFE_COLORS)?SAFE[(t.capital-1)%SAFE.length]:t.color;}
+    private int hue(Town t){
+        if(mode==SPECIES){
+            String species=t.species();
+            for(int i=0;i<DominionChart.KIN.length;i++)if(species.equals(DominionChart.KIN[i]))return has(SAFE_COLORS)?SAFE[i]:KIN[i];
+            return KIN[KIN.length-1];
+        }
+        if(mode==CULTURE)return SAFE[t.culture%SAFE.length];
+        if(mode==DIPLOMACY&&seat>0)return has(SAFE_COLORS)?SAFE[t.tie]:TIES[t.tie];
+        if(mode==STORES)return t.hungry>0||t.food==0?0xffff843d:0xff48e6b7;
+        if(mode==PEOPLE)return Color.rgb(248,215-Math.min(150,t.people*2),110-Math.min(95,t.people));
+        if(mode==CITIES)return SAFE[(t.id-1)%SAFE.length];
+        return ink(t);
+    }
+    void accept(long epoch,byte[] lens,byte[] packet){
+        ByteBuffer b=ByteBuffer.wrap(lens).order(ByteOrder.LITTLE_ENDIAN);
+        left=b.getFloat();top=b.getFloat();dx=b.getFloat();dy=b.getFloat();
+        b.getLong();int side=b.getInt();
+        if(epoch!=revision){
+            map=null;seat=0;revision=epoch;tags.clear();growth.clear();fill=null;pressed=null;
+        }
+        if(packet!=null){
+            try {
+                DominionChart next=new DominionChart(packet);
+                if(map!=null&&map.tick!=next.tick){
+                    growth.clear();
+                    for(Town t:next.courts.values()){
+                        Town before=map.courts.get(t.id);
+                        if(before!=null&&before.towns!=t.towns)growth.put(t.id,t.towns-before.towns);
+                    }
+                }
+                map=next;seat=next.seat;
+                order.clear();order.addAll(map.cities.values());
+                Collections.sort(order,(a,c)->{
+                    if(a.court()!=c.court())return a.court()?-1:1;
+                    return Integer.compare(c.court()?c.subjects:c.people,a.court()?a.subjects:a.people);
+                });
+                rebuild();
+            } catch(IllegalArgumentException|java.nio.BufferUnderflowException ex){
+                map=null;tags.clear();refresh.set(true);
+            }
+        }
+        if(map!=null&&map.side!=side){map=null;refresh.set(true);}
+        invalidate();
+    }
+    private int neighbor(int f){
+        Town t=map.owner(f);
+        return t==null?0:t.capital;
+    }
+    private void edge(Town t,int f,int other,int x,int y,int vx,int vy){
+        if((f&DominionChart.ID)==(other&DominionChart.ID))return;
+        int next=neighbor(other);
+        boolean internal=next==t.capital;
+        // Two independent nations share an edge. Give each a narrow ribbon.
+        if(internal&&(vx<0||vy<0))return;
+        Path path=internal?provinces:lines.computeIfAbsent(t.capital,k->new Path());
+        float inset=!internal&&next!=0?0.09f:0;
+        float x0=x+Math.max(0,vx)+vx*-inset;
+        float y0=y+Math.max(0,vy)+vy*-inset;
+        path.moveTo(x0,y0);path.lineTo(x0+(vx==0?1:0),y0+(vy==0?1:0));
+    }
+    private void rebuild(){
+        if(map==null)return;
+        lines.clear();provinces.rewind();disputed.rewind();occupied.rewind();
+        int n=map.side;
+        if(fill==null||fill.getWidth()!=n)fill=Bitmap.createBitmap(n,n,Bitmap.Config.ARGB_8888);
+        int[] colors=new int[n*n];
+        for(int i=0;i<colors.length;i++){
+            int f=map.tiles[i];
+            if((f&DominionChart.ID)==0)continue;
+            Town t=map.owner(f);if(t==null)continue;
+            int x=i%n,y=i/n;
+            int alpha=(f&DominionChart.MARITIME)!=0?116:255;
+            if(seat>0&&seat!=t.capital&&mode!=DIPLOMACY)alpha=alpha*2/3;
+            colors[i]=(hue(t)&0x00ffffff)|(alpha<<24);
+            if((f&DominionChart.DISPUTED)!=0){
+                disputed.moveTo(x,y+1);disputed.lineTo(x+1,y);
+            }else if((f&DominionChart.OCCUPIED)!=0){
+                occupied.moveTo(x,y);occupied.lineTo(x+1,y+1);
+            }
+            edge(t,f,x>0?map.tiles[i-1]:0,x,y,-1,0);
+            edge(t,f,x+1<n?map.tiles[i+1]:0,x,y,1,0);
+            edge(t,f,y>0?map.tiles[i-n]:0,x,y,0,-1);
+            edge(t,f,y+1<n?map.tiles[i+n]:0,x,y,0,1);
+        }
+        fill.setPixels(colors,0,n,0,0,n,n);
+    }
+
+    private void stroke(Canvas c,Path p,int color,float w,int alpha){
+        paint.setColor(color);paint.setAlpha(alpha);paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeJoin(Paint.Join.ROUND);paint.setStrokeWidth(w);
+        c.drawPath(p,paint);
+    }
+    private float sx(float x){return (left+dx*x)*getWidth();}
+    private float sy(float y){return (top+dy*y)*getHeight();}
+    private void flag(Canvas c,float x,float y,Town t,float r){
+        paint.setStyle(Paint.Style.FILL);
+        shield.rewind();
+        shield.moveTo(x-r,y-r);shield.lineTo(x+r,y-r);
+        shield.lineTo(x+r*.86f,y+r*.38f);shield.lineTo(x,y+r*1.1f);
+        shield.lineTo(x-r*.86f,y+r*.38f);shield.close();
+        paint.setColor(ink(t));c.drawPath(shield,paint);
+        c.save();c.clipPath(shield);paint.setColor(t.accent);
+        if((t.pattern&1)==0)c.drawRect(x-r,y-r,x-r*.26f,y+r,paint);
+        else c.drawRect(x-r,y-r*.55f,x+r,y,paint);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(Math.max(d,r*.23f));paint.setColor(0xff08111c);
+        int arms=3+(t.emblem&3);
+        for(int i=0;i<arms;i++){
+            double a=(i+((t.emblem>>2)*.25))*Math.PI*2/arms;
+            c.drawLine(x,y,x+r*.74f*(float)Math.cos(a),y+r*.74f*(float)Math.sin(a),paint);
+        }
+        c.restore();stroke(c,shield,PAPER,d*.8f,255);paint.setStyle(Paint.Style.FILL);
+    }
+    private static final class Tag {
+        final RectF rect;final Town t;final Column army;
+        Tag(RectF rect,Town t,Column army){this.rect=rect;this.t=t;this.army=army;}
+    }
+    private boolean tag(Canvas c,Town t,Column army,String label,float x,float y,boolean capital){
+        if(x<0||x>=getWidth()||y<0||y>=getHeight())return false;
+        paint.setStyle(Paint.Style.FILL);
+        paint.setTextSize((capital?11.5f:10.5f)*d);
+        float width=paint.measureText(label)+32*d,height=(capital?25:22)*d;
+        if(width>getWidth()-6*d)return false;
+        float l=Math.min(Math.max(3*d,x-width*.5f),getWidth()-width-3*d);
+        for(int step=0;step<4;step++){
+            float top=y+(step%2==0?-height-6*d:6*d)+(step==2?-height-4*d:step==3?height+4*d:0);
+            if(top<3*d||top+height>getHeight()-14*d)continue;
+            scratch.set(l-2*d,top-2*d,l+width+2*d,top+height+2*d);
+            boolean clear=true;
+            for(Tag prev:tags)if(RectF.intersects(prev.rect,scratch)){clear=false;break;}
+            if(!clear)continue;
+            RectF r=new RectF(l,top,l+width,top+height);
+            tags.add(new Tag(r,t,army));
+            int key=army!=null&&army.contact?0xffff7655:hue(t);
+            paint.setColor(key);paint.setStrokeWidth(1.2f*d);
+            c.drawLine(x,y,r.centerX(),r.centerY(),paint);
+            c.drawCircle(x,y,2.6f*d,paint);
+            paint.setColor(has(CONTRAST)?Color.BLACK:INK);c.drawRoundRect(r,7*d,7*d,paint);
+            paint.setStyle(Paint.Style.STROKE);paint.setColor(t.capital==seat?PAPER:key);
+            paint.setStrokeWidth(t.capital==seat?2*d:d);c.drawRoundRect(r,7*d,7*d,paint);
+            flag(c,r.left+12*d,r.centerY(),t,7*d);
+            paint.setColor(army!=null&&army.contact?0xffffa57d:capital?GOLD:PAPER);
+            c.drawText(label,r.left+23*d,r.centerY()-(paint.descent()+paint.ascent())*.5f,paint);
+            return true;
+        }
+        return false;
+    }
+    private void line(Canvas c,float ax,float ay,float bx,float by,int color,float w){
+        paint.setColor(color);paint.setStrokeWidth(w*d);
+        c.drawLine(sx(ax+.5f),sy(ay+.5f),sx(bx+.5f),sy(by+.5f),paint);
+    }
+    @Override protected void onDraw(Canvas c){
+        tags.clear();
+        if(mode==NATURAL||map==null||fill==null||dx<=0||dy<=0)return;
+        float pitch=dx*getWidth(),zoom=pitch/d;
+        float fades=mode==AUTO?Math.min(1f,Math.max(0,(16-zoom)/8f)):1f;
+        if(fades<=0||map.cities.isEmpty())return;
+        world.set(sx(0),sy(0),sx(map.side),sy(map.side));
+        c.save();c.clipRect(world);
+        tiles.setAlpha((int)(opacity*2.55f*fades));
+        c.drawBitmap(fill,null,world,tiles);
+        c.save();c.translate(world.left,world.top);c.scale(pitch,dy*getHeight());
+        float unit=d/pitch;
+        if(has(EDGES)){
+            int alpha=(int)(255*fades);
+            stroke(c,provinces,0xffefeddd,.66f*unit,(int)(155*fades));
+            for(Map.Entry<Integer,Path> e:lines.entrySet()){
+                Town court=map.courts.get(e.getKey());
+                if(court==null)continue;
+                float width=seat==court.id?3:has(CONTRAST)?2.1f:1.55f;
+                stroke(c,e.getValue(),0xff101822,(width+1.2f)*unit,(int)(212*fades));
+                stroke(c,e.getValue(),seat==court.id?PAPER:hue(court),width*unit,alpha);
+            }
+        }
+        stroke(c,occupied,0xffdbacff,Math.min(.26f,1.5f*unit),(int)(235*fades));
+        stroke(c,disputed,has(CONTRAST)?0xffffffff:0xffffda72,Math.min(.32f,1.6f*unit),(int)(255*fades));
+        c.restore();paint.setStyle(Paint.Style.FILL);
+        if(mode==TRADE){
+            for(Route route:map.routes){
+                Town a=map.cities.get(route.from),b=map.cities.get(route.to);
+                if(a==null||b==null)continue;
+                int color=route.ship?0xff95ebff:0xffffd681;
+                line(c,a.x,a.y,route.x,route.y,color,1);
+                line(c,route.x,route.y,b.x,b.y,color,1);
+                paint.setColor(INK);c.drawCircle(sx(route.x+.5f),sy(route.y+.5f),4*d,paint);
+                paint.setColor(color);c.drawCircle(sx(route.x+.5f),sy(route.y+.5f),2.5f*d,paint);
+            }
+        }
+        if(has(ARMIES)||mode==MILITARY){
+            for(Column a:map.troops){
+                Town t=map.cities.get(a.origin),target=map.cities.get(a.target);
+                if(t==null)continue;
+                if(target!=null&&has(DEST)){
+                    line(c,a.x,a.y,target.x,target.y,0xc3111520,2.8f);
+                    line(c,a.x,a.y,target.x,target.y,ink(t),1.4f);
+                    paint.setStyle(Paint.Style.STROKE);paint.setColor(0xffffb05c);
+                    c.drawCircle(sx(target.x+.5f),sy(target.y+.5f),5*d,paint);
+                    paint.setStyle(Paint.Style.FILL);
+                }
+                flag(c,sx(a.x+.5f),sy(a.y+.5f),t,5*d);
+            }
+        }
+        for(Town t:order){
+            if(!t.court()&&zoom<3&&mode!=CITIES)continue;
+            paint.setColor(0xff14202a);
+            float x=sx(t.x+.5f),y=sy(t.y+.5f);
+            c.drawCircle(x,y,(t.court()?3.6f:2.1f)*d,paint);
+            paint.setColor(t.court()?GOLD:PAPER);c.drawCircle(x,y,(t.court()?2.5f:1.1f)*d,paint);
+        }
+        c.restore();
+        int max=Math.min(44,Math.max(5,(int)(getWidth()/d*getHeight()/d/10500)));
+        if(fades<.35f)return;
+        if(has(ARMIES)||mode==MILITARY)for(Column a:map.troops){
+            if(tags.size()>=max/2)break;
+            Town t=map.cities.get(a.origin);
+            if(t!=null)tag(c,t,a,(a.contact?"⚔ ":"⚑ ")+a.count,sx(a.x+.5f),sy(a.y+.5f),false);
+        }
+        if(has(NAMES))for(Town t:order){
+            if(tags.size()>=max)break;
+            if(!(mode==CITIES||zoom>6||t.court()||mode==STORES||mode==PEOPLE))continue;
+            boolean realm=t.court()&&mode!=CITIES;
+            String label=(t.court()?"♛ ":"")+t.name;
+            if(mode==SPECIES)label+=" · "+t.species();
+            else if(mode==CULTURE)label+=" · "+t.tradition;
+            else if(mode==STORES)label+=" · "+t.food;
+            else if(mode==DIPLOMACY&&has(TREATIES)&&seat>0)label+=" · "+DominionChart.TIES[t.tie];
+            else if(has(POP))label+=" · "+(realm?t.subjects:t.people);
+            if(has(KINGS)&&realm&&!t.ruler.isEmpty())label+=" · "+t.ruler;
+            Integer change=growth.get(t.id);
+            if(realm&&change!=null)label+=change>0?" ↑":" ↓";
+            if(t.hungry>0)label+=" !";
+            tag(c,t,null,label,sx(t.x+.5f),sy(t.y+.5f),t.court());
+        }
+    }
+
+    @Override public boolean onTouchEvent(MotionEvent event){
+        float x=event.getX(),y=event.getY();
+        switch(event.getActionMasked()){
+        case MotionEvent.ACTION_DOWN:
+            pressed=null;
+            for(Tag tag:tags)if(tag.rect.contains(x,y)){pressed=tag;break;}
+            downX=x;downY=y;
+            return pressed!=null;
+        case MotionEvent.ACTION_POINTER_DOWN:
+        case MotionEvent.ACTION_CANCEL:
+            pressed=null;return true;
+        case MotionEvent.ACTION_MOVE:
+            if(Math.abs(x-downX)+Math.abs(y-downY)>14*d)pressed=null;
+            return true;
+        case MotionEvent.ACTION_UP:
+            if(pressed!=null)performClick();
+            pressed=null;return true;
+        default:return true;
+        }
+    }
+    @Override public boolean performClick(){
+        super.performClick();
+        if(pressed==null||map==null)return false;
+        Town current=map.cities.get(pressed.t.id);
+        if(current==null)return false;
+        detail(current,pressed.army);return true;
+    }
+    private void change(int selected){
+        mode=selected;tags.clear();pressed=null;
+        prefs.edit().putInt("layer",mode).putInt("options",options).putInt("opacity",opacity).apply();
+        refresh.set(true);rebuild();invalidate();redraw.run();
+    }
+    private TextView paragraph(String text,int color,int size){
+        TextView label=new TextView(getContext());
+        label.setTextSize(size);label.setTextColor(color);label.setText(text);
+        label.setPadding(px(18),px(6),px(18),px(6));
+        return label;
+    }
+    private LinearLayout panel(){
+        LinearLayout p=new LinearLayout(getContext());
+        p.setBackgroundColor(0xff12212b);p.setPadding(0,px(14),0,px(16));
+        p.setOrientation(LinearLayout.VERTICAL);return p;
+    }
+    private ScrollView sheet(LinearLayout p){
+        ScrollView wrap=new ScrollView(getContext());wrap.addView(p);return wrap;
+    }
+    private void detail(Town t,Column army){
+        final long current=revision;
+        Town king=map.realm(t);
+        seat=t.capital;
+        refresh.set(true);redraw.run();rebuild();invalidate();
+        LinearLayout p=panel();
+        String place=king==null?t.name:king.name;
+        p.addView(paragraph(army!=null?"FIELD STANDARD":t.court()?"ROYAL SEAT":"PROVINCE OF "+place.toUpperCase(Locale.ROOT),GOLD,12));
+        LinearLayout nameRow=new LinearLayout(getContext());
+        nameRow.setGravity(Gravity.CENTER_VERTICAL);
+        nameRow.setPadding(px(18),0,px(8),0);
+        View crest=new View(getContext()){
+            @Override protected void onDraw(Canvas c){flag(c,px(17),px(20),t,px(15));}
+        };
+        nameRow.addView(crest,px(34),px(42));
+        nameRow.addView(paragraph(army!=null?t.name+" guard":t.court()?"Kingdom of "+t.name:t.name,PAPER,23));
+        p.addView(nameRow);
+        if(army!=null){
+            Town target=map.cities.get(army.target);
+            p.addView(paragraph(army.count+" in formation · "+(target==null?"On campaign":"March on "+target.name)
+                +(army.contact?"\nBattle contact recorded":""),GOLD,16));
+        }
+        if(king!=null){
+            p.addView(paragraph(king.subjects+" people · "+king.towns+(king.towns==1?" settlement":" settlements")
+                +(king.ruler.isEmpty()?"":"\nRuled by "+king.ruler),PAPER,16));
+        }
+        p.addView(paragraph(t.name+" · "+t.tradition,0xff99dcc8,15));
+        p.addView(paragraph(t.people+" residents · "+t.homes+" homes\n"+t.food+" food in store"
+            +(t.hungry>0?" · Hunger":"")+"\n"+t.area+" land tiles"
+            +(t.disputed>0?" · "+t.disputed+" disputed":"")+(t.occupied>0?" · Occupied":""),PAPER,15));
+        StringBuilder peoples=new StringBuilder();
+        for(int i=0;i<t.census.length;i++)if(t.census[i]>0){
+            if(peoples.length()>0)peoples.append("   ·   ");
+            peoples.append(DominionChart.KIN[i]).append("  ").append(t.census[i]);
+        }
+        if(peoples.length()>0)p.addView(paragraph(peoples.toString(),PAPER,14));
+        if(king!=null)p.addView(paragraph(king.forces>0?king.forces+" on campaign":"No deployed formations",GOLD,14));
+        StringBuilder wars=new StringBuilder();
+        for(Column a:map.troops){
+            Town home=map.cities.get(a.origin),target=map.cities.get(a.target);
+            if(target!=null&&home!=null&&(target.capital==t.capital||home.capital==t.capital))
+                wars.append(home.name).append(" → ").append(target.name).append(" · ").append(a.count).append("\n");
+            if(wars.length()>250)break;
+        }
+        if(wars.length()>0)p.addView(paragraph(wars.toString().trim(),0xffffae92,14));
+        new AlertDialog.Builder(getContext()).setView(sheet(p)).setNegativeButton("Close",null)
+            .setPositiveButton("Visit",(dialog,i)->visit.city(t.id,t.name,current))
+            .setNeutralButton("Diplomacy",(dialog,i)->{if(revision==current)change(DIPLOMACY);}).show();
+    }
+    void choose(){
+        LinearLayout p=panel();
+        p.addView(paragraph("MAP · "+MODES[mode].toUpperCase(Locale.ROOT),GOLD,14));
+        p.addView(paragraph("Choose a flag to open its court. Stripes mark disputed or occupied land.",PAPER,14));
+        final AlertDialog dialog=new AlertDialog.Builder(getContext()).setView(sheet(p))
+            .setNegativeButton("Close",null).setNeutralButton("Display",(a,b)->settings()).create();
+        for(int i=0;i<MODES.length;i++){
+            final int choice=i;
+            TextView cell=paragraph((i==mode?"◆  ":"    ")+MODES[i]+(KEY[i].isEmpty()?"":"\n     "+KEY[i]),
+                i==mode?GOLD:PAPER,15);
+            cell.setGravity(Gravity.CENTER_VERTICAL);cell.setMinHeight(px(48));
+            if(i==mode)cell.setBackgroundColor(0xff253c43);
+            cell.setOnClickListener(v->{change(choice);dialog.dismiss();});
+            p.addView(cell);
+        }
+        dialog.show();
+    }
+    private void settings(){
+        LinearLayout p=panel();
+        TextView title=paragraph("Territory tint · "+opacity+"%",GOLD,17);
+        p.addView(title);
+        SeekBar bar=new SeekBar(getContext());bar.setMax(85);bar.setProgress(opacity);
+        bar.setContentDescription("Territory opacity");p.addView(bar);
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            public void onProgressChanged(SeekBar s,int value,boolean user){
+                opacity=value;title.setText("Territory tint · "+value+"%");invalidate();
+            }
+            public void onStartTrackingTouch(SeekBar s){}
+            public void onStopTrackingTouch(SeekBar s){change(mode);}
+        });
+        for(int i=0;i<OPT.length;i++){
+            int bit=1<<i;
+            CheckBox check=new CheckBox(getContext());
+            check.setText(OPT[i]);check.setTextColor(PAPER);check.setMinHeight(px(44));
+            check.setChecked(has(bit));check.setOnCheckedChangeListener((v,on)->{
+                options=on?options|bit:options&~bit;change(mode);
+            });
+            p.addView(check);
+        }
+        p.addView(paragraph("Gold hatching · disputed land\nViolet hatching · occupation\n↑ or ↓ · change in settlements\n! · hunger",GOLD,14));
+        new AlertDialog.Builder(getContext()).setView(sheet(p)).setPositiveButton("Done",null)
+            .setNegativeButton("Map",(a,i)->choose()).show();
+    }
+}

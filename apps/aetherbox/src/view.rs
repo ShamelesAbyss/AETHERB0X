@@ -77,14 +77,14 @@ impl Camera {
         }
     }
 
-    pub(crate) fn origin(self, pane: [u16; 2]) -> [f32; 2] {
+    pub fn origin(self, pane: [u16; 2]) -> [f32; 2] {
         [
             f32::from(pane[0]) * 0.5 - self.center[0] * self.pitch,
             f32::from(pane[1]) * 0.5 - self.center[1] * self.pitch,
         ]
     }
 
-    pub(crate) fn pitch(self) -> f32 {
+    pub fn pitch(self) -> f32 {
         self.pitch
     }
 

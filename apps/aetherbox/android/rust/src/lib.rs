@@ -26,6 +26,7 @@ mod landfall;
 mod everbloom;
 mod field_notes;
 mod roaming;
+mod chart;
 mod kinship;
 mod trade_winds;
 #[cfg(test)]
@@ -238,6 +239,7 @@ fn board_atlas(seed: u64) -> Option<Rc<StudioAtlas>> {
 }
 
 pub struct Host {
+    chart: chart::Atlas,
     visits: Vec<field_notes::Visit>,
     pantheon: aetherbox::pantheon::Pantheon,
     owner: ThreadId,
@@ -341,6 +343,7 @@ pub extern "C" fn ab_android_create_sized(
             let mut ui=WorldUi::compact();
             ui.set_paused(true);
             return Box::into_raw(Box::new(Host {
+                chart: chart::Atlas::default(),
                 visits: Vec::new(),
                 pantheon: Default::default(),
                 owner:thread::current().id(), world, atlas, ui, journal, camera:None, following:None, roaming:None, inspected:None,
@@ -379,6 +382,7 @@ pub extern "C" fn ab_android_create_sized(
             return ptr::null_mut();
         }
         Box::into_raw(Box::new(Host {
+            chart: chart::Atlas::default(),
             visits: Vec::new(),
             pantheon: Default::default(),
             owner: thread::current().id(),
@@ -417,6 +421,7 @@ pub unsafe extern "C" fn ab_android_reopen(data: *const u8, len: usize) -> *mut 
             return ptr::null_mut();
         };
         Box::into_raw(Box::new(Host {
+            chart: chart::Atlas::default(),
             visits: Vec::new(),
             pantheon: Default::default(),
             owner: thread::current().id(),
@@ -484,6 +489,7 @@ pub unsafe extern "C" fn ab_android_reopen_local(
 fn restored_host(journal: Journal, world: World) -> *mut Host {
     let Some(atlas) = board_atlas(world.seed()) else { return ptr::null_mut(); };
     Box::into_raw(Box::new(Host {
+        chart: chart::Atlas::default(),
         visits: Vec::new(),
         pantheon: Default::default(),
         owner: thread::current().id(), world, atlas, ui: WorldUi::compact(), journal,
@@ -675,6 +681,8 @@ pub unsafe extern "C" fn ab_android_prepare_export(p: *mut Host, kind: u32) -> u
             12 => Some(host.pantheon.account(&host.world).into_bytes()),
             13 => Some(host.pantheon.speakers(&host.world).into_bytes()),
             15 => Some(host.field_notes()),
+            16 => chart::snapshot(host),
+            17 => Some(host.chart.lens(&host.world)),
             14 => {
                 let w=&host.world;
                 let mut text=String::new();
@@ -1398,6 +1406,7 @@ pub unsafe extern "C" fn ab_android_frame(
             } else {host.following=None;}
         }
         let camera = *host.camera(pane);
+        host.chart.project(camera, pane);
         let mut packets = host.ui.frame_budgeted(&mut host.world, &host.atlas, camera, pane);
         if let Some((id, tile)) = marked {
             host.ui.append_follow_mark(id, tile, camera, pane, cap, &mut packets);
@@ -1598,6 +1607,12 @@ pub unsafe extern "C" fn ab_android_action(
             11 if value==0. || value==1. => {
                 host.roaming=None;
                 host.ui.observe(value==1.);
+                1
+            }
+            20 if value.fract() == 0. && (0.0..=16_777_215.).contains(&value) => {
+                let id = value as u32;
+                if id != 0 && host.world.civilizations().population(id)==0 {return 0;}
+                host.chart.seat=id;
                 1
             }
             19 if value.fract() == 0. && (0.0..6.).contains(&value) =>

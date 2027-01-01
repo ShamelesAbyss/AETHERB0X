@@ -153,12 +153,44 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
             if(due!=Long.MAX_VALUE)work.postAtTime(this,Math.max(due,SystemClock.uptimeMillis()+1));
         }
     };
+    private DominionView chart;
+    private LinearLayout mapBar;
+    private Button mapButton;
+    private long lastSurvey=-1, surveyedRevision=-1, nextSurvey;
+    private int surveyedSeat=-1;
+
+    private void surveyMap() {
+        if (chart==null || !chart.enabled() || studioOpen || !active())return;
+        long revision=worldRevision;
+        int seat=chart.seat;
+        if (revision!=surveyedRevision)seat=0;
+        byte[] lens=prepareExport(nativeHost,17);
+        if(lens==null||lens.length!=28)return;
+        long tick=java.nio.ByteBuffer.wrap(lens).order(java.nio.ByteOrder.LITTLE_ENDIAN).getLong(16);
+        long now=SystemClock.uptimeMillis();
+        boolean forced=chart.refresh.getAndSet(false)||seat!=surveyedSeat||revision!=surveyedRevision;
+        boolean sample=forced||(tick!=lastSurvey&&now>=nextSurvey);
+        if(forced&&action(nativeHost,20,0,0,seat)!=1){
+            action(nativeHost,20,0,0,0);
+        }
+        byte[] survey=sample?prepareExport(nativeHost,16):null;
+        if(sample){
+            nextSurvey=now+550;
+            if(survey!=null){lastSurvey=tick;surveyedRevision=revision;surveyedSeat=seat;}
+        }
+        ui.post(()->{
+            if(!destroyed&&revision==worldRevision&&chart.enabled()&&!studioOpen)
+                chart.accept(revision,lens,survey);
+        });
+    }
+
     private final Choreographer.FrameCallback drawFrame=frameTimeNs->{
         drawPending=false;
         ++vsyncCallbacks;
         if(!active())return;
         ++frameRequests;
         boolean proven=frame(nativeHost);
+        if(proven)surveyMap();
         if(proven!=proof){proof=proven;publishStatus();}
         dirty=false;
         nextDrawMs=SystemClock.uptimeMillis()+33;
@@ -473,10 +505,20 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         status.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
         status.setContentDescription(baseNote+". Tap for details.");
         status.setOnClickListener(v->showReport("World status",statusDetail));
-        root.addView(status,new LinearLayout.LayoutParams(-1,-2));
+        mapBar=new LinearLayout(this);
+        mapBar.setGravity(Gravity.CENTER_VERTICAL);
+        mapBar.addView(status,new LinearLayout.LayoutParams(0,-2,1f));
+        mapButton=button(mapBar,"Map","Map modes and borders",true,()->chart.choose());
+        mapButton.setLayoutParams(new LinearLayout.LayoutParams(dp(76),dp(46)));
+        root.addView(mapBar,new LinearLayout.LayoutParams(-1,-2));
         board=new SurfaceView(this);
         board.setContentDescription("World map. Drag to pan, pinch to zoom. Tap the game toolbar to choose powers.");
-        root.addView(board,new LinearLayout.LayoutParams(-1,0,1f));
+        android.widget.FrameLayout viewport=new android.widget.FrameLayout(this);
+        viewport.addView(board,new android.widget.FrameLayout.LayoutParams(-1,-1));
+        chart=new DominionView(this,()->work.post(()->{if(active())changed();}),
+                (town,name,revision)->navigate(town,name,revision));
+        viewport.addView(chart,new android.widget.FrameLayout.LayoutParams(-1,-1));
+        root.addView(viewport,new LinearLayout.LayoutParams(-1,0,1f));
         simRow=controlRail(root);
         play=button(simRow,"Play","Play simulation",true,this::togglePlayback);
         final Button zoomOut=button(simRow,"−","Zoom out. Touch and hold to fit the whole map.",
@@ -911,6 +953,8 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                             row.setLayoutParams(new android.widget.AbsListView.LayoutParams(-1,-2));
                             row.setSingleLine(false);
                             row.setMaxLines(6);
+                            row.setContentDescription(labels[position]);
+                            row.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_YES);
                             row.setTextSize(16);
                             row.setPadding(dp(22),dp(12),dp(22),dp(12));
                             return row;
@@ -965,7 +1009,8 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                 observing=hide;
                 int visibility=hide?android.view.View.GONE:android.view.View.VISIBLE;
                 simRow.setVisibility(visibility);
-                status.setVisibility(visibility);
+                mapBar.setVisibility(visibility);
+                chart.setVisibility(visibility);
                 watchRow.setVisibility(hide?android.view.View.VISIBLE:android.view.View.GONE);
                 rootLayout.requestApplyInsets();
                 work.post(this::updatePlay);
@@ -1319,6 +1364,8 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         ui.post(()->{
             if(destroyed)return;
             simRow.setVisibility(open?android.view.View.GONE:android.view.View.VISIBLE);
+            mapButton.setEnabled(!open);
+            chart.setVisibility(open||observing?android.view.View.GONE:android.view.View.VISIBLE);
             studioRow.setVisibility(open?android.view.View.VISIBLE:android.view.View.GONE);
             studioPoseButton.setText("Pose · "+SPECIMEN_POSES[pose]);
             board.setContentDescription(open

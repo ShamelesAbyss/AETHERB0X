@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A read-only chart of the current world. Android draws its map in screen
+//! space. The lens is cheap enough to send independently on moving frames.
+use super::{Camera, Host, World};
+use aetherbox::{
+    civilizations::{worker_name, Accord, Relation},
+    dominion,
+};
+
+#[derive(Default)]
+pub(super) struct Atlas {
+    lens: [f32; 4],
+    pub seat: u32,
+}
+
+impl Atlas {
+    pub fn project(&mut self, camera: Camera, pane: [u16; 2]) {
+        let [x, y] = camera.origin(pane);
+        let p = camera.pitch();
+        self.lens = [
+            x / pane[0] as f32,
+            y / pane[1] as f32,
+            p / pane[0] as f32,
+            p / pane[1] as f32,
+        ];
+    }
+    pub fn lens(&self, w: &World) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(28);
+        for f in self.lens {
+            bytes.extend(f.to_le_bytes());
+        }
+        bytes.extend(w.tick().to_le_bytes());
+        bytes.extend(u32::from(w.side()).to_le_bytes());
+        bytes
+    }
+}
+
+fn words(buf: &mut Vec<u8>, fields: &[u32]) {
+    for n in fields {
+        buf.extend(n.to_le_bytes());
+    }
+}
+fn text(buf: &mut Vec<u8>, s: &str) {
+    words(buf, &[s.len() as u32]);
+    buf.extend_from_slice(s.as_bytes());
+}
+
+fn crown(w: &World, id: u32) -> u32 {
+    w.capital_of(w.protector_of(id).unwrap_or(id))
+}
+
+fn ties(w: &World, seat: u32, id: u32) -> u32 {
+    let c = w.civilizations();
+    if seat == 0 {
+        return 0;
+    }
+    if w.protector_of(id).is_some_and(|p| w.capital_of(p) == seat) {
+        return 6;
+    }
+    let other = crown(w, id);
+    if seat == other {
+        return 7;
+    }
+    if c.relation(seat, other) == Some(Relation::War) {
+        return 2;
+    }
+    match c.accord(seat, other) {
+        Some(Accord::Alliance) => 1,
+        Some(Accord::Truce { .. }) => 5,
+        _ if c.relation(seat, other) == Some(Relation::Trade) => 3,
+        _ if c.knows(seat, other) => 4,
+        _ => 0,
+    }
+}
+
+pub(super) fn snapshot(host: &Host) -> Option<Vec<u8>> {
+    let w = &host.world;
+    let c = w.civilizations();
+    let towns = c.towns();
+    let grid = dominion::survey(w);
+    if grid.len() != usize::from(w.side()).pow(2) {
+        return None;
+    }
+    let active = towns.iter().filter(|t| c.population(t.id) > 0).count();
+    let mut buf = Vec::with_capacity(32 + grid.len() * 4 + active * 120);
+    words(
+        &mut buf,
+        &[0x444f4d31, w.side().into(), active as u32, host.chart.seat],
+    );
+    buf.extend(w.tick().to_le_bytes());
+    for k in grid {
+        if k.town > 0xffffff {
+            return None;
+        }
+        words(
+            &mut buf,
+            &[k.town
+                | ((k.contested as u32) << 24)
+                | ((k.occupied as u32) << 25)
+                | ((k.maritime as u32) << 26)],
+        );
+    }
+    let mut census = vec![[0u32; 5]; towns.len()];
+    for a in c.workers().iter().filter(|a| a.hp > 0) {
+        if let (Some(item), Some(kind)) = (
+            census.get_mut(a.town.saturating_sub(1) as usize),
+            w.lineage(a.id),
+        ) {
+            item[kind as usize] += 1;
+        }
+    }
+    for (i, t) in towns.iter().enumerate() {
+        let pop = c.population(t.id);
+        if pop == 0 {
+            continue;
+        }
+        let capital = crown(w, t.id);
+        let h = dominion::heraldry(w.seed(), capital);
+        words(
+            &mut buf,
+            &[
+                t.id,
+                capital,
+                t.x.into(),
+                t.y.into(),
+                pop as u32,
+                c.house_count(t.id) as u32,
+                t.food.into(),
+                t.hungry_ticks.into(),
+                h.primary,
+                h.secondary,
+                h.emblem.into(),
+                h.pattern.into(),
+                ties(w, host.chart.seat, t.id),
+                t.culture as u32,
+            ],
+        );
+        words(&mut buf, &census[i]);
+        text(
+            &mut buf,
+            &w.town_name(t.id).unwrap_or_else(|| "Outpost".into()),
+        );
+        text(&mut buf, t.culture.name());
+        let leader = c
+            .leader(t.id)
+            .map(|l| worker_name(l.worker_id, t.culture))
+            .unwrap_or_default();
+        text(&mut buf, &leader);
+        if buf.len() > 1_900_000 {
+            return None;
+        }
+    }
+    let count_pos = buf.len();
+    words(&mut buf, &[0]);
+    let mut count = 0u32;
+    for army in c.campaigns() {
+        let mut ranks = army.roster.iter().filter_map(|id| {
+            let i = c.workers().binary_search_by_key(id, |a| a.id).ok()?;
+            let a = &c.workers()[i];
+            (a.hp > 0).then_some(a)
+        });
+        let Some(a) = ranks.next() else {
+            continue;
+        };
+        words(
+            &mut buf,
+            &[
+                army.origin,
+                army.target,
+                a.x.into(),
+                a.y.into(),
+                1 + ranks.count() as u32,
+                army.first_contact.is_some() as u32,
+            ],
+        );
+        count += 1;
+    }
+    buf[count_pos..count_pos + 4].copy_from_slice(&count.to_le_bytes());
+    let traffic = c
+        .voyages()
+        .iter()
+        .map(|v| (v.origin, v.destination, v.position, 1))
+        .chain(
+            c.caravans()
+                .iter()
+                .map(|v| (v.origin, v.destination, v.position, 0)),
+        );
+    words(&mut buf, &[(c.voyages().len() + c.caravans().len()) as u32]);
+    for (from, to, (x, y), kind) in traffic {
+        words(&mut buf, &[from, to, x.into(), y.into(), kind]);
+    }
+    Some(buf)
+}
