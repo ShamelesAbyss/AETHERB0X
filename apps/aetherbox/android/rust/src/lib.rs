@@ -878,6 +878,14 @@ fn inspection_subject(world:&World, anchor_x:u16, anchor_y:u16, watched:Option<I
             let _=write!(out,"\nTown {:?} #{} · {stage}\nResidents: {}  ·  Houses: {} (next: {hw}w/{hs}s)\nReserves: food {}, wood {}, stone {}\nWorkshop: {}  ·  Hunger: {} ticks\nDefense: {fort_label}\n",
                 town.culture,town.id,civ.population(town.id),civ.house_count(town.id),town.food,town.wood,town.stone,tier,town.hungry_ticks);
             if world.is_frontier() {
+                let mut count=[0usize;4];
+                for a in civ.workers().iter().filter(|a|a.town==town.id && a.hp>0) {
+                    if let Some(kind)=world.lineage(a.id) { count[kind as usize]+=1; }
+                }
+                let peoples=aetherbox::lineage::Lineage::ALL.into_iter().zip(count)
+                    .filter(|(_,n)|*n!=0).map(|(kind,n)|format!("{} {n}",kind.name()))
+                    .collect::<Vec<_>>().join("  ·  ");
+                if !peoples.is_empty(){let _=writeln!(out,"{peoples}");}
                 let capital=world.capital_of(town.id);
                 let seats=world.realm_size(town.id);
                 if seats>1 {
@@ -909,7 +917,11 @@ fn inspection_subject(world:&World, anchor_x:u16, anchor_y:u16, watched:Option<I
                     let _=writeln!(out,"  tick {} · {} (actor #{})", d.tick, d.kind.label(), d.actor_id);
                 }
             }
+            // Leave room for the selected resident, equipment and terrain.
+            // Long lists used to make the entire 4 KiB JNI report disappear.
+            let mut omitted=0usize;
             for other in civ.towns().iter().filter(|t| t.id != town.id && t.residents > 0) {
+                if world.is_frontier() && out.len()>1800 {omitted+=1; continue;}
                 if let Some(rel) = civ.relation(town.id, other.id) {
                     let cause = civ.dispute_cause(town.id, other.id)
                         .map_or(String::new(), |c| format!(" ({})", c.label()));
@@ -918,6 +930,7 @@ fn inspection_subject(world:&World, anchor_x:u16, anchor_y:u16, watched:Option<I
                     let _=writeln!(out,"Relation #{}: {rel:?}{cause} · {accord}", other.id);
                 }
             }
+            if omitted!=0 {let _=writeln!(out,"{omitted} more towns outside this view");}
         } else {
             let _=write!(out,"\nTown {:?} #{}\nResidents: {}  ·  Houses: {}\nReserves: food {}, wood {}, stone {}\nWorkshop: {}  ·  Hunger: {} ticks\n",
                 town.culture,town.id,town.residents,town.houses,town.food,town.wood,town.stone,tier,town.hungry_ticks);
@@ -971,11 +984,24 @@ fn inspection_subject(world:&World, anchor_x:u16, anchor_y:u16, watched:Option<I
         civ.workers().iter().filter(|w|w.x==x&&w.y==y&&w.hp>0).min_by_key(|w|w.id)
     });
     if let Some(worker) = worker {
+        if let Some(kind)=world.lineage(worker.id) {
+            if let Some(t)=civ.towns().iter().find(|t|t.id==worker.town) {
+                let _=writeln!(out,"{}  ·  {} culture  ·  {}",kind.name(),t.culture.name(),
+                    world.industry().tier(t.id).title(t.culture));
+            }
+        }
         append_worker(&mut out, civ, worker, world.ruleset() == aetherbox::Ruleset::V020);
     }
     let _=write!(out,"\nTerrain · {:?}\nElevation: {} cm\nWater: {}  ·  Lava: {}  ·  Ice: {}\nTemperature (simulation tenths): {}\nSoil moisture: {}  ·  Vegetation: {}",
         cell.material,cell.elevation_cm,cell.water_mu,cell.lava_mu,cell.ice_mu,cell.temp_d10,
         cell.soil_moisture_mu,cell.vegetation_mu);
+    if world.is_frontier() && out.len()>INSPECTION_CAPACITY {
+        const NOTICE:&str="\nMore entries omitted from this view.";
+        let limit=INSPECTION_CAPACITY-NOTICE.len();
+        let end=out.as_bytes()[..limit].iter().rposition(|&b|b==b'\n')?;
+        out.truncate(end);
+        out.push_str(NOTICE);
+    }
     (out.len()<=INSPECTION_CAPACITY).then_some(out)
 }
 
@@ -2598,6 +2624,28 @@ mod tests {
             assert_eq!(ab_android_tick(owner),1);
             ab_android_destroy(owner);
         }
+    }
+
+    #[test]
+    fn frontier_inspector_separates_body_from_culture_and_keeps_legacy_reports_intact(){
+        let mut w=World::new_frontier(9181,Preset::Watershed,64).unwrap();
+        let mut j=Journal::new_frontier(9181,Preset::Watershed,64).unwrap();
+        assert!(landfall::settle(&mut w,&mut j));
+        let data=j.encode();
+        let before=w.canonical_bytes().unwrap();
+        for a in w.civilizations().workers() {
+            let kind=w.lineage(a.id).unwrap();
+            let detail=inspection_subject(&w,a.x,a.y,Some(InspectionSubject::Worker(a.id))).unwrap();
+            assert!(detail.contains(kind.name()) && detail.contains(" culture"));
+            assert!(detail.len()<=INSPECTION_CAPACITY);
+        }
+        let (_,cold)=Journal::reopen(&data).unwrap();
+        for t in w.civilizations().towns(){
+            let report=inspection(&w,t.x,t.y).unwrap();
+            assert!(report.contains("Residents:"));
+            assert_eq!(inspection(&cold,t.x,t.y).unwrap(),report);
+        }
+        assert!(before==w.canonical_bytes().unwrap());
     }
 
     #[test]
