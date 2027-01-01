@@ -111,7 +111,10 @@ impl World {
     pub fn town_name(&self, id: u32) -> Option<String> {
         let town = self.civilizations().towns().iter().find(|t| t.id == id)?;
         if self.preset.is_forged() {
-            return Some(place_names::homeland(self.seed(), id, town.culture as usize));
+            // A family or scale change creates a distinct naming tradition.
+            // Never include the current population, flag or moving shoreline.
+            let coast = (self.preset as u64) << 40 | (u64::from(self.side()) << 24);
+            return Some(place_names::homeland(self.seed() ^ coast, id, town.culture as usize));
         }
         Some(place_names::settlement(
             self.seed(),

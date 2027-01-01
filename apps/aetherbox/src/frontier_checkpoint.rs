@@ -42,6 +42,12 @@ const MAGIC: &[u8; 4] = b"AFP1";
 // AFB1 is an authoritative private anchor with no full journal to replay.
 // Never invalidate it through this optional ABJF cache policy.
 fn disposable_revision(binding: &[u8]) -> Option<&'static [u8; 4]> {
+    // New landscapes have a separate disposable revision. A portable
+    // pre-release preview can be replayed even after its terrain changes.
+    // Private AFB1 histories remain authoritative, with no invalidation.
+    if binding.starts_with(b"ABJF") && matches!(binding.get(14), Some(7..=13)) {
+        return Some(b"WFG1");
+    }
     // Bit 5 is the Dominion flag in lineage::frontier_flags, in both modes.
     (binding.starts_with(b"ABJF") && binding.get(15).is_some_and(|flags| flags & 0x20 != 0))
         .then_some(b"DOM1")

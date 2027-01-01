@@ -374,7 +374,7 @@ fn chart(w: &World, id: u32) -> Vec<u8> {
     word(&mut out, n as u32);
     word(&mut out, w.bestiary().individuals().len() as u32);
     word(&mut out, w.civilizations().towns().len() as u32);
-    label(&mut out, &name(w.seed(), id));
+    label(&mut out, &name(w.seed() ^ (u64::from(w.side()) << 32), id));
     label(&mut out, &detail);
     for (i, c) in cells.iter().enumerate() {
         let shore = neighbors(i, n).any(|k| land[k] != land[i]);
