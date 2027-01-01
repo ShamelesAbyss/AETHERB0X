@@ -1,8 +1,9 @@
 //! One buffered touch stroke. No tile is touched before a valid release.
 use aetherbox::{
-    journal::{Command, Journal, JournalError},
+    journal::{Brush, Command, Journal, JournalError, Receipt},
+    powers::{BrushShape, Direction, Power},
     paint_stroke::{PaintBatch, PaintStroke},
-    presentation::PaintSelection,
+    presentation::{PaintSelection, WorldUi},
     view::Camera,
     Tool, World,
 };
@@ -60,11 +61,42 @@ impl Gesture {
         self.stroke.sample((tile[0], tile[1])).is_ok()
     }
 
-    pub(super) fn finish(self, journal: &mut Journal, world: &mut World) -> i32 {
+    pub(super) fn finish(self, journal: &mut Journal, world: &mut World, ui: &mut WorldUi) -> i32 {
         let Ok(batch) = self.stroke.finish() else {
             return DISCARDED;
         };
-        apply_batch(self.selection, batch, journal, world)
+        let report = apply_batch(self.selection, batch, journal, world);
+        if let PaintSelection::Waterline { rain, .. } = self.selection {
+            let name = if rain { "Rain line" } else { "Dry line" };
+            // A saturated wet tile or already-dry tile may produce an
+            // accepted no-op native record. Count writes separately.
+            ui.record_outcome(
+                report.accepted > 0,
+                format!(
+                    "{name}: {} of {} tiles changed · {} recorded",
+                    report.changed, report.count, report.accepted
+                ),
+            );
+        }
+        report.status()
+    }
+}
+
+struct BatchReport {
+    accepted: usize,
+    changed: usize,
+    count: usize,
+}
+
+impl BatchReport {
+    fn status(&self) -> i32 {
+        if self.accepted == 0 {
+            DISCARDED
+        } else if self.accepted == self.count {
+            COMMITTED
+        } else {
+            PARTIAL
+        }
     }
 }
 
@@ -73,9 +105,12 @@ fn apply_batch(
     batch: PaintBatch,
     journal: &mut Journal,
     world: &mut World,
-) -> i32 {
-    let mut accepted = 0;
-    let count = batch.tiles().len();
+) -> BatchReport {
+    let mut report = BatchReport {
+        accepted: 0,
+        changed: 0,
+        count: batch.tiles().len(),
+    };
     for &(x, y) in batch.tiles() {
         let command = match selection {
             PaintSelection::Paint(material) => Command::Terrain {
@@ -84,20 +119,26 @@ fn apply_batch(
                 tool: Tool::Paint(material),
             },
             PaintSelection::Biome(profile) => Command::Biome { x, y, profile },
+            PaintSelection::Waterline { rain, intensity } => Command::Power {
+                x,
+                y,
+                power: if rain { Power::RainHalo } else { Power::Dryspell },
+                direction: Direction::North, // Neither action uses direction.
+                brush: Some(Brush { shape: BrushShape::Point, radius: 0, intensity }),
+            },
         };
         match journal.commit(world, command) {
-            Ok(_) => accepted += 1,
+            Ok(receipt) => {
+                report.accepted += 1;
+                if matches!(receipt, Receipt::Power(r) if r.changed > 0) {
+                    report.changed += 1;
+                }
+            }
             Err(JournalError::Limit) => break,
             Err(_) => continue,
         }
     }
-    if accepted == 0 {
-        DISCARDED
-    } else if accepted == count {
-        COMMITTED
-    } else {
-        PARTIAL
-    }
+    report
 }
 
 #[cfg(test)]
@@ -122,7 +163,7 @@ mod tests {
         assert!(!drag.matches(PaintSelection::Biome(Profile::WhisperGlade), cam, pane));
         assert!(!drag.matches(tool, cam, [640, 639]));
         assert_eq!(j.encode(), before);
-        assert_eq!(drag.finish(&mut j, &mut w), COMMITTED);
+        assert_eq!(drag.finish(&mut j, &mut w, &mut WorldUi::default()), COMMITTED);
         assert_eq!(j.encode().len() - before.len(), 4 * 32);
         for xy in 25..=28 {
             assert_eq!(w.cell(xy, xy).unwrap().material, material);
@@ -160,7 +201,7 @@ mod tests {
                 batch,
                 &mut j,
                 &mut w
-            ),
+            ).status(),
             PARTIAL
         );
         assert_eq!(j.encode().len() - before, 32);

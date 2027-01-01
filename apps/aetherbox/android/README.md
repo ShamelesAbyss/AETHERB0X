@@ -223,3 +223,13 @@ then writes a separate Realm Shelf entry. Use **Load saved world** to open
 that copy. The current world and existing slots are not overwritten. Larger
 or older worlds may take longer to validate; private checkpoint data is not
 accepted, and the existing replay limits still apply.
+
+### Waterline brush (post-v0.2.0 development)
+
+With **Brush drag** on, select **Rain** or **Dryspell** in Weather and drag
+one finger to affect individual tiles along the stroke at the selected
+**Force**. A single tap still uses the selected brush shape. A valid drag
+affects at most 24 distinct tiles and applies on release. Pinching, a
+surface change, or dragging into the power drawer cancels the pending
+stroke. The result distinguishes tiles actually changed from accepted
+commands recorded in the journal. No new save format is required.

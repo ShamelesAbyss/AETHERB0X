@@ -496,7 +496,10 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                     maybeCue();
                     changed();
                 }
-                if(response==6)announce("Some tiles could not be painted");
+                final byte[] outcome=prepareExport(nativeHost,LAST_OUTCOME_TEXT);
+                if(outcome!=null&&outcome.length>0&&outcome.length<=512)
+                    announce(new String(outcome,StandardCharsets.UTF_8));
+                else if(response==6)announce("Some tiles could not be painted");
                 else if(response==7)announce("No tiles painted");
                 return;
             }
@@ -546,7 +549,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         brushDragEnabled=!brushDragEnabled;
         final boolean enabled=brushDragEnabled;
         work.post(()->{
-            if(!destroyed)announce(enabled?"Brush drag on · Paint or Biome with one finger; pinch to zoom"
+            if(!destroyed)announce(enabled?"Brush drag on · Paint, Biome, Rain or Dryspell; pinch to zoom"
                     :"Brush drag off · one finger pans");
         });
     }

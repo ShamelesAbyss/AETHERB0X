@@ -1222,11 +1222,15 @@ impl Default for WorldUi {
 }
 
 /// Explicit allow-list for repeatable, world-coordinate brush strokes.
-/// A single-shot power, actor action, or inspector tap is never a paint tool.
+/// Other single-shot powers and all actor actions remain tap-only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaintSelection {
     Paint(eidolith::entropy::EntropyMaterial),
     Biome(crate::biome_brush::Profile),
+    Waterline {
+        rain: bool,
+        intensity: crate::powers::Intensity,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1253,6 +1257,15 @@ impl WorldUi {
         match self.hud.selected() {
             crate::hud::Action::Paint(material) => Some(PaintSelection::Paint(material)),
             crate::hud::Action::Biome(profile) => Some(PaintSelection::Biome(profile)),
+            crate::hud::Action::Power(
+                power @ (crate::powers::Power::RainHalo | crate::powers::Power::Dryspell),
+            ) => Some(PaintSelection::Waterline {
+                rain: power == crate::powers::Power::RainHalo,
+                intensity: self
+                    .hud
+                    .brush()
+                    .map_or(crate::powers::Intensity::Steady, |brush| brush.intensity),
+            }),
             _ => None,
         }
     }
@@ -1320,6 +1333,10 @@ impl WorldUi {
 
     pub fn last_outcome(&self) -> Option<&ActionOutcome> {
         self.last_outcome.as_ref()
+    }
+
+    pub fn clear_outcome(&mut self) {
+        self.last_outcome = None;
     }
 
     pub fn record_outcome(&mut self, accepted: bool, summary: impl Into<String>) {
@@ -2051,7 +2068,7 @@ impl WorldUi {
 mod citizen_projection_tests {
     use super::*;
     #[test]
-    fn gesture_picks_only_paint_and_biome_and_never_captures_hud_backing() {
+    fn gesture_picks_repeatable_tools_and_never_captures_hud_backing() {
         use crate::{biome_brush::Profile, hud::Action, Preset};
         use eidolith::entropy::EntropyMaterial;
         let world = World::new(17, Preset::BoxWorld, 32).unwrap();

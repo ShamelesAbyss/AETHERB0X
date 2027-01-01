@@ -1176,6 +1176,9 @@ pub unsafe extern "C" fn ab_android_action(
         let Some(host) = (unsafe { own(p) }) else {
             return 0;
         };
+        if action == 8 {
+            host.ui.clear_outcome();
+        }
         if action == 9 {
             host.paint_gesture=None;
             return 0;
@@ -1202,7 +1205,7 @@ pub unsafe extern "C" fn ab_android_action(
                 if pending.matches(selection,camera,pane)
                     && host.ui.paint_gesture_segment_clear(pane,pending.previous(),point)
                     && pending.sample(point,tile) {
-                    if action==8 {return pending.finish(&mut host.journal,&mut host.world);}
+                    if action==8 {return pending.finish(&mut host.journal,&mut host.world,&mut host.ui);}
                     host.paint_gesture=Some(pending);
                     return 0;
                 }
@@ -1276,6 +1279,190 @@ mod civic_expansion_abi_fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waterline_native_touch_uses_force_point_cells_and_exact_replay() {
+        use aetherbox::{
+            hud::{Action, Category, Hud, HudHit},
+            powers::{Intensity, Power},
+            Ruleset, Tool,
+        };
+        use eidolith::entropy::EntropyMaterial;
+        const PANE: [u16; 2] = [320, 440];
+
+        // The mirror uses the public hit test only to locate actual drawer
+        // buttons. The owning UI receives every select/move through its ABI.
+        fn pick(hud: Hud, finds: impl Fn(Hud) -> bool) -> Option<[f32; 2]> {
+            for y in (220..440).step_by(2) {
+                for x in (4..320).step_by(4) {
+                    let mut probe = hud;
+                    let point = [x as f32, y as f32];
+                    if probe.tap(PANE, point[0], point[1]) == HudHit::Consumed && finds(probe) {
+                        return Some(point);
+                    }
+                }
+            }
+            None
+        }
+
+        fn action(p: *mut Host, op: u32, [x, y]: [f32; 2]) -> i32 {
+            unsafe { ab_android_action(p, PANE[0].into(), PANE[1].into(), op, x, y, 1.) }
+        }
+
+        fn use_button(p: *mut Host, hud: &mut Hud, point: [f32; 2]) {
+            assert_eq!(hud.tap(PANE, point[0], point[1]), HudHit::Consumed);
+            assert_eq!(action(p, 3, point), 1);
+        }
+
+        fn power(p: *mut Host, hud: &mut Hud, target: Power) {
+            for _ in 0..8 {
+                if hud.selected() == Action::Power(target) {
+                    return;
+                }
+                if let Some(point) = pick(*hud, |h| h.selected() == Action::Power(target)) {
+                    use_button(p, hud, point);
+                    return;
+                }
+                use_button(p, hud, [268., 364.]); // Actual Next button on the compact HUD.
+            }
+            panic!("weather power {target:?} not found");
+        }
+
+        fn force(p: *mut Host, hud: &mut Hud, target: Intensity) {
+            for _ in 0..8 {
+                if let Some(point) = pick(*hud, |h| {
+                    h.brush().is_some_and(|b| b.intensity == target)
+                        && hud.brush() != h.brush()
+                        && hud.selected() == h.selected()
+                }) {
+                    use_button(p, hud, point);
+                    return;
+                }
+                use_button(p, hud, [268., 364.]); // Compact Weather paginates Force.
+            }
+            panic!("native Force {target:?} not found");
+        }
+
+        fn save(p: *mut Host) -> Vec<u8> {
+            unsafe {
+                let n = ab_android_save(p, ptr::null_mut(), 0);
+                assert!(n >= 32);
+                let mut out = vec![0u8; n];
+                assert_eq!(ab_android_save(p, out.as_mut_ptr(), n), n);
+                out
+            }
+        }
+
+        fn report(p: *mut Host) -> String {
+            unsafe {
+                let n = ab_android_prepare_export(p, LAST_OUTCOME_TEXT);
+                let mut out = vec![0u8; n];
+                if n > 0 {
+                    assert_eq!(ab_android_take_export(p, out.as_mut_ptr(), n), n);
+                }
+                String::from_utf8(out).unwrap()
+            }
+        }
+
+        for ruleset in [Ruleset::V010, Ruleset::V020] {
+            let p = ab_android_create_sized(
+                4507,
+                3 | if ruleset == Ruleset::V020 { RULESET_V020_FLAG } else { 0 },
+                false,
+                64,
+            );
+            assert!(!p.is_null());
+            let mut hud = Hud::default();
+            hud.set_dock_expanded(false);
+            let weather = pick(hud, |h| h.category() == Category::Weather).unwrap();
+            use_button(p, &mut hud, weather);
+            power(p, &mut hud, Power::RainHalo);
+            force(p, &mut hud, Intensity::Gentle);
+            force(p, &mut hud, Intensity::Steady);
+            force(p, &mut hud, Intensity::Grand);
+            let (col, row) = unsafe {
+                let w = &own(p).unwrap().world;
+                (15..25).flat_map(|y| (4..28).map(move |x| (x, y)))
+                    .find(|&(x, y)| (x..=x+3).all(|i| w.cell(i, y).is_some_and(|c|
+                        c.material != EntropyMaterial::Bedrock && c.water_mu == 0)))
+                    .expect("four dry cells")
+            };
+            let xy = |x: u16, y: u16| [5. * (f32::from(x) + 0.5), 60. + 5. * (f32::from(y) + 0.5)];
+            let origin = xy(col, row);
+            let end = xy(col + 2, row);
+            let original = save(p);
+            assert_eq!(action(p, 6, origin), 0);
+            assert_eq!(action(p, 7, end), 0);
+            assert_eq!(save(p), original);
+            assert_eq!(action(p, 8, origin), paint_gesture::COMMITTED);
+            assert_eq!(report(p), "OK: Rain line: 3 of 3 tiles changed · 3 recorded");
+            assert_eq!(save(p).len() - original.len(), 3 * 32);
+            unsafe {
+                let w = &own(p).unwrap().world;
+                for x in col..=col+2 { assert_eq!(w.cell(x, row).unwrap().water_mu, 720); }
+                assert_eq!(w.cell(col+3, row).unwrap().water_mu, 0);
+            }
+
+            // Select Dryspell and keep exercising the same actual route;
+            // the native force retained across weather actions is still Grand.
+            power(p, &mut hud, Power::Dryspell);
+            let dry_before = save(p);
+            assert_eq!(action(p, 6, origin), 0);
+            assert_eq!(action(p, 8, end), paint_gesture::COMMITTED);
+            assert_eq!(report(p), "OK: Dry line: 3 of 3 tiles changed · 3 recorded");
+            assert_eq!(save(p).len() - dry_before.len(), 3 * 32);
+            unsafe {
+                let w = &own(p).unwrap().world;
+                for x in col..=col+2 { assert_eq!(w.cell(x, row).unwrap().water_mu, 150); }
+                assert_eq!(w.cell(col+3, row).unwrap().water_mu, 0);
+            }
+
+            let cancel_before = save(p);
+            assert_eq!(action(p, 6, origin), 0);
+            assert_eq!(action(p, 9, origin), 0); // Android cancel/pinch.
+            assert_eq!(action(p, 8, end), paint_gesture::DISCARDED);
+            assert_eq!(report(p), ""); // No stale accepted Waterline message.
+            assert_eq!(action(p, 6, origin), 0);
+            assert_eq!(
+                unsafe { ab_android_action(p, PANE[0].into(), 442, 8, end[0], end[1], 1.) },
+                paint_gesture::DISCARDED
+            );
+            assert_eq!(action(p, 6, origin), 0);
+            assert_eq!(action(p, 8, [160., 427.]), paint_gesture::DISCARDED); // Drawer backing.
+            assert_eq!(action(p, 6, origin), 0);
+            assert_eq!(action(p, 8, xy(col + 24, row)), paint_gesture::DISCARDED); // Budget.
+            assert_eq!(save(p), cancel_before);
+
+            // Fill only the target using pre-existing public terrain commands:
+            // a stationary native stroke then records exactly one zero-write
+            // row, not an invented water change and not a rejected action.
+            power(p, &mut hud, Power::RainHalo);
+            unsafe {
+                let host = own(p).unwrap();
+                for _ in 0..67 {
+                    host.journal.commit(&mut host.world, Command::Terrain {
+                        x: col, y: row, tool: Tool::Rain,
+                    }).unwrap();
+                }
+                assert_eq!(host.world.cell(col, row).unwrap().water_mu, 32_000);
+            }
+            let saturated = save(p);
+            let unchanged = unsafe { own(p).unwrap().world.canonical_bytes().unwrap() };
+            assert_eq!(action(p, 6, origin), 0);
+            assert_eq!(action(p, 8, origin), paint_gesture::COMMITTED);
+            assert_eq!(report(p), "OK: Rain line: 0 of 1 tiles changed · 1 recorded");
+            let bytes = save(p);
+            assert_eq!(bytes.len() - saturated.len(), 32);
+            assert_eq!(&bytes[..4], if ruleset == Ruleset::V020 { b"ABJ8" } else { b"ABJ1" });
+            let (cold_j, cold_w) = Journal::reopen(&bytes).unwrap();
+            assert_eq!(cold_j.encode(), bytes);
+            assert_eq!(cold_w.canonical_bytes().unwrap(), unchanged);
+            unsafe {
+                assert_eq!(own(p).unwrap().world.canonical_bytes().unwrap(), unchanged);
+                ab_android_destroy(p);
+            }
+        }
+    }
 
     mod civic_expansion_abi {
         use super::*;
