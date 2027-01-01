@@ -16,7 +16,7 @@ final class FamilyBook {
         final int id, entered, lost, generation, originId, homeId;
         final String name, origin, home;
         final boolean born, leader;
-        final Person guardian;
+        final Person guardian, root;
         final List<Person> children = new ArrayList<>();
         int descendants, livingDescendants;
 
@@ -24,6 +24,7 @@ final class FamilyBook {
                int entered, int lost, boolean born, boolean leader) {
             this.id = id;
             this.guardian = guardian;
+            root = guardian == null ? this : guardian.root;
             this.name = name;
             this.originId = originId;
             this.origin = origin;
@@ -76,11 +77,13 @@ final class FamilyBook {
      * Naming a new leader never implies that their predecessor died. */
     static final class Memory {
         static final int LEADER = 1, FOUNDED = 2, LANDED = 3, BIRTH = 4, LOSS = 5;
-        final int tick, kind;
+        final int tick, kind, townId, fromId;
         final String town, from;
         final Person subject, related;
 
-        Memory(int tick, int kind, String town, String from, Person subject, Person related) {
+        Memory(int tick, int kind, int townId, int fromId, String town, String from, Person subject, Person related) {
+            this.townId = townId;
+            this.fromId = fromId;
             this.tick = tick;
             this.kind = kind;
             this.town = town;
@@ -165,7 +168,7 @@ final class FamilyBook {
             int schema = octet(b);
             if (schema != '1' && schema != '2') return null;
             int year = word(b), nameCount = word(b), townCount = word(b), count = b.getInt();
-            if (year == 0 || nameCount > 720 || townCount > 12 || count < 0 || count > 98340)
+            if (year == 0 || nameCount > 720 || townCount > 255 || count < 0 || count > 98340)
                 return null;
             String[] names = new String[nameCount], towns = new String[townCount + 1];
             for (int i = 0; i < nameCount; i++) names[i] = string(b);
@@ -239,7 +242,8 @@ final class FamilyBook {
                         break;
                     default: return null;
                 }
-                history.add(new Memory(tick, kind, towns[town], from, actor, related));
+                history.add(new Memory(tick, kind, town, from == null ? 0 : link,
+                        towns[town], from, actor, related));
             }
             Collections.reverse(history);
             return new FamilyBook(year, people, omitted, history);

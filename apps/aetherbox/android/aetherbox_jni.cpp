@@ -96,7 +96,7 @@ std::vector<uint8_t> exactJournal(AppWorld* world) {
 }
 
 extern "C" JNIEXPORT jintArray JNICALL APP(terrainPreview)(JNIEnv* env,jclass,jlong seed,jint index,jint side) {
-    if(index<0 || index>6 || (side!=64 && side!=96 && side!=128))return nullptr;
+    if(index<0 || index>6 || (side!=64 && side!=96 && side!=128 && side!=256))return nullptr;
     try {
         std::vector<uint32_t> pixels(side*side);
         if(!ab_android_preview(static_cast<uint64_t>(seed),index,side,pixels.data(),pixels.size()))return nullptr;
@@ -372,13 +372,13 @@ extern "C" JNIEXPORT jintArray JNICALL APP(rehearse)(JNIEnv* env,jclass) {
 
 extern "C" JNIEXPORT jbyteArray JNICALL APP(prepareExport)(JNIEnv* env,jclass,jlong key,jint kind) {
     auto* h=host(key);
-    if(!h||kind<0||kind==3||kind>9)return nullptr;
+    if(!h||kind<0||kind==3||kind>11)return nullptr;
     if(kind>=4&&(!h->playing||!h->surface||h->gallery_pose>=0||h->fallback_renderer))return nullptr;
     try {
         const size_t n=ab_android_prepare_export(h->world,static_cast<uint32_t>(kind));
-        // 9 is an app-private binary household snapshot. Keep all existing
+        // 9 and 10 are private household and exchange snapshots. Keep existing
         // text kinds limited to 32 KiB and the global transfer cap at 2 MiB.
-        const size_t limit = kind>=4&&kind<=8 ? 32u*1024u : 2u*1024u*1024u;
+        const size_t limit = (kind>=4&&kind<=8)||kind>=10 ? 32u*1024u : 2u*1024u*1024u;
         if(n==0||n>limit||(kind==2&&n!=228))return nullptr;
         std::vector<uint8_t> data(n);
         if(ab_android_take_export(h->world,data.data(),n)!=n)return nullptr;

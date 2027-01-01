@@ -61,6 +61,15 @@ fn year(tick: u64) -> u64 {
 }
 
 impl World {
+    /// Cumulative births, deaths, contacts, trades and declarations from the
+    /// same accepted events the Chronicle uses, independent of camera or UI.
+    pub fn civic_totals(&self) -> (usize, usize, usize, usize, usize) {
+        if self.is_frontier(){return self.civilizations().live_totals();}
+        let a=&self.annals;
+        (a.towns.values().map(|t|t.births).sum(), a.towns.values().map(|t|t.lost).sum(),
+         a.contacts.len(), a.trades, a.wars)
+    }
+
     pub(crate) fn close_chronicle_tick(&mut self) {
         let mut history = std::mem::take(&mut self.annals);
         history.observe(self);

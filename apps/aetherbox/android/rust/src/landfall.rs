@@ -29,7 +29,8 @@ pub(super) fn settle(world: &mut World, journal: &mut Journal) -> bool {
     }
     sites.sort_unstable_by(|a,b| b.cmp(a));
     let mut homes: Vec<(u16,u16)> = Vec::new();
-    for culture in [Culture::Verdant, Culture::Stonekin, Culture::Emberborn] {
+    let peoples = [Culture::Verdant, Culture::Stonekin, Culture::Emberborn, Culture::Dawnfolk];
+    for &culture in peoples.iter().take(if world.is_frontier(){4}else{3}) {
         let best = sites.iter().filter(|&&(_,x,y)| homes.iter()
             .all(|&(i,j)| x.abs_diff(i)+y.abs_diff(j)>=6))
             .max_by_key(|&&(s,x,y)| {
@@ -43,7 +44,8 @@ pub(super) fn settle(world: &mut World, journal: &mut Journal) -> bool {
         }
         homes.push((x,y));
     }
-    if homes.len()<2 || journal.commit(world,Command::SetCivicExpansion(true)).is_err() {return false;}
+    if homes.len()<2 || (!world.civic_expansion()
+        && journal.commit(world,Command::SetCivicExpansion(true)).is_err()) {return false;}
     let mut occupied = homes.clone();
     let area = u32::from(side).pow(2);
     for (k,kind) in Kind::ALL.into_iter().enumerate() {
@@ -51,8 +53,8 @@ pub(super) fn settle(world: &mut World, journal: &mut Journal) -> bool {
             let start = (world.seed() as u32).wrapping_add(863*k as u32+677*n) % area;
             // Odd stride visits every tile on these power-of-two maps.
             for off in 0..area {
-                let index = ((start+off*103) % area) as u16;
-                let (x,y) = (index%side,index/side);
+                let index = (start+off*103) % area;
+                let (x,y) = ((index%u32::from(side)) as u16,(index/u32::from(side)) as u16);
                 if occupied.contains(&(x,y)) || !world.cell(x,y).is_some_and(|c|kind.suitable(c)) {continue;}
                 if matches!(journal.commit(world, Command::Spawn{x,y,kind}),Ok(Receipt::Spawn(_))) {
                     occupied.push((x,y));
@@ -83,10 +85,18 @@ impl Host {
             let _=writeln!(out,"{}|{}  ·  {}  ·  {} residents  ·  {} homes",t.id,self.world.town_name(t.id).unwrap_or_default(),t.culture.name(),t.residents,t.houses);
         }
         // Stable IDs only. A dead worker must never transfer a watch to a replacement.
+        let migrants:std::collections::BTreeMap<_,_>=civ.expeditions().map(|m|(m.worker_id,m)).collect();
         for a in civ.workers().iter().filter(|a| a.hp > 0) {
-            let Some(t) = civ.towns().iter().find(|t|t.id==a.town) else {continue};
+            let Some(t) = civ.towns().get(a.town as usize-1) else {continue};
             let crown = if civ.leader(t.id).is_some_and(|l| l.worker_id==a.id) {"  ·  Leader"} else {""};
-            let _=writeln!(out,"-{}|{}  ·  {} {}  ·  {:?}{}",a.id,worker_name(a.id,t.culture),t.culture.name(),t.id,a.job,crown);
+            let duty=if let Some((to,commander))=civ.campaign_role(a.id) {
+                format!("{} → #{to}",if commander{"Standard"}else{"Soldier"})
+            }else if let Some(m)=migrants.get(&a.id){
+                format!("Settler → {}, {}",m.destination.0,m.destination.1)
+            }else if civ.is_hauling(a.id) {
+                "Hauling".to_owned()
+            }else{format!("{:?}",a.job)};
+            let _=writeln!(out,"-{}|{}  ·  {} {}  ·  {}{}",a.id,worker_name(a.id,t.culture),t.culture.name(),t.id,duty,crown);
             if out.len()>=30*1024 {break;}
         }
         out

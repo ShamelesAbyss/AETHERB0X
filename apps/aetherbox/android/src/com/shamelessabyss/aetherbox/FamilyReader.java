@@ -34,7 +34,9 @@ final class FamilyReader {
     private final int favorite;
     private final ListView list;
     private final TextView summary;
-    private final Button relatives, history, everyone, follow;
+    private final Button lanterns;
+    private final Button relatives, history, routes, everyone, follow;
+    private PatternAtlas atlas;
     private final Dialog dialog;
     private Person focus;
     private List<Person> rows;
@@ -69,17 +71,45 @@ final class FamilyReader {
         LinearLayout tabs = new LinearLayout(owner);
         relatives = button(tabs, "Residents");
         history = button(tabs, "Town history");
+        routes = button(tabs, "Routes");
         tabs.setVisibility(book.history.isEmpty() ? View.GONE : View.VISIBLE);
         page.addView(tabs);
         relatives.setOnClickListener(v -> select(focus));
         history.setOnClickListener(v -> showHistory());
+        routes.setOnClickListener(v -> showRoutes());
         list = new ListView(owner);
         summary = label(15, 0xffaadec7);
         summary.setBackgroundColor(0xff1b3034);
-        list.addHeaderView(summary, null, false);
+        LinearLayout head=new LinearLayout(owner);
+        head.setOrientation(LinearLayout.VERTICAL);
+        head.addView(summary);
+        lanterns=new Button(owner);
+        lanterns.setText("Lantern Years   ›");
+        lanterns.setAllCaps(false);
+        lanterns.setBackgroundColor(0xff342e45);
+        lanterns.setTextColor(0xffffd38d);
+        lanterns.setMinHeight(dp(48));
+        lanterns.setVisibility(View.GONE);
+        lanterns.setOnClickListener(v -> {
+            if(atlas==null)return;
+            LanternYears clock=new LanternYears(book,atlas);
+            if(!clock.changes.isEmpty())new LanternDialog(owner,clock,target->{
+                select(target);
+                showHistory();
+            }).open();
+        });
+        head.addView(lanterns);
+        list.addHeaderView(head, null, false);
         list.setOnItemClickListener((parent, view, position, id) -> {
             int i = position - list.getHeaderViewsCount();
-            if (events != null) {
+            if (atlas != null) {
+                if (i < 0 || i >= atlas.stops.size()) return;
+                Person target = atlas.stops.get(i).witness();
+                if (target != null) {
+                    select(target);
+                    if (target.lost != 0) showHistory();
+                }
+            } else if (events != null) {
                 if (i < 0 || i >= events.size()) return;
                 Person target = events.get(i).opens(focus);
                 if (target != null) select(target);
@@ -120,6 +150,9 @@ final class FamilyReader {
     }
 
     private void showHistory() {
+        lanterns.setVisibility(View.GONE);
+        atlas = null;
+        tab(routes, false);
         tab(history, true);
         tab(relatives, false);
         events = book.story(focus);
@@ -133,7 +166,11 @@ final class FamilyReader {
     }
 
     private void select(Person person) {
+        lanterns.setVisibility(View.GONE);
         focus = person;
+        atlas = null;
+        routes.setVisibility(person == null ? View.GONE : View.VISIBLE);
+        tab(routes, false);
         events = null;
         tab(history, false);
         tab(relatives, true);
@@ -151,6 +188,40 @@ final class FamilyReader {
         }
         list.setAdapter(new Relatives());
         list.setSelection(0);
+    }
+
+    private void showRoutes() {
+        if (focus == null) return;
+        tab(relatives, false);
+        tab(history, false);
+        tab(routes, true);
+        events = null;
+        atlas = new PatternAtlas(book, focus);
+        lanterns.setVisibility(new LanternYears(book,atlas).changes.isEmpty()?View.GONE:View.VISIBLE);
+        summary.setText(atlas.heading());
+        list.setAdapter(new Routes(atlas));
+        list.setSelection(0);
+    }
+
+    private class Routes extends BaseAdapter {
+        private final PatternAtlas trace;
+        Routes(PatternAtlas trace) { this.trace = trace; }
+        @Override public int getCount() { return trace.stops.size(); }
+        @Override public PatternAtlas.Town getItem(int i) { return trace.stops.get(i); }
+        @Override public long getItemId(int i) { return getItem(i).id; }
+        @Override public View getView(int i, View recycled, ViewGroup parent) {
+            TextView row = recycled == null ? label(16, 0xffefe4ce) : (TextView) recycled;
+            PatternAtlas.Town stop = getItem(i);
+            Person witness = stop.witness();
+            String title = stop.title();
+            String action = witness == null ? "" : "\n" + (witness.lost == 0 ? "Meet " : "Remember ")
+                    + witness.title() + "  ›";
+            SpannableString text = new SpannableString(title + "\n" + stop.detail() + action);
+            accent(text, 0, title.length(), stop.living.isEmpty() ? 0xffe2a492 : 0xffefcb89);
+            if (witness != null) accent(text, text.length()-action.length(), text.length(), 0xffaadec7);
+            row.setText(text);
+            return row;
+        }
     }
 
     private class History extends BaseAdapter {

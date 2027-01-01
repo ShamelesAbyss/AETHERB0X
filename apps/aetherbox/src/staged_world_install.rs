@@ -227,6 +227,7 @@ fn reopen_profile(
         farmhand_history: false,
         civic_expansion: false,
         civic_expansion_history: false,
+        realms: Default::default(),
         civic_rendezvous: None,
         crop_receipts: history.crops().iter().copied().collect(),
         settler_receipts: history.settlers().iter().copied().collect(),

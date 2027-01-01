@@ -50,7 +50,7 @@ public final class PlayerJourney extends Instrumentation {
             stage = "launch";
             check(APP.equals(getTargetContext().getPackageName()), "Unexpected target");
             int version = getTargetContext().getPackageManager().getPackageInfo(APP, 0).versionCode;
-            check(version == ("baseline".equals(phase) ? 5 : 6), "Wrong build " + version);
+            check(version == ("baseline".equals(phase) ? 5 : 7), "Wrong build " + version);
             ui = getUiAutomation();
             Intent intent = new Intent(Intent.ACTION_MAIN).setClassName(APP, APP + ".WorldActivity")
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -274,10 +274,12 @@ public final class PlayerJourney extends Instrumentation {
             ByteBuffer b=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
             if(b.getLong(4)!=seed)continue;
             check(found==null,"Ambiguous test slot");
-            check(b.getInt(0)==0x384a4241, "Expected ABJ8"); // A B J 8
+            boolean frontier=seed==9181;
+            check(b.getInt(0)==(frontier?0x464a4241:0x384a4241)
+                    &&(bytes[15]&255)==(frontier?129:1),"Wrong simulation rules in save");
             check(b.getShort(12)==64,"Unexpected world side");
             int commands=b.getInt(24);
-            check(commands>0 && bytes.length==32+commands*32,"Incorrect ABJ8 size");
+            check(commands>0 && bytes.length==32+commands*32,"Incorrect journal size");
             CRC32 crc=new CRC32();crc.update(bytes,0,bytes.length-4);
             check(b.getInt(bytes.length-4)==(int)crc.getValue(),"Save CRC mismatch");
             long tick=b.getLong(16);
@@ -322,7 +324,61 @@ public final class PlayerJourney extends Instrumentation {
         results.putString("legacy",digest(old));
     }
 
+    private static long censusField(String census,String key) {
+        for(String part:census.split(" ")) {
+            if(part.startsWith(key+"="))return Long.parseLong(part.substring(key.length()+1));
+        }
+        throw new AssertionError("Missing "+key+" in "+census);
+    }
+
+    private long observeTick(String sample) {
+        // UiAutomation reads a single live node. Waiting for idle on a
+        // continuously updating strip can time out on software Vulkan.
+        AccessibilityNodeInfo clock=node("+tick=");
+        String census=s(clock.getContentDescription());
+        long tick=censusField(census,"tick");
+        check(("Tick "+tick).equals(s(clock.getText())),"Clock disagrees with census");
+        check(censusField(census,"people")>0 && censusField(census,"towns")>0,
+                "No functioning settlement in "+census);
+        results.putString(sample,census);
+        return tick;
+    }
+
+    private void liveObservation() {
+        press("World");press("Observe fullscreen");
+        Rect board=bounds(node("+Observation mode."));
+        expect("Target speed 1×.");
+        node("=Play");
+        check(observeTick("initial_census")==0,"Opening world was not paused at creation");
+        String initial=results.getString("initial_census");
+        check(censusField(initial,"people")==20 && censusField(initial,"towns")==4
+                && censusField(initial,"realms")==4,"Unexpected starting population: "+initial);
+        int[] before=inspectPixels(board);
+        press("Play");expect("Pause simulation");
+        long deadline=now()+30_000;
+        int changes=0;
+        do {
+            waitMs(340);
+            if(observeTick("live_census")==0)continue;
+            int[] after=inspectPixels(board);
+            changes=0;
+            for(int i=0;i<before.length;i++)if(before[i]!=after[i])changes++;
+        }while(changes==0 && now()<deadline);
+        check(changes>0,"No advancing clock and visible world change in observation");
+        results.putInt("live_map_samples_changed",changes);
+        expect("Target speed 1×.");
+        shot("observe-live");
+        press("Pause");expect("Play simulation");
+        check(observeTick("paused_census")>=censusField(results.getString("live_census"),"tick"),
+                "Clock rolled back when paused");
+        tap(board.centerX(),board.centerY());
+        ready();
+    }
+
     private void journey() throws Exception {
+        // Observe the untouched opening world first. The independent power,
+        // journal and cold-reopen assertions start from a new world below.
+        liveObservation();
         press("World");press("New world");
         expect("Watershed terrain, 64 tiles across");
         // Change the editable seed twice to exercise the asynchronous preview.
@@ -387,6 +443,9 @@ public final class PlayerJourney extends Instrumentation {
         press("Menu");press("Observe fullscreen");
         Rect fullscreen=bounds(node("+Observation mode."));
         check(fullscreen.height()>r.height(),"Observation did not reclaim the rails");
+        expect("Target speed ");
+        expect("Tick ");
+        node("=Fit");
         shot("observe");
         tap(fullscreen.centerX(),fullscreen.centerY());ready();
         save();

@@ -41,11 +41,11 @@ jobs:
           bash build-host.sh "$RUNNER_TEMP/player"
           apk="$RUNNER_TEMP/player/aetherbox-host-unsigned-static.apk"
           "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging "$apk" > "$RUNNER_TEMP/identity"
-          grep -F "package: name='com.shamelessabyss.aetherbox' versionCode='6' versionName='0.5.0'" "$RUNNER_TEMP/identity"
+          grep -F "package: name='com.shamelessabyss.aetherbox' versionCode='7' versionName='0.6.0'" "$RUNNER_TEMP/identity"
           grep -Fx "native-code: 'arm64-v8a'" "$RUNNER_TEMP/identity" || grep -E "^native-code: 'arm64-v8a'[[:space:]]*$" "$RUNNER_TEMP/identity"
           testdir="$RUNNER_TEMP/player/classes"
           jvm_cp="$testdir:$ANDROID_HOME/platforms/android-35/android.jar"
-          tests=(WorldSlotsTest.java tests/{LocalCheckpointStore,DurableCheckpointPair,ScoreCueMixer,DeferredCue,SoundLevel,FamilyBook,FirstLightHint,FamilyTrail}Test.java)
+          tests=(WorldSlotsTest.java tests/{LocalCheckpointStore,DurableCheckpointPair,ScoreCueMixer,DeferredCue,SoundLevel,FamilyBook,FirstLightHint,FamilyTrail,TradeBook}Test.java)
           javac -encoding UTF-8 -classpath "$jvm_cp" -d "$testdir" "${tests[@]}"
           for test in "${tests[@]}"; do
             class="$(basename "$test" .java)"
@@ -127,11 +127,11 @@ jobs:
           apk=aetherbox-host-unsigned-static.apk
           # Preserve the historical 4→5 QA script. Apply only the version
           # assertions for this pair in the temporary emulator workspace.
-          pair="$RUNNER_TEMP/tests/upgrade-5-to-6.sh"
-          sed -e 's/ baseline 4$/ baseline 5/' -e 's/ candidate 5$/ candidate 6/' \
+          pair="$RUNNER_TEMP/tests/upgrade-5-to-7.sh"
+          sed -e 's/ baseline 4$/ baseline 5/' -e 's/ candidate 5$/ candidate 7/' \
             "$instr/sign-upgrade.sh" >"$pair"
           grep -Fx 'sign_test "$baseline" baseline 5' "$pair"
-          grep -Fx 'sign_test "$candidate" candidate 6' "$pair"
+          grep -Fx 'sign_test "$candidate" candidate 7' "$pair"
           bash "$pair" "$RUNNER_TEMP/baseline/$apk" "$RUNNER_TEMP/candidate/$apk" "$RUNNER_TEMP/tests"
       - name: Grant only this runner user access to KVM
         run: |

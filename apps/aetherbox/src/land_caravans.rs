@@ -231,7 +231,7 @@ impl LandCaravans {
         if a == b || from.residents < 2 || to.residents == 0 {
             return Err(CaravanError::IncompatibleTowns);
         }
-        if self.active.len() == MAX_ACTIVE
+        if (!civ.is_frontier() && self.active.len() == MAX_ACTIVE)
             || self.next == u32::MAX
             || self.ports_busy(origin, destination)
             || civ.migration_port_busy(origin, destination)
@@ -251,6 +251,9 @@ impl LandCaravans {
             return Err(CaravanError::NoContract);
         }
         if from.wood < PARCEL
+            || civ.frontier.as_ref().is_some_and(|f|
+                from.stone.saturating_add(f.incoming(origin,Job::Quarry))>MAX_STOCK-PARCEL ||
+                to.wood.saturating_add(f.incoming(destination,Job::Fell))>MAX_STOCK-PARCEL)
             || from.food < u16::from(from.residents) * 2 + PROVISIONS
             || to.stone < PARCEL
             || to.wood > MAX_STOCK - PARCEL
@@ -265,7 +268,9 @@ impl LandCaravans {
             .iter()
             .enumerate()
             .filter(|(_, w)| {
-                w.town == origin && (w.x, w.y) == start && w.hp >= 70 && !civ.worker_away(w.id)
+                w.town == origin && (w.x, w.y) == start && w.hp >= 70
+                    && (!civ.is_frontier() || !civ.leader(origin).is_some_and(|l|l.worker_id==w.id))
+                    && !civ.worker_away(w.id) && !civ.is_hauling(w.id)
             })
             .min_by_key(|(_, w)| w.id)
             .map(|(index, _)| index)
@@ -332,6 +337,38 @@ impl LandCaravans {
         }
         self.tick = tick;
         let mut reserved: BTreeSet<_> = self.active.iter().map(|r| r.position).collect();
+        // The ordinary reservation includes all starting tiles. Two carts
+        // already returning home could otherwise wait forever, each blocking
+        // the other's only legal next step. Reserve a reciprocal crossing as
+        // one decision, with both actors and both directions preflighted.
+        let mut passing = BTreeSet::new();
+        if civ.is_frontier() && self.active.len() > 1 {
+            let returning: BTreeMap<_, _> = self.active.iter()
+                .filter(|c| c.returning && c.cursor > 0)
+                .map(|c| (c.position, c))
+                .collect();
+            let ready = |cart: &Caravan, target: Tile| {
+                let traits = civ.towns[cart.origin as usize - 1].culture.traits();
+                super::distance(cart.position, target) == 1
+                    && civ.workers.iter().any(|w| {
+                        w.id == cart.crew && w.town == cart.origin && w.hp > 0
+                            && (w.x, w.y) == cart.position
+                    })
+                    && (legal_edge(cart.position, target, &terrain, traits)
+                        || crossing(cart.id, cart.position, target, &terrain, traits))
+            };
+            for &cart in returning.values() {
+                let Some(&other) = returning.get(&cart.route[cart.cursor - 1]) else {
+                    continue;
+                };
+                if cart.id < other.id && other.route[other.cursor - 1] == cart.position
+                    && ready(cart, other.position) && ready(other, cart.position)
+                {
+                    passing.insert(cart.id);
+                    passing.insert(other.id);
+                }
+            }
+        }
         for mut c in std::mem::take(&mut self.active) {
             let Some(crew) = civ.workers.iter().position(|w| {
                 w.id == c.crew && w.town == c.origin && w.hp > 0 && (w.x, w.y) == c.position
@@ -368,10 +405,11 @@ impl LandCaravans {
             let last = c.route.len() - 1;
             let check_landing = next == last && !c.returning;
             let receiver = civ.towns[b];
-            if reserved.contains(&target)
-                || !(legal_edge(c.position, target, &terrain, traits)
-                    || (super::distance(c.position, target) == 1
-                        && crossing(c.id, c.position, target, &terrain, traits)))
+            if (!passing.contains(&c.id)
+                && (reserved.contains(&target)
+                    || !(legal_edge(c.position, target, &terrain, traits)
+                        || (super::distance(c.position, target) == 1
+                            && crossing(c.id, c.position, target, &terrain, traits)))))
                 || (check_landing
                     && (receiver.stone < PARCEL
                         || receiver.wood > MAX_STOCK - PARCEL
@@ -396,6 +434,9 @@ impl LandCaravans {
                 c.cargo = Cargo::Stone;
                 c.returning = true;
                 self.note(tick, &c, CaravanEventKind::Exchanged, PARCEL);
+                if civ.is_frontier() {
+                    civ.remember(c.origin, c.destination, super::EventKind::Trade, u32::from(PARCEL) * 2);
+                }
             } else if next == 0 && self.credit_return(civ, a, &c) {
                 continue;
             }
@@ -635,6 +676,72 @@ mod tests {
             (c.towns[0].wood, c.towns[0].stone),
             (c.towns[1].wood, c.towns[1].stone),
         ]
+    }
+
+    #[test]
+    fn opposing_returns_require_both_live_crews_and_both_safe_directions() {
+        let road = |x, y| (y == 12 && (4..=22).contains(&x)).then_some(EntropyCell {
+            material: EntropyMaterial::Soil,
+            ..Default::default()
+        });
+        for (frontier, reverse) in [(true, false), (true, true), (false, false)] {
+            let mut civ = Civilizations::new_with_frontier(7, 32, crate::Ruleset::V020, frontier);
+            for x in [4, 10, 16, 22] {
+                civ.found(Culture::Verdant, x, 12, road).unwrap();
+            }
+            let mut carts = LandCaravans::default();
+            for (origin, destination) in [(1, 3), (4, 2)] {
+                civ.decree(origin, destination, Decree::Alliance).unwrap();
+                carts.launch(&mut civ, origin, destination, road).unwrap();
+            }
+            // Reproduce the two returning stone carts observed in world 9181.
+            for (c, cursor) in carts.active.iter_mut().zip([9, 10]) {
+                c.returning = true;
+                c.cursor = cursor;
+                c.position = c.route[c.cursor];
+                let actor = civ.workers.iter_mut().find(|w| w.id == c.crew).unwrap();
+                (actor.x, actor.y) = c.position;
+                let recipient = &mut civ.towns[c.destination as usize - 1];
+                recipient.stone -= PARCEL;
+                recipient.wood += PARCEL;
+                c.cargo = Cargo::Stone;
+            }
+            if reverse { carts.active.reverse(); }
+            let mut moves = Vec::new();
+            let blocked = |x, y| road(x, y).map(|mut cell| {
+                if x == 12 { cell.water_mu = 90; }
+                cell
+            });
+            civ.tick = 1;
+            let first = carts.active[0].id;
+            carts.step_with_crossings(&mut civ, blocked, |a,b| moves.push((a,b)),
+                |id, _, _, _, _| id == first);
+            assert!(moves.is_empty(), "one-way permission cannot approve a pair");
+            let missing = carts.active[0].crew;
+            let actor = civ.workers.iter().position(|w| w.id == missing).unwrap();
+            civ.workers[actor].hp = 0;
+            civ.tick = 2;
+            carts.step(&mut civ, road, |a,b| moves.push((a,b)));
+            assert!(moves.is_empty());
+            civ.workers[actor].hp = 100;
+            civ.tick = 3;
+            carts.step(&mut civ, road, |a,b| moves.push((a,b)));
+            if !frontier {
+                assert!(moves.is_empty());
+                continue;
+            }
+            moves.sort_unstable();
+            assert_eq!(moves, [((12,12),(13,12)), ((13,12),(12,12))]);
+            for t in 4..=16 {
+                civ.tick = t;
+                carts.step(&mut civ, road, |a,b| moves.push((a,b)));
+            }
+            assert!(carts.active.is_empty());
+            assert_eq!(moves.len(), 19);
+            assert_eq!(carts.events().filter(|e| e.kind == CaravanEventKind::Returned).count(), 2);
+            assert_eq!((civ.towns[0].stone, civ.towns[3].stone), (6,6));
+            assert_eq!(civ.towns.iter().map(|t| t.stone).sum::<u16>(), 16);
+        }
     }
 
     #[test]

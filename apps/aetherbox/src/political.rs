@@ -166,7 +166,7 @@ pub fn append_politics(
     let pitch = camera.pitch();
     if layer == PoliticalLayer::Off
         || pane.contains(&0)
-        || !(1..=128).contains(&side)
+        || (!(1..=128).contains(&side) && side != 256)
         || !(0.001..=4096.).contains(&pitch)
     {
         return out;

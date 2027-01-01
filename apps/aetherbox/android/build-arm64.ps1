@@ -14,7 +14,7 @@ $ndk="$Sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin"
 $Out=(New-Item -ItemType Directory -Path $Out).FullName
 $null=New-Item -ItemType Directory -Path "$Out/dex","$Out/classes"
 $native="$Out/libaetherbox_android.so"
-$unsigned="$Out/AETHERB0X-v0.5.0-arm64-unsigned.apk"
+$unsigned="$Out/AETHERB0X-v0.6.0-arm64-unsigned.apk"
 $env:CARGO_TARGET_DIR="$Out/cargo"
 $env:CARGO_INCREMENTAL='0'
 $env:CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ndk/aarch64-linux-android26-clang.cmd"
@@ -38,6 +38,6 @@ $classes=@(Get-ChildItem -LiteralPath "$Out/classes" -Recurse -Filter '*.class' 
 & "$bt/zipalign.exe" -P 16 4 "$Out/unaligned.apk" $unsigned
 & "$bt/zipalign.exe" -P 16 -c 4 $unsigned
 $meta=& "$bt/aapt2.exe" dump badging $unsigned
-if(!($meta -match "^package: name='com\.shamelessabyss\.aetherbox' versionCode='6' versionName='0\.5\.0'") -or !($meta -match "^native-code:\s+'arm64-v8a'\s*$")){throw 'Unexpected identity'}
+if(!($meta -match "^package: name='com\.shamelessabyss\.aetherbox' versionCode='7' versionName='0\.6\.0'") -or !($meta -match "^native-code:\s+'arm64-v8a'\s*$")){throw 'Unexpected identity'}
 $meta | Where-Object {$_ -match '^(package:|sdkVersion:|targetSdkVersion:|native-code:|launchable-activity:|uses-feature:)'}
 "Unsigned SHA-256 $((Get-FileHash -LiteralPath $unsigned).Hash)"

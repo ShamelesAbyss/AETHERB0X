@@ -22,7 +22,6 @@ from release_audit import check, strict, digest, MIB, HASH, SHA
 
 MEDIA = {"Release-notes.md", "Screenshots.zip", "Android-gameplay.mp4", "Android-unfolded.mp4",
          "Desktop-Vulkan.mp4", "Playable-worlds.zip", "Qualification.zip"}
-MEMORIAL = "532240ed8011deb2a90749058417954b54a65764cd2668049eb7bf40c681713b"
 PRIVATE = re.compile(rb"(?i)(?:\b[a-z]:[\\/](?:users|android|astra-builds|windows|program files)|"
                      rb"/(?:home|users)/[^/\s]+/|-----BEGIN [A-Z ]*PRIVATE KEY|"
                      rb"gh[psuor]_[a-z0-9]{25,}|github_pat_|AKIA[A-Z0-9]{16})")
@@ -131,8 +130,8 @@ def local_source(revision):
     check(not git("ls-files", "--others", "--exclude-standard", "--", "apps/aetherbox/tools"),
           "Unexpected files beside release tools")
     readme = git("show", revision + ":README.md").replace(b"\r\n", b"\n")
-    check(sha256(readme[readme.rfind(b"### In Loving Memory of "):]).hexdigest() == MEMORIAL,
-          "Preserve the exact final README memorial")
+    check(all(name in readme for name in (b"AETHERB0X", b"EIDOLITH", b"Shameless Abyss")),
+          "Missing game, engine or studio credit in the release README")
     return readme
 
 

@@ -3,6 +3,12 @@ use crate::{studio::StudioAtlas, view::Camera, World};
 use eidolith::lumen_aion::LumenQuadInstance;
 
 mod follow;
+mod chart;
+pub(crate) mod countryside;
+#[cfg(test)]
+mod proof;
+pub(crate) mod settlement;
+pub(crate) mod woodcut;
 
 /// Strictly display-only atmospheric palette for each World Age.
 /// Never alters authoritative ENTROPY cells or canonical save bytes.
@@ -128,7 +134,8 @@ fn world_frame_with_facing(
 ) -> Vec<LumenQuadInstance> {
     let mut overlays =
         visible_overlays_with_facing(state, camera, pane, progress, animal_facing, exotic_facing);
-    if scene_page.is_some() {
+    let frontier = state.civilizations().is_frontier();
+    if scene_page.is_some() && !frontier {
         overlays.retain(|o| {
             o.stable_id >> 60 != 2
                 || !state
@@ -149,17 +156,26 @@ fn world_frame_with_facing(
             degraded: false,
         })
         .collect();
+    let streets = frontier.then(|| {
+        let mut s = settlement::Streets::project(state, camera, pane);
+        s.surface_phase=(((state.tick()%12) as f32+progress)/12.).fract();
+        if pressure<3 {
+            crate::crop_art::append(state,camera,pane,&mut s.plots);
+        }
+        s
+    });
     let mut frame = crate::studio_view::build_studio_frame_with_relief(
         state.side(),
         camera,
         pane,
         Some(studio),
         crate::studio_view::GroundDetail {
+            streets: streets.as_ref(),
             tide: (pressure < 3).then(|| crate::studio_view::Tide::new(
                 state.seed(), state.tick(), progress, state.age(),
             )),
             relief: pressure < 2,
-            paths: if pressure < 3 {
+            paths: if pressure < 3 && !frontier {
                 state.road_trails()
             } else {
                 None
@@ -170,13 +186,15 @@ fn world_frame_with_facing(
         overlays,
     );
     if let Some(page) = scene_page {
-        crate::specimen_gallery::append_architecture(state, page, camera, pane, &mut frame);
+        if !frontier {
+            crate::specimen_gallery::append_architecture(state, page, camera, pane, &mut frame);
+        }
         crate::specimen_gallery::append_field(state, page, camera, pane, progress, &mut frame);
     } else {
         append_unbound_specimen_markers(state, camera, pane, &mut frame);
     }
     let weather = state.age().weather();
-    if pressure < 3 {
+    if pressure < 3 && !frontier {
         crate::crop_art::append(state, camera, pane, &mut frame);
     }
     append_mire(state, camera, pane, &mut frame);
@@ -245,11 +263,16 @@ fn world_frame_with_facing(
         crate::voyage_wakes::append(state, camera, pane, progress, &mut frame);
     }
     if pressure < 3 {
-        crate::caravan_art::append(state, camera, pane, &mut frame);
+        if !frontier {
+            crate::caravan_art::append(state, camera, pane, &mut frame);
+        }
         crate::harbor_delivery_art::append(state, camera, pane, progress, &mut frame);
         append_banners(state, camera, pane, progress, &mut frame);
         append_charters(state, camera, pane, &mut frame);
         append_clouds(state, camera, pane, &mut frame);
+    }
+    if frontier {
+        chart::surround(state.side(), camera, pane, &mut frame);
     }
     let light = f32::from(weather.daylight_permille) / 1000.0;
     let lit = 0.52 + 0.48 * light;
@@ -649,13 +672,14 @@ fn append_banners(
     out: &mut Vec<LumenQuadInstance>,
 ) {
     let pitch = camera.pitch();
-    if pitch < 12.0 || pane.contains(&0) {
+    let frontier = state.civilizations().is_frontier();
+    if pitch < (if frontier { 7.0 } else { 12.0 }) || pane.contains(&0) {
         return;
     }
     let origin = camera.origin(pane);
     let max = out
         .len()
-        .saturating_add(72)
+        .saturating_add(if frontier { 320 } else { 72 })
         .min(crate::view::MAX_FRAME_QUADS);
     let civ = state.civilizations();
     let mut rect = |[l, t, r, b]: [f32; 4], color: [f32; 4]| {
@@ -690,23 +714,77 @@ fn append_banners(
             flags: 0,
         });
     };
-    use crate::civilizations::Culture;
-    for town in civ.towns().iter().filter(|t| t.residents > 0) {
-        if civ.leader(town.id).is_none() {
-            continue;
+    let window = settlement::Window::new(camera,pane);
+    let mut seats = std::collections::BTreeMap::new();
+    // Submission is effective on the recorded surrender tick. The next
+    // council may subsequently elect a different capital.
+    let seat=|town|state.capital_of(state.protector_of(town).unwrap_or(town));
+    if frontier {
+        for town in civ.towns().iter().filter(|t| t.residents > 0) {
+            *seats.entry(seat(town.id)).or_insert(0usize) += 1;
         }
-        let [r, g, b] = match town.culture {
-            Culture::Dawnfolk => [0.94, 0.66, 0.29],
-            Culture::Stonekin => [0.36, 0.70, 0.87],
-            Culture::Verdant => [0.30, 0.78, 0.42],
-            Culture::Emberborn => [0.84, 0.32, 0.25],
-            Culture::Mycelial => [0.71, 0.48, 0.89],
-        };
+    }
+    let mut visible:Vec<_>=civ.towns().iter()
+        .filter(|t|t.residents>0 && window.sees(t.x,t.y))
+        .filter_map(|town| {
+        let capital = seat(town.id);
+        let held = frontier && state.protector_of(town.id).is_some();
+        let united = seats.get(&capital).is_some_and(|&n|n>1);
+        (held || united || civ.leader(town.id).is_some()).then_some((town,capital,held,united))
+    }).collect();
+    // Leave at least one colored marker per eligible seat before adding
+    // ceremonial detail. At extreme densities, favor capitals and subjects,
+    // then sample by town ID instead of erasing the youngest districts.
+    if frontier && visible.len()>320 {
+        visible.sort_unstable_by_key(|(t,capital,held,united)|{
+            (!(*held || *united && t.id==*capital),t.id.wrapping_mul(0x9e37_79b9))
+        });
+        visible.truncate(320);
+    }
+    let allowance=if frontier {320/visible.len().max(1)}else{usize::MAX};
+    for (town,capital,held,united) in visible {
+        let [r, g, b] = if united || held {
+            // Shared heraldry crosses culture boundaries without repainting
+            // houses or residents. Only the actual capital carries the crown.
+            settlement::heraldry(capital)
+        } else { settlement::colors(town.culture) };
         let period = ((state.tick() + u64::from(town.id) * 13) % 16) as f32 + progress;
         let swing = 1.0 - (period * 0.125 - 1.0).abs();
         let x = origin[0] + (f32::from(town.x) + 0.86) * pitch;
         let y = origin[1] + (f32::from(town.y) - 0.31) * pitch;
-        let p = (pitch * 0.060).max(1.0);
+        // Hold the crown to a legible marker as the camera approaches
+        // the streets, leaving the marching column visible behind it.
+        let p = (pitch * 0.060).clamp(1.0, if frontier { 4.5 } else { f32::MAX });
+        if allowance<15 {
+            let trim=if held {
+                Some(settlement::colors(town.culture))
+            } else if united && town.id==capital {
+                Some([1.,0.79,0.15])
+            }else{None};
+            settlement::map_flag([x,y],p,[r,g,b],trim,allowance,&mut rect);
+            continue;
+        }
+        if held {
+            // The lower forked pennon keeps the town's own cultural colors
+            // visible beneath its protector's banner.
+            let [a,b,c]=settlement::colors(town.culture);
+            rect([x-5.3*p,y+4.8*p,x+p,y+8.6*p],[0.13,0.10,0.19,1.]);
+            rect([x-4.9*p,y+5.2*p,x,y+8.2*p],[a,b,c,1.]);
+            rect([x-5.3*p,y+6.2*p,x-3.5*p,y+7.2*p],[0.13,0.10,0.19,1.]);
+            rect([x-2.1*p,y+5.2*p,x-1.4*p,y+8.2*p],[1.,0.85,0.43,1.]);
+        } else if united && town.id == capital {
+            let cx=x-6.*p;
+            let cy=y-4.*p;
+            let gold=[1.,0.72,0.08,1.];
+            rect([cx-3.6*p,cy, cx+3.6*p,cy+3.6*p],[0.23,0.11,0.16,0.97]);
+            rect([cx-3.*p,cy,cx+3.*p,cy+2.8*p],gold);
+            for d in [-2.5,0.,2.5] {
+                let px=cx+d*p;
+                rect([px-0.63*p,cy-1.7*p,px+0.63*p,cy+0.8*p],gold);
+                rect([px-0.45*p,cy-1.9*p,px+0.45*p,cy-0.8*p],[1.,0.98,0.73,1.]);
+            }
+            rect([cx-0.6*p,cy+0.5*p,cx+0.6*p,cy+1.8*p],[r,g,b,1.]);
+        }
         rect([x, y - p, x + p, y + 9.5 * p], [0.31, 0.22, 0.15, 0.97]);
         rect(
             [x - p * 0.3, y - p * 1.2, x + p * 1.35, y + p * 0.3],
@@ -789,7 +867,7 @@ pub fn scene_overlays(state: &World) -> Vec<crate::studio_view::StudioOverlay> {
 }
 
 fn phased_overlays(state: &World, progress: f32) -> Vec<crate::studio_view::StudioOverlay> {
-    phased_overlays_with_facing(state, progress, None, None)
+    phased_overlays_with_facing(state, progress, None, None, None)
 }
 
 fn phased_overlays_with_facing(
@@ -797,6 +875,7 @@ fn phased_overlays_with_facing(
     progress: f32,
     animal_facing: Option<&std::collections::BTreeMap<u64, bool>>,
     exotic_facing: Option<&std::collections::BTreeMap<u32, bool>>,
+    window: Option<settlement::Window>,
 ) -> Vec<crate::studio_view::StudioOverlay> {
     use crate::{civilizations::Culture, studio::StudioFrame as F, studio_view::StudioOverlay};
     let civ = state.civilizations();
@@ -814,7 +893,8 @@ fn phased_overlays_with_facing(
             stable_id,
         })
     };
-    for city in civ.towns() {
+    let frontier = civ.is_frontier();
+    for city in civ.towns().iter().filter(|_| !frontier) {
         let frame = if civ.is_fortified(city.id) {
             F::Fort
         } else if city.houses >= 2 {
@@ -831,14 +911,26 @@ fn phased_overlays_with_facing(
             (2u64 << 60) | u64::from(city.id),
         );
     }
+    if frontier {
+        settlement::townscape(state, window, progress, &mut overlays);
+    }
+    let town_cultures: std::collections::BTreeMap<_, _> = civ.towns().iter().map(|t| (t.id, t.culture)).collect();
     for unit in civ.workers() {
+        if frontier && window.is_some_and(|w| !w.sees(unit.x, unit.y)) {
+            continue;
+        }
+        let orders = civ.campaign_role(unit.id);
+        if frontier && orders.is_none() && window.is_some_and(|w| w.pitch < 4.2) {
+            continue;
+        }
         if unit.hp == 0 || civ.voyages().iter().any(|v| v.passenger == unit.id) {
             continue;
         }
-        let Some(city) = civ.towns().iter().find(|t| t.id == unit.town) else {
+        let Some(&culture) = town_cultures.get(&unit.town) else {
             continue;
         };
-        let frame = match city.culture {
+        let frame = match culture {
+            _ if frontier => F::ALL[F::DawnCitizen as usize + 2 * culture as usize],
             Culture::Dawnfolk => F::Human,
             Culture::Stonekin => F::Dwarf,
             Culture::Verdant => F::Elf,
@@ -864,15 +956,29 @@ fn phased_overlays_with_facing(
             ..from
         });
         let pose = track.frame(progress, progress >= 1.0);
+        // Occupants sharing a tile can stand abreast without crossing its boundary.
+        let identity=unit.id.wrapping_mul(0x9e37_79b9);
+        let warmth=((identity>>18)&15) as f32/15.;
+        let (lane, depth) = if frontier {
+            [(-0.29,0.42), (0.,0.46), (0.29,0.42), (-0.16,0.11), (0.16,0.11)][unit.id as usize % 5]
+        } else { (0.,0.45) };
         overlays.push(StudioOverlay {
             frame,
-            motion: frame.citizen_motion(),
+            motion: if frontier { Some(F::ALL[frame as usize + 1]) } else { frame.citizen_motion() },
             moving: pose.moving,
             phase: pose.phase,
-            feet: [pose.feet[0], pose.feet[1] + 0.45],
-            size_tiles: 0.90,
+            feet: [pose.feet[0] + lane, pose.feet[1] + depth],
+            size_tiles: if let Some((_, command)) = orders {
+                let desired = if command { 39. } else { 31. };
+                window.map_or(0.88, |w| (desired / w.pitch).clamp(0.88, if command { 3.3 } else { 1.8 }))
+            } else if frontier {
+                let size=0.56+0.095*((identity>>24)&7) as f32/7.;
+                window.map_or(size, |w| (9.0 / w.pitch).clamp(size, 0.99))
+            } else { 0.90 },
             facing_left: pose.facing_left,
-            tint: [1.0; 4],
+            tint: if frontier && orders.is_none() {
+                [0.86+0.14*warmth,0.91+0.09*warmth,1.-0.19*warmth,1.]
+            } else { [1.0;4] },
             stable_id: id,
         });
     }
@@ -887,18 +993,19 @@ fn phased_overlays_with_facing(
         let x = f32::from(ox) + (f32::from(x) - f32::from(ox)) * progress;
         let y = f32::from(oy) + (f32::from(y) - f32::from(oy)) * progress;
         overlays.push(StudioOverlay {
-            frame: F::Boat,
+            frame: if frontier { F::Clinker } else { F::Boat },
             motion: None,
             moving: false,
             phase: 0,
             feet: [x + 0.5, y + 0.95],
-            size_tiles: 1.25,
+            size_tiles: if frontier { 1.59 } else { 1.25 },
             facing_left: voyage.position.0 < ox,
             tint: [1.0; 4],
             stable_id: (5u64 << 60) | u64::from(voyage.passenger),
         });
     }
     for animal in state.bestiary().individuals() {
+        if frontier && window.is_some_and(|w|!w.sees(animal.x,animal.y)){continue}
         let (frame, motion) = F::bestiary(animal.kind);
         let old = state
             .animal_previous_tile(animal.id)
@@ -959,14 +1066,16 @@ fn phased_overlays_with_facing(
         let (chosen_frame, chosen_motion, chosen_moving, chosen_phase) =
             if let Some(living) = F::living_bestiary(animal.kind, o.blueprint.stage) {
                 let pose = if p.moving {
-                    let use_b = progress >= 0.50
-                        || (tick.wrapping_add(animal.id) & 1) == 1 && progress >= 0.22;
+                    let use_b = if frontier && progress>=1.0 {
+                        (tick.wrapping_add(animal.id)&1)==1
+                    } else {progress >= 0.50
+                        || (tick.wrapping_add(animal.id) & 1) == 1 && progress >= 0.22};
                     if use_b {
                         living.move_b
                     } else {
                         living.move_a
                     }
-                } else if progress < 1.0 && ((tick / 2).wrapping_add(animal.id) & 1) == 1 {
+                } else if (frontier || progress < 1.0) && ((tick / 2).wrapping_add(animal.id) & 1) == 1 {
                     living.idle_b
                 } else {
                     living.idle_a
@@ -1164,7 +1273,8 @@ fn visible_overlays_with_facing(
     exotic_facing: Option<&std::collections::BTreeMap<u32, bool>>,
 ) -> Vec<crate::studio_view::StudioOverlay> {
     use crate::{studio::StudioFrame, studio_view::StudioOverlay};
-    let mut out = phased_overlays_with_facing(state, progress, animal_facing, exotic_facing);
+    let window = settlement::Window::new(camera, pane);
+    let mut out = phased_overlays_with_facing(state, progress, animal_facing, exotic_facing, Some(window));
     // One sprite per real animal, as before. A close phenotype changes only
     // atlas choice; preserve LivingFrames for species with multi-frame life stages.
     if camera.pitch() >= 32.0 && !pane.contains(&0) {

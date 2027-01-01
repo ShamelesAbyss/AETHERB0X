@@ -1,12 +1,33 @@
-# Operation Omnigenesis · Living History
+# AETHERB0X · Rise of Empires
 
-## What to pick up next
+## Rise of Empires · 2027-01-01 UTC
+
+Start with [PR #10](https://github.com/ShamelesAbyss/AETHERB0X/pull/10) and the [player notes](../apps/aetherbox/RELEASE_NOTES_v0.6.0.md). The mainline baseline was `f811fa75f60a30e930664893d3c8299a721283c3`. Living History 0.5.0 build 6 was in development there. The published Android build remains First Light 0.4.0 code 5, tag target `cefec50717fcb167025de9c95b9efec8e8c12a44`. Keep that release and signing identity immutable.
+
+The new branch integrates the existing Kinship, Routes, Lantern Years and Trade Winds work. PR #3 at `fb2a17a` has a bounded experimental durable codec that excludes active civic histories. PR #4 at `fc238e7` adds a separate sanctuary roster. Neither replaces the later mainline implementation. Preserve the existing ETHELIA population and life stages.
+
+Android starts in WorldActivity, enters through JNI and the Rust host, then records founding and wildlife via landfall. The host passes the frontier and peace bits to World and Journal. World advances transport, work, diplomacy and realms independently of the view. ABJF replays those inputs. The Android and desktop views consume the same civic workers, campaigns and buildings. Keep old saves on their existing simulation paths.
+
+The gallery in the root README is from Android 15 x86_64 with software Vulkan at `68c0846`, Watershed 9181, side 64, one tap on Play and a fixed camera. In that revision, the observation strip counts people immediately and reports Chronicle totals through the preceding tick. At `8f82dfb` these totals moved to the same tick.
+
+At `a8f87bb`, the same Android start on a Windows host reached 1,425 residents and 56 live towns at tick 512. Seed 31415 supported four simultaneous civilian vessels. The separate controlled fleet test provisions 100 paid supply voyages between 200 deliberately placed harbors. Keep these measurements distinct. The D-drive evidence contains individual journals for mid-action replays and an untouched control beside a fork where a riverbank was lowered and flooded.
+
+Prioritize safe long-history rollover and bounded cold-open latency before publication. The engine’s single Entropy surface supports 65,536 cells. Keep larger regional experiments separate. Run the emulator upgrade and wide-screen journey at the final source SHA before calling the candidate qualified.
+
+## Historical milestones
 
 Work on AETHERB0X in the private repository. Keep release work on reviewed, exact revisions and continue independent gameplay work in isolated branches. The owner removed the four-hour continuation. Resume here on interruption, without competing scheduled jobs. Check the live PRs and the latest release before relying on this snapshot.
 
-The aim is a world worth visiting again. Let inhabitants carry individual stories into other settlements, let civilizations react to terrain and each other, and give the player meaningful ways to intervene. Use EIDOLITH, ETHELIA and PROMETHEUS for original procedural worlds, creatures, cultures, journeys and art. Preserve older journals, the production signing identity, the private repository and the final dedication in the root README.
+The priority is autonomous settlement growth, visible work and government decisions in ordinary playable worlds. Preserve older journals, the production signing identity and the private repository. Use AETHERB0X, EIDOLITH and Shameless Abyss in player-facing material.
 
-## Current record
+## Routes checkpoint · 2027-01-01 UTC
+
+- Kinship #6 integrated at `eee51db`. The production build is still First Light 5. The loom-rc worktree holds [Living History #8](https://github.com/ShamelesAbyss/AETHERB0X/pull/8), build 6. [Check the emulator run](https://github.com/ShamelesAbyss/AETHERB0X/actions/runs/53106237854) for a passing 5 to 6 upgrade and both screen layouts. The two clean local ARM64 builds at `63f5e67` matched with a fixed source location. Keep the separately signed preview isolated.
+- Inspect the [read-only audit #7](https://github.com/ShamelesAbyss/AETHERB0X/actions/runs/53106875948) before the [local controller #9](https://github.com/ShamelesAbyss/AETHERB0X/actions/runs/53105743079). The release-audit worktree now holds `infra/release-bundle`. Rerun the player and engine checks on the final main commit before qualification. Production enrollment remains a separate one-time private step. Do not publish partial assets.
+- The trail worktree holds `feature/cloth-atlas`. Android Routes and the native household query meet at `41ea737`. On the Android 15 x86_64 guest, Krag’s two branches opened Erik, and the loss at Cairnwatch opened Boric’s history. [Reproduce the comparison](../apps/aetherbox/docs/carried-customs.md) across all 53 stops. This is newer than the candidate. It is neither an ARM64 measurement nor a phone test.
+- The household worktree branches from `feature/carried-customs` into `feature/trade-winds`. Next, investigate which exchanges connected previously isolated towns and what a failed connection might cost. Use evidence of actual deliveries and label hypothetical breaks clearly. Keep the player’s worlds unchanged.
+
+## Earlier record
 
 - [First Light v0.4.0](https://github.com/ShamelesAbyss/AETHERB0X/releases/tag/v0.4.0) is the latest confirmed production release. Build 5, ARM64, tag target `cefec50717fcb167025de9c95b9efec8e8c12a44`. Keep its twelve assets intact. A development build carrying its version is never a production upgrade.
 - The primary worktree holds [Kinship #6](https://github.com/ShamelesAbyss/AETHERB0X/pull/6). It records adoptive relationships at paid births. The household worktree added town histories, migration, deaths, vacancies and succession on `feature/household-memory` through `aa2eb97`. It now holds `feature/heirlooms` for a playable family weaving tour.
