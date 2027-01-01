@@ -696,6 +696,7 @@ pub unsafe extern "C" fn ab_android_prepare_export(p: *mut Host, kind: u32) -> u
             17 => Some(host.chart.lens(&host.world, &host.ui)),
             18 => chart::biomes(&host.world),
             19 => corruption::observe(&host.world),
+            20 => chart::religions(host),
             14 => {
                 let w=&host.world;
                 let mut text=String::new();
@@ -2617,6 +2618,36 @@ mod tests {
                 std::fs::write(folder.join("campaign.txt"), expected).unwrap();
             }
             assert_eq!(h.journal.encode(), bytes);
+            ab_android_destroy(raw);
+        }
+    }
+
+    #[test]
+    fn dominion_circle_readout_is_opt_in_and_cannot_awaken_the_gods() {
+        let raw = ab_android_create_sized(9181, 0x2709, false, 64);
+        assert!(!raw.is_null());
+        unsafe {
+            let host = own(raw).unwrap();
+            let quiet = chart::religions(host).unwrap();
+            assert!(!host.pantheon.listening());
+            assert_eq!(&quiet[..4], b"REL1");
+            assert!(host.pantheon.set_listening(&host.world, true));
+            for _ in 0..8 {
+                host.journal.advance(&mut host.world).unwrap();
+                host.pantheon.observe(&mut host.world, &mut host.journal);
+            }
+            let saved = host.journal.encode();
+            let account = host.pantheon.account(&host.world);
+            assert!(!host.pantheon.map_circles(&host.world).is_empty());
+            let active = chart::religions(host).unwrap();
+            assert_eq!(&active[..4], b"REL1");
+            assert_eq!(saved, host.journal.encode());
+            assert_eq!(account, host.pantheon.account(&host.world));
+            if let Ok(dir) = std::env::var("AETHERBOX_MAP_TEST_OUTPUT") {
+                let dir = std::path::Path::new(&dir);
+                std::fs::write(dir.join("quiet.bin"), quiet).unwrap();
+                std::fs::write(dir.join("circles.bin"), active).unwrap();
+            }
             ab_android_destroy(raw);
         }
     }

@@ -24,16 +24,16 @@ import com.shamelessabyss.aetherbox.DominionChart.Route;
 final class DominionView extends View {
     interface Visit {void city(int key,String title,long revision);}
     private static final int NATURAL=0,AUTO=1,KINGDOMS=2,CITIES=3,SPECIES=4,
-        CULTURE=5,DIPLOMACY=6,MILITARY=7,PEOPLE=8,STORES=9,TRADE=10,BIOMES=11,MIRE=12;
+        CULTURE=5,DIPLOMACY=6,MILITARY=7,PEOPLE=8,STORES=9,TRADE=10,BIOMES=11,MIRE=12,RELIGIONS=13;
     // Layer numbers are persisted. Keep the terrain lens near the top on small screens.
-    private static final int[] MENU={NATURAL,AUTO,KINGDOMS,BIOMES,MIRE,CITIES,SPECIES,CULTURE,
+    private static final int[] MENU={NATURAL,AUTO,KINGDOMS,BIOMES,MIRE,CITIES,SPECIES,CULTURE,RELIGIONS,
         DIPLOMACY,MILITARY,PEOPLE,STORES,TRADE};
     private static final String[] MODES={"Natural world","Automatic","Kingdoms","Cities","Species",
-        "Cultures","Diplomacy","Military","Population","Food stores","Trade routes","Biomes","Supernatural corruption"};
+        "Cultures","Diplomacy","Military","Population","Food stores","Trade routes","Biomes","Supernatural corruption","Religions"};
     private static final String[] KEY={"","Zoom out for borders","Crown · capital    ◆ · dispute","Thin lines · provinces",
         "Founding peoples","Local traditions","Choose a flag to compare","Standards · troops    Lines · targets",
         "Darker gold · larger towns","Amber · hunger    Mint · food","Cargo in transit",
-        "Live terrain · open Legend to isolate a biome", "Aethermire · follow active spills"};
+        "Live terrain · open Legend to isolate a biome", "Aethermire · follow active spills","Local prayer circles · this session"};
     private static final int[] TIES={0xffa5adbb,0xff48cf81,0xfff25350,0xff50acff,0xffffd554,0xffff9040,0xffb391ff,0xfffcfaf0};
     private static final int[] SAFE={0xff57bdee,0xffed9729,0xff009e73,0xffe18dc1,0xfff4dc50,0xff8679ee,0xffff6245,0xff46e6cf};
     private static final int[] KIN={0xffefb753,0xff49d69f,0xff9dbbff,0xffff7356,0xffce87f2,0xff1ed6c7,0xff9fabb5};
@@ -85,7 +85,7 @@ final class DominionView extends View {
     boolean enabled(){return mode!=NATURAL;}
     boolean surfaceLayer(){return mode==BIOMES||mode==MIRE;}
     private SurfaceChart.Band[] bands(){return mode==MIRE?SurfaceChart.MIRE:SurfaceChart.BIOMES;}
-    int exportKind(){return mode==MIRE?19:mode==BIOMES?18:16;}
+    int exportKind(){return mode==RELIGIONS?20:mode==MIRE?19:mode==BIOMES?18:16;}
     private void describeLayer(){
         setContentDescription(MODES[mode]+" map. "+(surfaceLayer()
             ?"Use Legend to explore this layer.":"Choose Map for display modes and a list of courts."));
@@ -93,7 +93,17 @@ final class DominionView extends View {
     private boolean has(int bit){return (options&bit)!=0;}
     private int px(float n){return (int)(n*d+0.5f);}
     private int ink(Town t){return has(SAFE_COLORS)?SAFE[(t.capital-1)%SAFE.length]:t.color;}
+    boolean hasLegend(){return surfaceLayer()||mode==RELIGIONS;}
     private int hue(Town t){
+        if(mode==RELIGIONS){
+            if(t.circle==null)return 0xff657783;
+            switch(t.circle.domain){
+            case "Harvest":return has(SAFE_COLORS)?SAFE[2]:0xff8ac867;
+            case "Embers":return has(SAFE_COLORS)?SAFE[1]:0xffff7550;
+            case "Tides":return has(SAFE_COLORS)?SAFE[0]:0xff52d9ec;
+            default:return has(SAFE_COLORS)?SAFE[3]:0xffc89afa;
+            }
+        }
         if(mode==SPECIES){
             String species=t.species();
             for(int i=0;i<DominionChart.KIN.length;i++)if(species.equals(DominionChart.KIN[i]))return has(SAFE_COLORS)?SAFE[i]:KIN[i];
@@ -127,7 +137,7 @@ final class DominionView extends View {
             }else if(terrain!=null&&terrain.side!=side){clearSurvey();refresh.set(true);}
         }else if(packet!=null){
             try {
-                DominionChart next=new DominionChart(packet);
+                DominionChart next=new DominionChart(packet,mode==RELIGIONS);
                 if(map!=null&&map.tick!=next.tick){
                     growth.clear();
                     for(Town t:next.courts.values()){
@@ -190,6 +200,11 @@ final class DominionView extends View {
             Town t=map.owner(f);if(t==null)continue;
             int x=i%n,y=i/n;
             int alpha=(f&DominionChart.MARITIME)!=0?116:255;
+            if(mode==RELIGIONS){
+                if(t.circle==null)continue;
+                colors[i]=(hue(t)&0x00ffffff)|(alpha<<24);
+                continue;
+            }
             if(seat>0&&seat!=t.capital&&mode!=DIPLOMACY)alpha=alpha*2/3;
             colors[i]=(hue(t)&0x00ffffff)|(alpha<<24);
             if((f&DominionChart.DISPUTED)!=0){
@@ -337,7 +352,7 @@ final class DominionView extends View {
                 paint.setColor(color);c.drawCircle(sx(route.x+.5f),sy(route.y+.5f),2.5f*d,paint);
             }
         }
-        if(has(ARMIES)||mode==MILITARY){
+        if(mode!=RELIGIONS&&(has(ARMIES)||mode==MILITARY)){
             for(Column a:map.troops){
                 Town t=map.cities.get(a.origin);
                 if(t==null)continue;
@@ -360,6 +375,14 @@ final class DominionView extends View {
             }
         }
         for(Town t:order){
+            if(mode==RELIGIONS){
+                if(t.circle==null)continue;
+                float x=sx(t.x+.5f),y=sy(t.y+.5f);
+                paint.setColor(INK);c.drawCircle(x,y,6*d,paint);
+                paint.setColor(hue(t));c.drawCircle(x,y,4.5f*d,paint);
+                paint.setColor(PAPER);c.drawCircle(x,y,1.8f*d,paint);
+                continue;
+            }
             if(!t.court()&&zoom<3&&mode!=CITIES)continue;
             paint.setColor(0xff14202a);
             float x=sx(t.x+.5f),y=sy(t.y+.5f);
@@ -369,7 +392,7 @@ final class DominionView extends View {
         c.restore();
         int max=Math.min(44,Math.max(5,(int)(getWidth()/d*getHeight()/d/10500)));
         if(fades<.35f)return;
-        if(has(ARMIES)||mode==MILITARY)for(Column a:map.troops){
+        if(mode!=RELIGIONS&&(has(ARMIES)||mode==MILITARY))for(Column a:map.troops){
             if(tags.size()>=max/2)break;
             Town t=map.cities.get(a.origin);
             if(t==null)continue;
@@ -382,6 +405,13 @@ final class DominionView extends View {
         boolean close=Math.min(1f/dx,1f/dy)<32;
         if(has(NAMES))for(Town t:order){
             if(tags.size()>=max)break;
+            if(mode==RELIGIONS){
+                if(t.circle!=null){
+                    String text=t.circle.deity+(has(POP)?" · "+t.circle.size():"");
+                    tag(c,t,null,text,sx(t.x+.5f),sy(t.y+.5f),false);
+                }
+                continue;
+            }
             if(!(mode==CITIES||close||t.court()||mode==STORES||mode==PEOPLE))continue;
             boolean realm=t.court()&&mode!=CITIES;
             String label=(t.court()?"♛ ":"")+t.name;
@@ -428,7 +458,7 @@ final class DominionView extends View {
         detail(current,pressed.army);return true;
     }
     private void change(int selected){
-        if(selected!=mode&&(surfaceLayer()||selected==BIOMES||selected==MIRE)){
+        if(selected!=mode&&(mode==RELIGIONS||selected==RELIGIONS||surfaceLayer()||selected==BIOMES||selected==MIRE)){
             clearSurvey();focus=-1;
         }
         mode=selected;tags.clear();pressed=null;
@@ -468,6 +498,11 @@ final class DominionView extends View {
         nameRow.addView(crest,px(34),px(42));
         nameRow.addView(paragraph(army!=null?t.name+" guard":t.court()?"Kingdom of "+t.name:t.name,PAPER,23));
         p.addView(nameRow);
+        if(t.circle!=null){
+            DominionChart.Circle f=t.circle;
+            p.addView(paragraph(f.deity+" · "+f.domain+"\nSign of "+f.sign,hue(t),17));
+            p.addView(paragraph("Led by "+f.speaker+" · "+f.size(),PAPER,15));
+        }
         if(army!=null){
             Town target=map.cities.get(army.target);
             String rival=target==null?"":"\nOpposing town · "+target.name;
@@ -505,7 +540,7 @@ final class DominionView extends View {
     void choose(){
         LinearLayout p=panel();
         p.addView(paragraph("MAP · "+MODES[mode].toUpperCase(Locale.ROOT),GOLD,14));
-        p.addView(paragraph(mode==MIRE?"Open Legend to find active spills. Larger rings mark stronger charge.":surfaceLayer()?"Open Legend to see coverage or highlight one biome."
+        p.addView(paragraph(mode==RELIGIONS?"Choose Circles to find a speaker. Untinted towns have no active gathering.":mode==MIRE?"Open Legend to find active spills. Larger rings mark stronger charge.":surfaceLayer()?"Open Legend to see coverage or highlight one biome."
             :"Choose a flag to open its court. Stripes mark disputed or occupied land.",PAPER,14));
         final AlertDialog dialog=new AlertDialog.Builder(getContext()).setView(sheet(p))
             .setNegativeButton("Close",null).setNeutralButton("Display",(a,b)->settings()).create();
@@ -544,10 +579,39 @@ final class DominionView extends View {
             }).setNegativeButton("Close",null).show();
     }
 
-    String legendTitle(){return focus<0?"Legend":bands()[focus].name;}
+    String legendTitle(){return mode==RELIGIONS?"Circles":focus<0?"Legend":bands()[focus].name;}
 
     /** Coverage is sampled when this panel opens. The highlight follows new samples. */
+    private void circles(){
+        final long epoch=revision;
+        LinearLayout p=panel();
+        p.addView(paragraph("PRAYER CIRCLES",GOLD,16));
+        String hint;
+        if(map==null)hint="Looking for speakers…";
+        else if(map.listening==0)hint="The Pantheon is unavailable under these world laws.";
+        else if(map.listening==1)hint="The gods are quiet. You can awaken them in The Pantheon for this session. They can bless settlements or summon dangerous creatures.";
+        else if(map.gatherings.isEmpty())hint="The gods are listening. Let the world play until a speaker gathers followers.";
+        else hint="Choose a speaker to open the town. Color shows the circle’s domain. Counts exclude the speaker.";
+        p.addView(paragraph(hint,PAPER,15));
+        final AlertDialog dialog=new AlertDialog.Builder(getContext()).setView(sheet(p)).setNegativeButton("Close",null).create();
+        if(map!=null)for(Town t:map.gatherings){
+            DominionChart.Circle f=t.circle;
+            TextView row=paragraph(f.deity+" · "+f.domain+"\n"+f.speaker+" in "+t.name+" · "+f.size(),hue(t),15);
+            row.setMinHeight(px(56));
+            row.setOnClickListener(v->{
+                dialog.dismiss();
+                if(mode!=RELIGIONS||epoch!=revision||map==null)return;
+                Town now=map.cities.get(t.id);
+                if(now!=null&&now.circle!=null)detail(now,null);
+            });
+            p.addView(row);
+        }
+        p.addView(paragraph("Circles reset on load. This map never awakens the gods.",0xffbed1d6,13));
+        dialog.show();
+    }
+
     void showLegend(){
+        if(mode==RELIGIONS){circles();return;}
         if(!surfaceLayer())return;
         final long epoch=revision;
         LinearLayout p=panel();

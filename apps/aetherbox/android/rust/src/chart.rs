@@ -109,6 +109,34 @@ fn ties(w: &World, seat: u32, id: u32) -> u32 {
     }
 }
 
+/// REL1 extends only the on-demand prayer map. Reading the map cannot
+/// awaken the gods, allocate a circle, or commit an intervention.
+pub(super) fn religions(host: &Host) -> Option<Vec<u8>> {
+    let mut buf = snapshot(host)?;
+    buf[..4].copy_from_slice(b"REL1");
+    let w = &host.world;
+    let state = if !w.is_frontier() || w.civilizations().peaceful() {
+        0
+    } else if !host.pantheon.listening() {
+        1
+    } else {
+        2
+    };
+    let circles = host.pantheon.map_circles(w);
+    words(&mut buf, &[state, circles.len() as u32]);
+    for circle in circles {
+        words(&mut buf, &[circle.town, circle.devotees]);
+        text(&mut buf, &circle.name);
+        text(&mut buf, &circle.speaker);
+        text(&mut buf, circle.domain);
+        text(&mut buf, circle.sign);
+        if buf.len() > 2 * 1024 * 1024 {
+            return None;
+        }
+    }
+    Some(buf)
+}
+
 pub(super) fn snapshot(host: &Host) -> Option<Vec<u8>> {
     let w = &host.world;
     let c = w.civilizations();

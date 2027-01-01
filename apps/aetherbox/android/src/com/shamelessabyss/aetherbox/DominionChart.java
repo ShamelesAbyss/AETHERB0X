@@ -22,7 +22,23 @@ final class DominionChart {
     final List<Column> troops=new ArrayList<>();
     final List<Route> routes=new ArrayList<>();
 
+    final int listening;
+    final List<Town> gatherings=new ArrayList<>();
+    static final class Circle {
+        final int followers;
+        final String deity,speaker,domain,sign;
+        Circle(ByteBuffer b,Town town){
+            followers=b.getInt();
+            require(followers>0&&followers<town.people);
+            deity=string(b);speaker=string(b);domain=string(b);sign=string(b);
+            require(!deity.isEmpty()&&!speaker.isEmpty()&&!sign.isEmpty());
+            require(domain.equals("Harvest")||domain.equals("Embers")
+                ||domain.equals("Tides")||domain.equals("Silence"));
+        }
+        String size(){return followers+(followers==1?" follower":" followers");}
+    }
     static final class Town {
+        Circle circle;
         int id,capital,x,y,people,homes,food,hungry,color,accent,emblem,pattern,tie,culture;
         int area,subjects,towns,forces,disputed,occupied;
         final int[] census=new int[KIN.length];
@@ -78,10 +94,11 @@ final class DominionChart {
     }
     Town realm(Town t){return t==null?null:courts.get(t.capital);}
     Town owner(int flags){return cities.get(flags&ID);}
-    DominionChart(byte[] packet){
+    DominionChart(byte[] packet){this(packet,false);}
+    DominionChart(byte[] packet,boolean religions){
         require(packet!=null&&packet.length<=2097152);
         ByteBuffer b=ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN);
-        require(b.getInt()==0x444f4d32);
+        require(b.getInt()==(religions?0x314c4552:0x444f4d32));
         side=b.getInt();
         int n=b.getInt();
         require(side>=1&&side<=256&&n>=0&&n<=side*side);
@@ -112,8 +129,19 @@ final class DominionChart {
             troops.add(a);
             if(capital!=null)capital.forces+=a.count;
         }
-        int links=b.getInt();require(links>=0&&links==b.remaining()/20);
+        int links=b.getInt();require(links>=0&&links<=b.remaining()/20);
         for(int i=0;i<links;i++)routes.add(new Route(b,side));
+        if(religions){
+            listening=b.getInt();
+            int size=b.getInt();
+            require(listening>=0&&listening<=2&&size>=0&&size<=n&&(size==0||listening==2));
+            for(int i=0;i<size;i++){
+                Town t=cities.get(b.getInt());
+                require(t!=null&&t.circle==null);
+                t.circle=new Circle(b,t);
+                gatherings.add(t);
+            }
+        }else listening=-1;
         require(!b.hasRemaining());
     }
 }

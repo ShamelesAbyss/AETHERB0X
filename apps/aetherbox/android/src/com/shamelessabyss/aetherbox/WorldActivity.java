@@ -161,8 +161,8 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private int surveyedSeat=-1,surveyedKind=-1;
 
     private void updateLegend(){
-        legendButton.setVisibility(chart.surfaceLayer()?android.view.View.VISIBLE:android.view.View.GONE);
-        if(chart.surfaceLayer()){
+        legendButton.setVisibility(chart.hasLegend()?android.view.View.VISIBLE:android.view.View.GONE);
+        if(chart.hasLegend()){
             String title=chart.legendTitle();
             if(!title.contentEquals(legendButton.getText())){
                 legendButton.setText(title);
@@ -184,7 +184,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         boolean forced=chart.refresh.getAndSet(false)||seat!=surveyedSeat||revision!=surveyedRevision
             ||kind!=surveyedKind||surveyedReceipts!=gameplayReceipts;
         boolean sample=forced||(tick!=lastSurvey&&now>=nextSurvey);
-        if(forced&&kind==16&&action(nativeHost,20,0,0,seat)!=1){
+        if(forced&&(kind==16||kind==20)&&action(nativeHost,20,0,0,seat)!=1){
             action(nativeHost,20,0,0,0);
         }
         byte[] survey=sample?prepareExport(nativeHost,kind):null;
@@ -1265,8 +1265,11 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                     .setNegativeButton("Close",null)
                     .setPositiveButton(awake?"Quiet the gods":"Awaken",(dialog,which)->work.post(()->{
                         if(!active()||storagePending||studioOpen||revision!=worldRevision)return;
-                        if(action(nativeHost,17,0,0,awake?0:1)==1)
+                        if(action(nativeHost,17,0,0,awake?0:1)==1){
+                            chart.refresh.set(true);
+                            changed();
                             announce(awake?"The gods fall quiet":"The gods are listening · press Play");
+                        }
                     }));
                 if(people!=null&&people.length>0&&people.length<=32768)
                     dialogBox.setNeutralButton("Speakers",(d,button)->chooseResident(people,revision,"Follow a speaker"));

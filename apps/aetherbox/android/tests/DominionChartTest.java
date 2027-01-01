@@ -10,6 +10,19 @@ import java.util.Set;
 /** Cross-check the Android decoder against real dominion_picker Rust exports. */
 public final class DominionChartTest {
     public static void main(String[] args) throws Exception {
+        byte[] prayers=Files.readAllBytes(Paths.get(args[0],"circles.bin"));
+        DominionChart shrines=new DominionChart(prayers,true);
+        assert shrines.listening==2&&!shrines.gatherings.isEmpty();
+        for(DominionChart.Town t:shrines.gatherings){
+            assert t.circle.followers>0&&t.circle.followers<t.people;
+            assert !t.circle.deity.isEmpty()&&!t.circle.sign.isEmpty();
+            assert shrines.cities.get(t.id)==t;
+        }
+        try{new DominionChart(prayers);throw new AssertionError("Stale chart accepted");}
+        catch(IllegalArgumentException expected){}
+        DominionChart quiet=new DominionChart(Files.readAllBytes(Paths.get(args[0],"quiet.bin")),true);
+        assert quiet.listening==1&&quiet.gatherings.isEmpty();
+        System.out.println("PASS live speakers, quiet world and mismatched map rejection");
         DominionChart orders=new DominionChart(Files.readAllBytes(Paths.get(args[0],"campaign.bin")));
         DominionChart.Column first=orders.troops.get(0);
         String observed=first.origin+" "+first.target+" "+first.count+" "+first.goalX+" "+first.goalY
