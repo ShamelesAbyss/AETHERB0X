@@ -14,6 +14,8 @@ use std::{
     fmt::Write,
 };
 
+mod place_names;
+
 /// One civic year spans four eight-tick rounds of stores and diplomacy.
 pub const TICKS_PER_YEAR: u64 = 32;
 const FIRST: usize = 20;
@@ -108,15 +110,11 @@ impl World {
     /// A stable place name for each settlement, paired with the existing town ID.
     pub fn town_name(&self, id: u32) -> Option<String> {
         let town = self.civilizations().towns().iter().find(|t| t.id == id)?;
-        let root = ["Sun", "Cairn", "Willow", "Ash", "Moon", "Brass"][town.culture as usize];
-        let ending = [
-            "vale", "fall", "wash", "wick", "stead", "ford", "hollow", "watch", "reach", "haven",
-            "hold", "wood",
-        ];
-        let index = ((self.seed() ^ (self.seed() >> 32)) % ending.len() as u64) as usize;
-        Some(format!(
-            "{root}{}",
-            ending[(index + id as usize) % ending.len()]
+        Some(place_names::settlement(
+            self.seed(),
+            id,
+            town.culture as usize,
+            self.civilizations().dominion_law().is_some(),
         ))
     }
 }
