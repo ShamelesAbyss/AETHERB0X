@@ -18,9 +18,11 @@ final class ChronicleReader {
     private final Button[] tabs=new Button[3];
     private final ScrollView scroll;
     private final TextView text;
+    private final Button families;
 
     ChronicleReader(Activity owner,String source){
         this.owner=owner;
+        families=new Button(owner);
         int a=source.indexOf("\nPopulation\n"),b=source.indexOf("\nSettlements\n"),c=source.indexOf("\nAnnals\n");
         if(a<0||b<=a||c<=b){
             heading="World chronicle";
@@ -50,10 +52,11 @@ final class ChronicleReader {
             tabs[t].setBackgroundColor(t==i?0xffaadec7:0xff1b3034);
         }
         text.setText(sections[i]);
+        families.setVisibility(i==2?android.view.View.VISIBLE:android.view.View.GONE);
         scroll.scrollTo(0,0);
     }
 
-    void show(Runnable directory,Runnable receipts){
+    void show(Runnable directory,Runnable receipts,Runnable explore){
         LinearLayout page=new LinearLayout(owner),bar=new LinearLayout(owner);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setBackgroundColor(0xff101d22);
@@ -80,10 +83,15 @@ final class ChronicleReader {
         }
         if(sections.length>1)page.addView(bar);
         page.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        families.setAllCaps(false);
+        families.setText("Explore families");
+        families.setMinimumHeight(dp(48));
+        page.addView(families);
         select(0);
         AlertDialog dialog=new AlertDialog.Builder(owner).setView(page)
             .setPositiveButton("Done",null).setNeutralButton("Find",(d,i)->directory.run())
             .setNegativeButton("Log",(d,i)->receipts.run()).create();
+        families.setOnClickListener(v->{dialog.dismiss();explore.run();});
         dialog.show();
         dialog.getWindow().setLayout(Math.min(dp(560),Math.round(owner.getWindow().getDecorView().getWidth()*0.96f)),
             Math.round(owner.getWindow().getDecorView().getHeight()*0.85f));

@@ -1,0 +1,284 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Adoptive households for modern Watershed settlements. The social link is
+//! chosen once at the paid birth, before that tick's combat or departures.
+//! Neither shared names nor town membership alone establish ancestry.
+//! This history never participates in worker decisions, ABJ or civic hashes.
+use crate::{
+    chronicle::TICKS_PER_YEAR,
+    civilizations::{worker_name, Civilizations},
+    journal::MAX_TICK,
+    Preset, Ruleset, World,
+};
+use std::collections::BTreeMap;
+
+const MATURITY: u64 = 16 * TICKS_PER_YEAR;
+// There are at most 12 towns, 3 original founders per town and one
+// possible paid birth per town every 8 ticks. Never evict an ancestor.
+const LIMIT: usize = 12 * (3 + MAX_TICK as usize / 8);
+
+#[derive(Default)]
+pub(crate) struct Households {
+    people: BTreeMap<u32, Entry>,
+    overflow: bool,
+}
+
+struct Entry {
+    origin: u32,
+    entered: u64,
+    born: bool,
+    guardian: Option<u32>,
+    wards: u32,
+    lost: Option<u64>,
+}
+
+impl Households {
+    pub(crate) fn founder(&mut self, id: u32, town: u32, tick: u64) {
+        self.register(id, town, tick, false, None);
+    }
+
+    pub(crate) fn welcome(&mut self, civ: &Civilizations, id: u32, town: u32, tick: u64) {
+        // Share responsibility across households, then prefer a resident
+        // nearest the hearth. Stable IDs break ties without consuming RNG.
+        let home = civ
+            .towns()
+            .iter()
+            .find(|t| t.id == town)
+            .expect("birth town");
+        let guardian = civ
+            .workers()
+            .iter()
+            .filter_map(|w| {
+                let e = self.people.get(&w.id)?;
+                if w.id >= id
+                    || w.town != town
+                    || w.hp == 0
+                    || civ.worker_away(w.id)
+                    || e.lost.is_some()
+                    || (e.born && tick.saturating_sub(e.entered) < MATURITY)
+                {
+                    return None;
+                }
+                let distance = u32::from(w.x.abs_diff(home.x)) + u32::from(w.y.abs_diff(home.y));
+                Some((e.wards, distance, w.id))
+            })
+            .min()
+            .map(|(_, _, id)| id);
+        self.register(id, town, tick, true, guardian);
+    }
+
+    fn register(&mut self, id: u32, origin: u32, entered: u64, born: bool, guardian: Option<u32>) {
+        if self.people.len() >= LIMIT {
+            self.overflow = true;
+            return;
+        }
+        if let Some(parent) = guardian.and_then(|p| self.people.get_mut(&p)) {
+            parent.wards += 1;
+        }
+        self.people.insert(
+            id,
+            Entry {
+                origin,
+                entered,
+                born,
+                guardian,
+                wards: 0,
+                lost: None,
+            },
+        );
+    }
+
+    pub(crate) fn loss(&mut self, id: u32, tick: u64) {
+        if let Some(record) = self.people.get_mut(&id) {
+            record.lost.get_or_insert(tick);
+        }
+    }
+}
+
+/// One immutable Chronicle row. The origin never changes after migration.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Resident {
+    pub id: u32,
+    pub name: String,
+    pub origin: u32,
+    pub home: Option<u32>,
+    pub entered: u64,
+    pub born: bool,
+    pub guardian: Option<u32>,
+    pub lost: Option<u64>,
+    pub leader: bool,
+}
+
+impl World {
+    /// ABJ8 and ABJ9 reopen via complete replay, including every birth.
+    /// Unsupported or incomplete worlds have no family view.
+    pub fn families(&self) -> Option<Vec<Resident>> {
+        if self.preset != Preset::Watershed || self.ruleset() != Ruleset::V020 {
+            return None;
+        }
+        let civ = self.civilizations();
+        let book = civ.households.as_ref()?;
+        if book.overflow {
+            return None;
+        }
+        let living = civ
+            .workers()
+            .iter()
+            .filter(|w| w.hp != 0)
+            .map(|w| (w.id, w.town))
+            .collect::<BTreeMap<_, _>>();
+        if living.keys().any(|id| !book.people.contains_key(id)) {
+            return None;
+        }
+        book.people
+            .iter()
+            .map(|(&id, entry)| {
+                let home = living.get(&id).copied();
+                if entry.lost.is_some() == home.is_some() {
+                    return None;
+                }
+                let culture = civ.towns().iter().find(|t| t.id == entry.origin)?.culture;
+                Some(Resident {
+                    id,
+                    name: worker_name(id, culture),
+                    origin: entry.origin,
+                    home,
+                    entered: entry.entered,
+                    born: entry.born,
+                    guardian: entry.guardian,
+                    lost: entry.lost,
+                    leader: home
+                        .and_then(|t| civ.leader(t))
+                        .is_some_and(|l| l.worker_id == id),
+                })
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        civilizations::{Culture, EventKind},
+        journal::{Command, Journal},
+    };
+    use eidolith::entropy::{EntropyCell, EntropyMaterial};
+
+    fn meadow(_: u16, _: u16) -> Option<EntropyCell> {
+        Some(EntropyCell {
+            material: EntropyMaterial::Soil,
+            vegetation_mu: 30,
+            soil_moisture_mu: 40,
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn kinship_birth_loss_and_maturity_survive_the_receipt_window() {
+        let mut w = World::new_with_ruleset(9181, Preset::Watershed, 32, Ruleset::V020).unwrap();
+        let c = &mut w.civilizations;
+        assert_eq!(c.found(Culture::Dawnfolk, 12, 13, meadow), Some(1));
+        assert_eq!(c.found(Culture::Dawnfolk, 12, 13, meadow), None);
+        assert!(c.try_credit_crop(1, 8));
+        c.step(8, meadow);
+        assert!(c
+            .events()
+            .any(|e| e.kind == EventKind::Birth && e.value == 4));
+        for id in 1..=3 {
+            assert!(c.apply_calamity_hit(id, 999, 101));
+        }
+        for tick in [16, 8 + MATURITY] {
+            assert!(c.try_credit_crop(1, 8));
+            c.step(tick, meadow);
+        }
+        let rows = w.families().unwrap();
+        assert_eq!(rows.len(), 6);
+        let guardian = rows[3].guardian.unwrap();
+        assert!(rows[..3]
+            .iter()
+            .any(|r| r.id == guardian && !r.born && r.lost == Some(8)));
+        assert!(rows[4].born && rows[4].guardian.is_none());
+        assert_eq!(rows[5].guardian, Some(4));
+        assert_eq!(rows[5].entered, 8 + MATURITY);
+        let c = &mut w.civilizations;
+        for i in 1..=72 {
+            assert!(c.try_credit_crop(1, 8));
+            c.step(8 + MATURITY + 8 * i, meadow);
+            assert!(c.apply_calamity_hit(6 + i as u32, 999, 101));
+        }
+        assert!(!c
+            .events()
+            .any(|e| e.kind == EventKind::Birth && e.value == 4));
+        let history = w.families().unwrap();
+        assert_eq!(history.len(), 78);
+        assert_eq!(history[3].guardian, Some(guardian));
+        assert_eq!(history[5].guardian, Some(4));
+        assert_eq!(history.iter().filter(|r| r.home.is_some()).count(), 3);
+    }
+
+    #[test]
+    fn kinship_replays_from_paid_births_without_changing_the_simulation() {
+        let open = || World::new_with_ruleset(9181, Preset::Watershed, 32, Ruleset::V020).unwrap();
+        let record =
+            || Journal::new_with_ruleset(9181, Preset::Watershed, 32, Ruleset::V020).unwrap();
+        let mut world = open();
+        let mut journal = record();
+        let mut control = open();
+        control.civilizations.households = None;
+        let mut original = record();
+        for (w, j) in [(&mut world, &mut journal), (&mut control, &mut original)] {
+            j.commit(
+                w,
+                Command::Found {
+                    x: 12,
+                    y: 13,
+                    culture: Culture::Dawnfolk,
+                },
+            )
+            .unwrap();
+            for _ in 0..96 {
+                j.advance(w).unwrap();
+            }
+        }
+        let rows = world.families().unwrap();
+        assert!(rows.iter().any(|r| r.guardian.is_some()));
+        assert!(control.families().is_none());
+        assert_eq!(
+            rows.iter().filter(|r| r.born).count(),
+            world
+                .civilizations
+                .events()
+                .filter(|e| e.kind == EventKind::Birth)
+                .count()
+        );
+        for r in rows.iter().filter(|r| r.born) {
+            assert!(world
+                .civilizations
+                .events()
+                .any(|e| e.kind == EventKind::Birth
+                    && e.value == r.id
+                    && e.tick == r.entered
+                    && e.town == r.origin));
+        }
+        let bytes = journal.encode();
+        assert_eq!(bytes, original.encode());
+        assert!(world.canonical_bytes().unwrap() == control.canonical_bytes().unwrap());
+        let (mut j, mut replay) = Journal::reopen(&bytes).unwrap();
+        assert_eq!(rows, replay.families().unwrap());
+        assert_eq!(j.encode(), bytes);
+        for _ in 0..32 {
+            journal.advance(&mut world).unwrap();
+            j.advance(&mut replay).unwrap();
+        }
+        assert_eq!(world.families(), replay.families());
+        assert_eq!(j.encode(), journal.encode());
+    }
+
+    #[test]
+    fn kinship_is_unavailable_in_legacy_and_unrelated_worlds() {
+        for rules in [Ruleset::V010, Ruleset::V020] {
+            let w = World::new_with_ruleset(9181, Preset::BoxWorld, 32, rules).unwrap();
+            assert!(w.families().is_none());
+        }
+    }
+}
