@@ -1559,7 +1559,7 @@ pub unsafe extern "C" fn ab_android_action(
                 host.ui.observe(value==1.);
                 1
             }
-            18 if value==1. => i32::from(host.start_roaming(pane)),
+            18 if value.fract()==0. && (1.0..=5.0).contains(&value) => i32::from(host.start_roaming(pane,value as u8)),
             12 if value.fract()==0. && value.abs()<=16_777_215. => {
                 if !host.navigate(pane,value as i32){return 0;}
                 host.roaming=None;

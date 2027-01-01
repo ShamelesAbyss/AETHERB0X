@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A local spectator camera. The director owns no world state or random stream.
-use super::{Camera, Host, World};
+use super::{Camera, Host, StudioAtlas, World};
+use aetherbox::kinship::FamilyChange;
 use std::time::Instant;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,6 +14,7 @@ enum Subject {
     Beast(u32),
     Wild(u64),
     Standard(u32),
+    Garden([u16; 2]),
 }
 impl Subject {
     fn target(self, w: &World) -> Option<([u16; 2], f32)> {
@@ -76,6 +78,19 @@ impl Subject {
                     ((r - l).max(b - t) * 1.6 + 4.).clamp(10., 25.),
                 )
             }
+            Self::Garden([x, y]) => {
+                let site = w.cell(x, y)?;
+                if site.burning
+                    || site.lava_mu > 0
+                    || site.ice_mu > 0
+                    || site.water_mu > 0
+                    || site.vegetation_mu < 120
+                    || w.age() == aetherbox::powers::Age::Frostveil
+                {
+                    return None;
+                }
+                ([x, y], 5.5)
+            }
             Self::Wild(id) => {
                 let a = w.bestiary().get(id).filter(|a| a.health > 0)?;
                 ([a.x, a.y], 6.)
@@ -90,19 +105,29 @@ pub(super) struct Roaming {
     focus: Option<Subject>,
     next: usize,
     pass: usize,
+    interest: u8,
+    retry_after: f32,
     age: f32,
     last: Option<Instant>,
 }
 impl Roaming {
     // Change subject only after a complete shot, or if its original actor has left.
-    // The selection pass borrows slices, even on the largest maps.
-    fn choose(&mut self, w: &World) -> Option<([u16; 2], f32)> {
+    // A quiet itinerary never cuts away to an approaching army. A search can
+    // come up empty, for example if all of the ships have returned to port.
+    fn choose(&mut self, w: &World, atlas: &StudioAtlas) -> Option<([u16; 2], f32)> {
         use Subject::*;
         let c = w.civilizations();
-        for _ in 0..8 {
-            let k = self.next;
+        let route: &[u8] = match self.interest {
+            2 => &[8, 6],
+            3 => &[9, 7, 3, 1],
+            4 => &[2, 5],
+            5 => &[0, 4],
+            _ => &[0, 1, 2, 8, 3, 4, 5, 6, 9, 7],
+        };
+        for _ in route {
+            let k = route[self.next];
             let n = self.pass;
-            self.next = (k + 1) % 8;
+            self.next = (self.next + 1) % route.len();
             if self.next == 0 {
                 self.pass = self.pass.wrapping_add(1);
             }
@@ -143,6 +168,18 @@ impl Roaming {
                     .enumerate()
                     .min_by_key(|(i, _)| i.wrapping_sub(n % 128) % 128)
                     .map(|(_, a)| Wild(a.id)),
+                8 => aetherbox::presentation::garden_view(w, atlas, n).map(Garden),
+                9 => w.family_history().and_then(|(_, events)| {
+                    let births = events.iter().rev().take(64).filter_map(|e| match e.change {
+                        FamilyChange::Birth { resident, guardian } => Some(if n % 2 == 0 {
+                            resident
+                        } else {
+                            guardian.unwrap_or(resident)
+                        }),
+                        _ => None,
+                    });
+                    births.map(Resident).find(|a| a.target(w).is_some())
+                }),
                 _ => c
                     .workers()
                     .get(n % c.workers().len().max(1))
@@ -152,22 +189,35 @@ impl Roaming {
                 if let Some(shot) = a.target(w) {
                     self.focus = Some(a);
                     self.age = 0.;
+                    self.retry_after = 0.;
                     return Some(shot);
                 }
             }
         }
         self.focus = None;
+        self.retry_after = 2.;
         None
     }
-    fn step(&mut self, w: &World, cam: &mut Camera, pane: [u16; 2], now: Instant) {
+    fn step(
+        &mut self,
+        w: &World,
+        atlas: &StudioAtlas,
+        cam: &mut Camera,
+        pane: [u16; 2],
+        now: Instant,
+    ) {
         // A pause, lost surface or app switch must not skip the whole tour.
         let dt = self.last.replace(now).map_or(0., |t| {
             now.saturating_duration_since(t).as_secs_f32().min(0.25)
         });
         self.age += dt;
+        self.retry_after = (self.retry_after - dt).max(0.);
+        if self.retry_after > 0. {
+            return;
+        }
         let mut target = self.focus.and_then(|a| a.target(w));
         if target.is_none() || self.age >= 7.5 {
-            target = self.choose(w);
+            target = self.choose(w, atlas);
         }
         if let Some((tile, span)) = target {
             cam.glide(w.side(), pane, tile, span, dt);
@@ -175,12 +225,15 @@ impl Roaming {
     }
 }
 impl Host {
-    pub(super) fn start_roaming(&mut self, pane: [u16; 2]) -> bool {
+    pub(super) fn start_roaming(&mut self, pane: [u16; 2], interest: u8) -> bool {
         if !self.ui.observing() {
             return false;
         }
-        let mut tour = Roaming::default();
-        let Some((point, span)) = tour.choose(&self.world) else {
+        let mut tour = Roaming {
+            interest,
+            ..Roaming::default()
+        };
+        let Some((point, span)) = tour.choose(&self.world, &self.atlas) else {
             return false;
         };
         self.following = None;
@@ -192,7 +245,7 @@ impl Host {
     }
     pub(super) fn tour_frame(&mut self, pane: [u16; 2], now: Instant) {
         if let (Some(t), Some(c)) = (&mut self.roaming, &mut self.camera) {
-            t.step(&self.world, c, pane, now);
+            t.step(&self.world, &self.atlas, c, pane, now);
         }
     }
 }
@@ -205,6 +258,51 @@ mod tests {
         RULESET_V020_FLAG,
     };
     use std::time::Duration;
+    #[test]
+    fn interests_select_only_live_subjects_and_do_not_create_a_fight() {
+        let p = ab_android_create_sized(
+            9181,
+            FRONTIER_FLAG | RULESET_V020_FLAG | 0x200 | 9,
+            false,
+            64,
+        );
+        assert!(!p.is_null());
+        unsafe {
+            let send = |op, n| ab_android_action(p, 720, 1440, op, 0., 0., n);
+            let before = own(p).unwrap().journal.encode();
+            let snapshot = own(p).unwrap().world.canonical_bytes().unwrap();
+            assert_eq!(send(11, 1.), 1);
+            assert_eq!(send(18, 5.), 0);
+            assert_eq!(send(18, 2.5), 0);
+            assert_eq!(send(18, 6.), 0);
+            assert_eq!(send(18, 2.), 1);
+            let h = own(p).unwrap();
+            let shot = h.roaming.as_ref().unwrap().focus.unwrap();
+            assert!(matches!(
+                shot,
+                super::Subject::Garden(_) | super::Subject::Wild(_)
+            ));
+            assert!(shot.target(&h.world).is_some());
+            let garden = aetherbox::presentation::garden_view(&h.world, &h.atlas, 0).unwrap();
+            assert_eq!(
+                garden,
+                aetherbox::presentation::garden_view(&h.world, &h.atlas, 0).unwrap()
+            );
+            assert_eq!(send(18, 3.), 1);
+            let h = own(p).unwrap();
+            assert!(matches!(
+                h.roaming.as_ref().unwrap().focus,
+                Some(
+                    super::Subject::Resident(_)
+                        | super::Subject::Harvest(..)
+                        | super::Subject::Town(_)
+                )
+            ));
+            assert!(snapshot == h.world.canonical_bytes().unwrap());
+            assert_eq!(before, h.journal.encode());
+            ab_android_destroy(p);
+        }
+    }
     #[test]
     fn camera_visits_real_subjects_and_lets_go_without_an_edit() {
         let p = ab_android_create_sized(

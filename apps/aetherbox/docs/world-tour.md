@@ -2,11 +2,21 @@
 
 **Pandæmonium · Android development preview**
 
-Choose **Menu → World tour**. Press **Play** if time is paused. The camera starts with a creature in danger of breaking through the town, or settles over a district if the world is quiet. It travels between real residents, working plots, wildlife, soldiers, voyages and trade caravans. An empty category passes without a stop.
+Open **Menu → World tour** and choose what to watch. Press **Play** if time is paused.
+
+| Route | What draws the camera |
+| --- | --- |
+| Across the world | A living monster, a town, merchants and quieter scenes in turn |
+| Gardens & wildlife | Living animals, luminous woodland, flower patches and riverbanks |
+| Families & villages | Recent births and guardians, a resident at work, fields and inhabited towns |
+| Ships & caravans | A voyage or a moving trade caravan |
+| Armies & monsters | A living creature from a breach or a soldier from a deployed campaign |
+
+A quiet tour does not break away to cover an attack elsewhere. A garden stop uses the same local soil, heat, water, vegetation and canopy rules as the visible plants. Roads, roofs and farm plots are excluded. Cold or crowded worlds can have no clear garden in the sampled region. Distant or busy views can omit fine detail. For a sailing tour, start when the first ship or caravan departs. If a tour has no matching subject at the start, you get the free camera.
 
 A shot lasts about seven and a half seconds while the app is drawing. If the subject dies or reaches port, the next view can begin early. The lens pulls back for long crossings. Drag, pinch, double-tap a tile or choose **Fit** to steer for yourself. Tap once for the toolbar. For a single person, use **Find & follow** instead.
 
-The camera has no authority over time, diplomacy, powers or cargo. It neither spends food nor adds a command to the journal. A world with no living subjects stays in ordinary observation.
+The camera has no authority over time, diplomacy, powers or cargo. It neither spends food nor adds a command to the journal. The camera always leaves the world in its original play or pause state.
 
 ## Two views of the same game
 

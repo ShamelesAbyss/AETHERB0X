@@ -7,6 +7,7 @@ mod chart;
 pub(crate) mod architecture;
 pub(crate) mod battle;
 pub(crate) mod bloom;
+pub use bloom::garden_view;
 pub(crate) mod countryside;
 pub(crate) mod figures;
 mod monsters;

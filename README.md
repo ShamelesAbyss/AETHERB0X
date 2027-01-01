@@ -10,7 +10,7 @@
 | :--- | ---: | :--- |
 | [First Light](https://github.com/ShamelesAbyss/AETHERB0X/releases/tag/v0.4.0) | 5 | Published |
 | [Living History](apps/aetherbox/RELEASE_NOTES_v0.5.0.md) | 6 | [Published](https://github.com/ShamelesAbyss/AETHERB0X/releases/tag/v0.5.0) · [ARM64 APK](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.5.0/AETHERB0X-v0.5.0-arm64.apk) |
-| [Rise of Empires](apps/aetherbox/RELEASE_NOTES_v0.6.0.md) | 7 | [Check release availability](https://github.com/ShamelesAbyss/AETHERB0X/releases) · Checkpoints, cities and the Pantheon |
+| [Rise of Empires](apps/aetherbox/RELEASE_NOTES_v0.6.0.md) | 7 | [Published](https://github.com/ShamelesAbyss/AETHERB0X/releases/tag/v0.6.0) · [ARM64 APK](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.6.0/AETHERB0X-v0.6.0-arm64.apk) · [Player guide](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.6.0/AETHERB0X-v0.6.0-Player-Guide.html) |
 
 ## Rise of Empires · v0.6.0
 
@@ -27,6 +27,16 @@ The river view, building site and keep come from the desktop Vulkan player. In t
 **A different fate for Sunford.** In a separate Android 15 emulator game, Garrin Millwright began copying the signs of Aelanis at tick 16. Caelen Briar asked for help four ticks later. Silence. At tick 32 Garrin’s petition brought a Seed Blessing to Sunford. The exported world recorded the blessing on the town’s founding tile. By tick 63, six circles had formed among 41 residents in seven towns.
 
 To try this, open a Frontier world with ordinary councils. Scroll down in **Menu**, choose **The Pantheon → Awaken** and press **Play**. Revisit the panel to see who comes forward. **Quiet the gods** stops new answers. The world keeps the effects of interventions after loading. The list of petitions starts afresh.
+
+## Pandæmonium · In development
+
+<table>
+<tr><td width="28%"><img src="apps/aetherbox/docs/cairnhold-110.png" alt="Flintskitter winds between Cairnhold’s farms on an Android emulator"></td>
+<td width="44%"><b>Four witnesses, one warning</b><br><br>Thorn Irondelve discovered a forbidden name beneath a prayer. Orin warned the ruler. Sixteen ticks after Thorn gathered four followers, Flintskitter emerged between the houses of Cairnhold.<br><br>Other towns had time to respond. In another world, two former enemies made an alliance while a ship carried supplies to a threatened port.<br><br><a href="apps/aetherbox/docs/cairnhold.md">The warning</a> · <a href="apps/aetherbox/docs/common-defense.md">The response</a> · <a href="apps/aetherbox/docs/world-tour.md">World tour</a></td>
+<td width="28%"><img src="apps/aetherbox/docs/dawnfolk-ship.png" alt="Broken reflections beneath a striped sail on desktop Vulkan"></td></tr>
+</table>
+
+The creature came from an ordinary Android 15 emulator game. The Dawnfolk crossing is a controlled desktop Vulkan scene. Both show development work after v0.6.0.
 
 ## From four halls to a border war
 

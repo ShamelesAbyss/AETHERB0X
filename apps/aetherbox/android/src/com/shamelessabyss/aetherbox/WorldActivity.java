@@ -889,8 +889,15 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         }
     };
 
-    private void toggleObservation(){toggleObservation(false);}
-    private void toggleObservation(boolean guided){
+    private void chooseTour(){
+        new AlertDialog.Builder(this).setTitle("Where should we look?")
+            .setItems(new String[]{"Across the world","Gardens & wildlife","Families & villages",
+                "Ships & caravans","Armies & monsters"},(dialog,index)->toggleObservation(index+1))
+            .setNegativeButton("Close",null).show();
+    }
+    private void toggleObservation(){toggleObservation(0);}
+    private void toggleObservation(int interest){
+        final boolean guided=interest>0;
         if(!uiSurface||storagePending||studioOpen||destroyed)return;
         cancelWatchTap();
         stopDrift();
@@ -900,7 +907,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         work.post(()->{
             if(!active()||studioOpen||revision!=worldRevision)return;
             if(action(nativeHost,OBSERVE,0,0,hide?1:0)!=1)return;
-            final boolean touring=hide&&guided&&action(nativeHost,ROAM,0,0,1)==1;
+            final boolean touring=hide&&guided&&action(nativeHost,ROAM,0,0,interest)==1;
             if(touring)trailResident=0;
             changed();
             ui.post(()->{
@@ -925,7 +932,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                             android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY:android.view.View.SYSTEM_UI_FLAG_VISIBLE);
                 }
                 String hint=touring?"World tour · Play to travel · Drag to take over":
-                    guided?"No subjects yet · Drag to explore":"Double tap to focus · Tap once for controls";
+                    guided?"No matching subjects · Drag to explore":"Double tap to focus · Tap once for controls";
                 board.setContentDescription(hide?"Observation mode. "+hint+". Tap once to restore controls.":"World map. Drag to pan, pinch to zoom.");
                 if(hide)android.widget.Toast.makeText(this,hint,android.widget.Toast.LENGTH_SHORT).show();
             });
@@ -1100,7 +1107,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
                         else if(index==7)showDirectory();
                         else if(index==8)chooseToolScale();
                         else if(index==9)showPantheon();
-                        else if(index==10)toggleObservation(true);
+                        else if(index==10)chooseTour();
                     }).setNegativeButton("Close",null).show();
     }
 

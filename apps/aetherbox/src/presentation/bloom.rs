@@ -62,6 +62,67 @@ fn hash_seeded(seed: [u16; 2], x: u16, y: u16) -> u32 {
     hash(x ^ seed[0], y ^ seed[1])
 }
 
+/// Find a genuine living display. Prefilter by the renderer’s seeded site
+/// hash before reading terrain. At most 2048 candidates, 2 street projections,
+/// once per shot. A full or frozen region can legitimately return nothing.
+pub fn garden_view(w: &World, atlas: &StudioAtlas, pass: usize) -> Option<[u16; 2]> {
+    let side = w.side();
+    let pane = [720, 1440];
+    let mut camera = Camera::explore(side, pane);
+    camera.focus(side, pane, [0, 0], Some(5.5));
+    let bed = Garden::new(w, atlas, camera, pane, 1., 0)?;
+    let area = usize::from(side).pow(2);
+    let start = (w.seed() as usize).wrapping_add(pass.wrapping_mul(1973));
+    let mut best = None;
+    let mut second = None;
+    for j in 0..area.min(2048) {
+        let i = start.wrapping_add(j * 251) % area;
+        let x = (i % usize::from(side)) as u16;
+        let y = (i / usize::from(side)) as u16;
+        let h = hash_seeded(bed.seed, x, y);
+        if h % 89 != 0 && h / 100 % 7 != 0 && h % 9 != 0 {
+            continue;
+        }
+        let Some(site) = w
+            .cell(x, y)
+            .and_then(|c| bed.site(x, y, c, &|a, b| w.cell(a, b)))
+        else {
+            continue;
+        };
+        let score = match site.kind {
+            Kind::Grove => 0,
+            Kind::Lanterns => 1,
+            Kind::Flowers if site.wet_edge != [0, 0] => 2,
+            Kind::Flowers if h / 100 % 7 == 0 => 3,
+            _ => continue,
+        };
+        let shot = (score, [x, y]);
+        if best.map_or(true, |(s, _)| score < s) {
+            second = best;
+            best = Some(shot);
+        } else if second.map_or(true, |(s, _)| score < s) {
+            second = Some(shot);
+        }
+        if score == 0 && second.is_some() {
+            break;
+        }
+    }
+    for (_, point) in [best, second].into_iter().flatten() {
+        camera.focus(side, pane, point, Some(5.5));
+        let streets = Streets::project_at(w, camera, pane, 1.);
+        let [x, y] = point;
+        if streets.ground.contains_key(&(x, y))
+            || streets.roofs.contains(&(x, y))
+            || w.crops()
+                .is_some_and(|beds| beds.plots().iter().any(|p| p.tile() == (x, y)))
+        {
+            continue;
+        }
+        return Some(point);
+    }
+    None
+}
+
 impl<'a> Garden<'a> {
     pub(crate) fn new(
         world: &'a World,
