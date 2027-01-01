@@ -73,31 +73,32 @@ fn street_gallery() {
     }
     let pane = [864, 864];
     println!("Founded at {centers:?}");
-    let mut march_seen = false;
+    let mut march_tick = None;
     for tick in 0..=240 {
         if tick > 0 {
             journal.advance(&mut world).unwrap()
         }
         let c = world.civilizations();
-        let march = (!march_seen)
-            .then(|| {
-                c.campaigns()
-                    .iter()
-                    .find(|army| {
-                        army.phase == crate::civilizations::CampaignPhase::March
-                            && tick > army.ordered + 6
+        let march = (march_tick.is_none()
+            || march_tick.is_some_and(|t| tick == t + 4 || tick == t + 8))
+        .then(|| {
+            c.campaigns()
+                .iter()
+                .find(|army| {
+                    army.phase == crate::civilizations::CampaignPhase::March
+                        && tick > army.ordered + 6
+                })
+                .and_then(|army| {
+                    c.workers().iter().find(|w| {
+                        w.hp > 0
+                            && army.roster.contains(&w.id)
+                            && c.campaign_role(w.id).is_some_and(|(_, command)| command)
                     })
-                    .and_then(|army| {
-                        c.workers().iter().find(|w| {
-                            w.hp > 0
-                                && army.roster.contains(&w.id)
-                                && c.campaign_role(w.id).is_some_and(|(_, command)| command)
-                        })
-                    })
-            })
-            .flatten();
+                })
+        })
+        .flatten();
         if !matches!(tick, 0 | 64 | 136 | 168 | 224) && march.is_none() {
-            if tick >= 224 && march_seen {
+            if tick >= 224 && march_tick.is_some() {
                 break;
             }
             continue;
@@ -113,7 +114,7 @@ fn street_gallery() {
                 "Active march at tick {tick}: commander {} at {},{}",
                 commander.id, commander.x, commander.y
             );
-            march_seen = true;
+            march_tick.get_or_insert(tick);
         }
         let anchor = c.towns().first().unwrap();
         let before = world.canonical_bytes().unwrap();
@@ -141,11 +142,35 @@ fn street_gallery() {
                 at.elapsed()
             );
             assert!(packets.len() < crate::view::MAX_FRAME_QUADS - 2500);
+            if span == 9 && march.is_some() {
+                let [l, v, r, b] = atlas.uv(crate::studio::StudioFrame::Standard);
+                assert!(
+                    packets.iter().any(|q| q.flags == 2
+                        && (q.u0.min(q.u1) - l).abs() < 1e-5
+                        && (q.u0.max(q.u1) - r).abs() < 1e-5
+                        && (q.v0 - v).abs() < 1e-5
+                        && (q.v1 - b).abs() < 1e-5),
+                    "no standard at tick {tick}"
+                );
+            }
             let png = snapshot(&atlas, pane, &packets);
             std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(folder.join(format!("cpu-{tick}-{span}.png")))
+                .unwrap()
+                .write_all(&png)
+                .unwrap();
+        }
+        if tick == 224 {
+            let tall = [540, 1080];
+            let camera = Camera::fit(side, tall);
+            let packets = styled_frame(&world, &atlas, camera, tall);
+            let png = snapshot(&atlas, tall, &packets);
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(folder.join("cpu-fitted-portrait.png"))
                 .unwrap()
                 .write_all(&png)
                 .unwrap();

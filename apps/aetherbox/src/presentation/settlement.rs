@@ -63,7 +63,7 @@ impl Gear {
                 };
                 let dir = if actor.facing_left { -1. } else { 1. };
                 standard.feet[0] += dir * actor.size_tiles * 0.44;
-                standard.feet[1] -= actor.size_tiles * 0.24;
+                standard.feet[1] -= actor.size_tiles * 0.47;
                 [Some(weapon), commander.then_some(standard)]
             }
         }
@@ -290,10 +290,19 @@ impl Streets {
                 .filter(|w| w.hp > 0 && window.sees(w.x, w.y))
             {
                 let Some(task) = civ.task(w.id) else { continue };
-                if task.role != CivicRole::Deliver || task.units == 0 {
-                    continue;
-                }
-                let (goods, crop) = match task.job {
+                let cargo = match task.role {
+                    CivicRole::Deliver if task.units > 0 => task.job,
+                    // The builder may be approaching the stores, carrying
+                    // paid materials or already working on the scaffold.
+                    // Show the heavier constituent only while in transit.
+                    CivicRole::Build => match civ.build_load(w.id) {
+                        Some((wood, stone)) if wood > stone => Job::Fell,
+                        Some((_, stone)) if stone > 0 => Job::Quarry,
+                        _ => continue,
+                    },
+                    _ => continue,
+                };
+                let (goods, crop) = match cargo {
                     Job::Forage => (F::Barley, [6., 3., 23., 13.]),
                     Job::Quarry => (F::StoneWagon, [3., 6., 23., 16.]),
                     Job::Fell => (F::TimberWagon, [3., 7., 23., 16.]),
