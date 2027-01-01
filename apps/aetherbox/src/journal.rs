@@ -685,6 +685,12 @@ impl Journal {
                 return Err(JournalError::InvalidRecord);
             }
             prev_tick = e.tick;
+            if independent.is_none() && matches!(e.command,
+                Command::Found { culture: Culture::Rivetkin, .. }
+                | Command::SendSettlers { culture: Culture::Rivetkin, .. })
+            {
+                return Err(JournalError::InvalidRecord);
+            }
             check_command(e.command, side)?;
             if ruleset == crate::Ruleset::V010
                 && matches!(
@@ -839,7 +845,7 @@ fn check_command(c: Command, side: u16) -> Result<(), JournalError> {
             (x, y)
         }
         Command::SendSettlers { x, y, culture } => {
-            if !CULTURES.contains(&culture) {
+            if !Culture::DOMINION.contains(&culture) {
                 return Err(JournalError::InvalidRecord);
             }
             (x, y)
@@ -1341,12 +1347,15 @@ const PAINT: [EntropyMaterial; 4] = [
     EntropyMaterial::Timber,
     EntropyMaterial::Sand,
 ];
-const CULTURES: [Culture; 4] = [
-    Culture::Dawnfolk,
-    Culture::Stonekin,
-    Culture::Verdant,
-    Culture::Emberborn,
-];
+// Keep 4 reserved for uplifted Lantern Kin. The direct Goblin command
+// uses the culture discriminant 5 and is valid only under a Dominion owner.
+fn founder(code: u8) -> Result<Culture, JournalError> {
+    let culture = decode_enum(&Culture::PEOPLES, code)?;
+    if !Culture::DOMINION.contains(&culture) {
+        return Err(JournalError::InvalidRecord);
+    }
+    Ok(culture)
+}
 const KINDS: [Kind; 6] = [
     Kind::VerdantStag,
     Kind::LanternMycelith,
@@ -1464,7 +1473,7 @@ fn encode_entry(e: Entry) -> [u8; RECORD] {
             (34, 0, 0)
         }
         Command::SendSettlers { x, y, culture } => {
-            out[13] = encode_enum(&CULTURES, culture);
+            out[13] = culture as u8;
             (30, x, y)
         }
         Command::CancelSettlers { id } => {
@@ -1635,7 +1644,7 @@ fn encode_entry(e: Entry) -> [u8; RECORD] {
             (0, x, y)
         }
         Command::Found { x, y, culture } => {
-            out[13] = encode_enum(&CULTURES, culture);
+            out[13] = culture as u8;
             (1, x, y)
         }
         Command::Spawn { x, y, kind } => {
@@ -1753,7 +1762,7 @@ fn decode_entry(bytes: &[u8]) -> Result<Entry, JournalError> {
         1 => Command::Found {
             x,
             y,
-            culture: decode_enum(&CULTURES, bytes[13])?,
+            culture: founder(bytes[13])?,
         },
         2 => Command::Spawn {
             x,
@@ -2007,7 +2016,7 @@ fn decode_entry(bytes: &[u8]) -> Result<Entry, JournalError> {
         30 => Command::SendSettlers {
             x,
             y,
-            culture: decode_enum(&CULTURES, bytes[13])?,
+            culture: founder(bytes[13])?,
         },
         31 => Command::CancelSettlers {
             id: u64_at(bytes, 16),

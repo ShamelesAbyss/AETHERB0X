@@ -431,7 +431,7 @@ mod tests {
             }
         }
         for i in (PACKED_FRAME_COUNT..COLUMNS * COLUMNS)
-            .filter(|i| !(arch_first..arch_first + 20).contains(i))
+            .filter(|i| !(arch_first..arch_first + 4 * crate::settlement_architecture::CULTURES.len()).contains(i))
         {
             let x = i % COLUMNS * SLOT;
             let y = i / COLUMNS * SLOT;

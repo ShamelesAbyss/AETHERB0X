@@ -1138,13 +1138,21 @@ impl World {
         self.settler_receipts.iter()
     }
 
+    pub fn founding_cultures(&self) -> &'static [civilizations::Culture] {
+        if self.civilizations.dominion_law().is_some() {
+            &civilizations::Culture::DOMINION
+        } else {
+            &civilizations::Culture::ALL
+        }
+    }
+
     pub fn send_settlers(
         &mut self,
         culture: civilizations::Culture,
         x: u16,
         y: u16,
     ) -> Result<u64, WorldError> {
-        if !civilizations::Culture::ALL.contains(&culture) {
+        if !self.founding_cultures().contains(&culture) {
             return Err(WorldError::SettlerRejected(
                 settlers::SettlerError::Ineligible,
             ));
@@ -2118,7 +2126,7 @@ impl World {
     }
 
     pub fn found(&mut self, culture: civilizations::Culture, x: u16, y: u16) -> Option<u32> {
-        if !civilizations::Culture::ALL.contains(&culture) {
+        if !self.founding_cultures().contains(&culture) {
             return None;
         }
         let surface = &self.surface;

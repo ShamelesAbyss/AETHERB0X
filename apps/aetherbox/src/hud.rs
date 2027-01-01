@@ -665,6 +665,7 @@ pub struct Hud {
     paused: bool,
     scene_page_ready: bool,
     awakening_enabled: bool,
+    goblin_charters: bool,
     age_cycle_enabled: bool,
     civic_expansion_enabled: bool,
     trait_value_permille: u16,
@@ -697,6 +698,7 @@ impl Default for Hud {
             paused: true,
             scene_page_ready: false,
             awakening_enabled: false,
+            goblin_charters: false,
             age_cycle_enabled: false,
             civic_expansion_enabled: false,
             trait_value_permille: 500,
@@ -1364,6 +1366,7 @@ fn settler_label(culture: Culture) -> &'static str {
         Culture::Stonekin => "Send Stonekin",
         Culture::Verdant => "Send Verdant",
         Culture::Emberborn => "Send Emberborn",
+        Culture::Rivetkin => "Send goblins",
         Culture::Mycelial => "Lantern Kin", // intentionally not a charter action
     }
 }
@@ -1399,6 +1402,13 @@ impl Hud {
 
     pub fn age_cycle_enabled(self) -> bool {
         self.age_cycle_enabled
+    }
+
+    pub(crate) fn set_goblin_charters(&mut self, enabled: bool) {
+        self.goblin_charters = enabled;
+        if !enabled && matches!(self.selected, Action::Found(Culture::Rivetkin) | Action::SendSettlers(Culture::Rivetkin)) {
+            self.selected = Action::Inspect;
+        }
     }
 
     pub(crate) fn set_awakening_enabled(&mut self, enabled: bool) {
@@ -2106,6 +2116,12 @@ impl Hud {
 
     fn visible_entries(self) -> Vec<Entry> {
         let mut items = entries(self.category, self.paused, self.scene_page_ready);
+        if self.category == Category::Towns && self.goblin_charters {
+            items.extend([
+                (Target::Select(Action::Found(Culture::Rivetkin)), "Found goblins"),
+                (Target::Select(Action::SendSettlers(Culture::Rivetkin)), settler_label(Culture::Rivetkin)),
+            ]);
+        }
         if self.category == Category::Life && self.scene_page_ready && self.awakening_enabled {
             items.push((Target::Select(Action::AwakenGrove), "Awaken grove"));
         }
@@ -5983,7 +5999,7 @@ mod living_bestiary_normal_world_tests {
         let pane = [420, 390];
         let (seed, side, preset) = (9181, 64, Preset::Continents);
         let atlas = StudioAtlas::bake(seed).unwrap();
-        assert_eq!((atlas.image.width, atlas.image.height), (252, 1008));
+        assert_eq!((atlas.image.width, atlas.image.height), (288, 1008));
         for action in [
             Action::Spawn(Kind::VerdantStag),
             Action::Spawn(Kind::AbyssShoal),

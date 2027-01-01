@@ -34,9 +34,10 @@ pub(super) enum Piece {
     Sallet,
     Wrap,
     Satchel,
+    Rivet,
 }
 impl Piece {
-    pub(super) const ALL: [Self; 20] = [
+    pub(super) const ALL: [Self; 21] = [
         Self::Axe,
         Self::Pick,
         Self::Hammer,
@@ -57,6 +58,7 @@ impl Piece {
         Self::Sallet,
         Self::Wrap,
         Self::Satchel,
+        Self::Rivet,
     ];
 
     fn garment(self) -> (F, [f32; 4]) {
@@ -77,6 +79,7 @@ impl Piece {
             Self::Leaf => Self::Helm,
             Self::Ember => Self::Sallet,
             Self::Lantern => Self::Wrap,
+            Self::Rivet => return (F::RivetCitizen, [0., 16., 8., 23.]),
             _ => unreachable!("culture insignia"),
         };
         let (frame, mut rect) = slot.region();
@@ -85,6 +88,9 @@ impl Piece {
     }
 
     fn region(self) -> (F, [f32; 4]) {
+        if self == Self::Rivet {
+            return (F::RivetCitizen, [0., 0., 8., 16.]);
+        }
         let n = self as usize;
         let y = (16 * (n % 2)) as f32;
         (
@@ -96,6 +102,23 @@ impl Piece {
 
 pub(crate) fn body(frame: F) -> bool {
     (F::DawnCitizen as usize..=F::LanternStride as usize).contains(&(frame as usize))
+        || matches!(frame, F::RivetCitizen | F::RivetStride)
+}
+
+fn body_index(frame: F) -> usize {
+    if matches!(frame, F::RivetCitizen | F::RivetStride) {
+        10 + frame as usize - F::RivetCitizen as usize
+    } else {
+        frame as usize - F::DawnCitizen as usize
+    }
+}
+
+pub(super) fn facing_away(frame: F) -> F {
+    if body_index(frame) % 2 == 1 {
+        frame
+    } else {
+        F::ALL[frame as usize + 1]
+    }
 }
 
 pub(super) fn frame(lineage: Option<Lineage>, back: bool) -> F {
@@ -105,6 +128,7 @@ pub(super) fn frame(lineage: Option<Lineage>, back: bool) -> F {
         Some(Lineage::Elf) => F::LeafCitizen,
         Some(Lineage::Orc) => F::EmberCitizen,
         Some(Lineage::Mycelial) | None => F::LanternCitizen,
+        Some(Lineage::Goblin) => F::RivetCitizen,
     };
     F::ALL[start as usize + usize::from(back)]
 }
@@ -166,6 +190,7 @@ impl Look {
             Culture::Verdant => Piece::Leaf,
             Culture::Emberborn => Piece::Ember,
             Culture::Mycelial => Piece::Lantern,
+            Culture::Rivetkin => Piece::Rivet,
         };
         Self {
             badge,
@@ -222,10 +247,10 @@ impl Stage<'_> {
                 out.push(q)
             }
         };
-        let index = actor.frame as usize - F::DawnCitizen as usize;
+        let index = body_index(actor.frame);
         let body = index / 2;
-        let width = [5., 8., 4., 8., 5.][body];
-        let shoulder = [14., 16., 13., 13., 15.][body];
+        let width = [5., 8., 4., 8., 5., 5.][body];
+        let shoulder = [14., 16., 13., 13., 15., 17.][body];
         let gait = if actor.moving {
             let p = f32::from(actor.phase) / 255.;
             (p * std::f32::consts::TAU).sin()
@@ -249,7 +274,7 @@ impl Stage<'_> {
         }
         // A common brow line allows the four hairstyles to be recut for any
         // skull. Garments, complexion and ancestry are selected independently.
-        let brow = if body == 1 { 10. } else { 6. };
+        let brow = if body == 1 || body == 5 { 10. } else { 6. };
         let shade = [
             [1., 1., 1., 1.],
             [0.87, 0.70, 0.68, 1.],
@@ -258,14 +283,18 @@ impl Stage<'_> {
             [0.93, 0.91, 0.85, 1.],
         ][look.complexion];
         let hem = if actor.moving { 23. } else { 27. };
-        let crown = if look.armor.is_some() { 0. } else { brow };
+        let crown = if look.armor.is_some() || body == 5 {
+            0.
+        } else {
+            brow
+        };
         layer(
             actor.frame,
             [8., crown, 32., hem],
             [8., crown - lift, 32., hem - lift],
             shade,
         );
-        if look.armor.is_none() {
+        if look.armor.is_none() && body != 5 {
             let (hair, crop, top, dye) = match look.style {
                 0 => (
                     F::DawnCitizen,
@@ -306,7 +335,7 @@ impl Stage<'_> {
         };
         if let Some((armor, helm)) = look.armor {
             dress(armor, 17. - width, shoulder - 1., 2. * width + 6., 11.);
-            let top = if body == 1 { 4. } else { 0. };
+            let top = if body == 1 || body == 5 { 4. } else { 0. };
             dress(helm, 9.5, top - 2., 21., 11.);
         } else if index % 2 == 1 && !look.leader {
             dress(Piece::Satchel, 16., shoulder - 2., 9., 10.);
@@ -383,11 +412,11 @@ mod tests {
                 assert!(bodies.insert(pixels), "{key:?}");
             }
         }
-        assert_eq!(bodies.len(), 10);
+        assert_eq!(bodies.len(), 11);
     }
 
     #[test]
-    fn five_distinct_crest_shapes_are_isolated_from_headgear() {
+    fn distinct_crest_shapes_are_isolated_from_headgear() {
         let mut shapes = std::collections::BTreeSet::new();
         for badge in [
             Piece::Dawn,
@@ -395,6 +424,7 @@ mod tests {
             Piece::Leaf,
             Piece::Ember,
             Piece::Lantern,
+            Piece::Rivet,
         ] {
             let (frame, [_, top, _, bottom]) = badge.crest();
             let art = woodcut::paint(frame);

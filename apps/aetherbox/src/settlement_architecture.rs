@@ -12,13 +12,7 @@ pub const ANNEX_FIRST_SLOT: usize = FIRST_SLOT + 15;
 const COLUMNS: usize = 16;
 const CELL: usize = CONTENT + 2 * GUTTER;
 
-pub const CULTURES: [Culture; 5] = [
-    Culture::Dawnfolk,
-    Culture::Stonekin,
-    Culture::Verdant,
-    Culture::Emberborn,
-    Culture::Mycelial,
-];
+pub const CULTURES: [Culture; 6] = Culture::PEOPLES;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(usize)]
 pub enum Tier {
@@ -31,7 +25,12 @@ impl Tier {
 }
 
 pub const fn slot(culture: Culture, tier: Tier) -> usize {
-    FIRST_SLOT + culture as usize * 3 + tier as usize
+    // The original five annexes already occupy slots 223 through 227.
+    if matches!(culture, Culture::Rivetkin) {
+        229 + tier as usize
+    } else {
+        FIRST_SLOT + culture as usize * 3 + tier as usize
+    }
 }
 pub const fn rect(culture: Culture, tier: Tier) -> [usize; 4] {
     let i = slot(culture, tier);
@@ -308,6 +307,34 @@ pub fn bake(culture: Culture, tier: Tier) -> ImageRgba {
                 p.stroke([4, 23], [23, 23], [84, 56, 54]);
             }
         }
+        Culture::Rivetkin => {
+            let teal = [23, 138, 133];
+            let brass = [240, 170, 82];
+            let shadow = [62, 61, 67];
+            p.box_fill(7 - n * 2, 13 - n, 14 + n * 4, 11 + n, [146, 83, 53]);
+            p.box_fill(9, 15 - n, 9, 9 + n, [189, 115, 61]);
+            for x in [7 - n * 2, 19 + n * 2] {
+                p.box_fill(x, 6 - n, 3, 17 + n, shadow);
+                p.box_fill(x, 5 - n, 3, 3, brass);
+                p.stroke([x, 11 - n], [x + 2, 11 - n], teal);
+            }
+            p.ellipse(14, 13 - n, 8 + n * 2, 5 + n, teal, 255);
+            p.stroke([6 - n, 14 - n], [22 + n, 14 - n], brass);
+            p.ellipse(14, 10 - n, 3 + n, 3 + n, shadow, 255);
+            p.ellipse(14, 10 - n, 2 + n, 2 + n, brass, 255);
+            p.ellipse(14, 10 - n, 1 + n, 1 + n, [48, 95, 96], 255);
+            p.door(12, 23, 4, 6, [245, 192, 96], BLACK);
+            if n > 0 {
+                p.box_fill(4, 16, 5, 8, teal);
+                p.box_fill(5, 17, 3, 3, brass);
+            }
+            if n == 2 {
+                p.box_fill(6, 4, 15, 3, shadow);
+                for x in [6, 10, 14, 18] {
+                    p.box_fill(x, 2, 3, 3, brass);
+                }
+            }
+        }
         Culture::Mycelial => {
             // Fungal living halls, with broad overlapping caps and low
             // bioluminescent-warm porches instead of gabled building shells.
@@ -441,6 +468,16 @@ pub fn bake_annex(culture: Culture) -> ImageRgba {
             p.door(11, 23, 3, 5, [164, 86, 52], BLACK);
             p.box_fill(18, 19, 2, 2, [239, 156, 79]);
         }
+        Culture::Rivetkin => {
+            p.box_fill(5, 17, 18, 7, [119, 78, 57]);
+            p.box_fill(18, 6, 4, 16, [67, 60, 69]);
+            p.box_fill(17, 6, 6, 2, [240, 165, 73]);
+            p.ellipse(12, 16, 9, 5, [18, 143, 138], 255);
+            p.stroke([4, 17], [20, 17], [238, 181, 93]);
+            p.ellipse(12, 15, 3, 3, [243, 169, 90], 255);
+            p.ellipse(12, 15, 1, 1, [54, 62, 72], 255);
+            p.door(10, 23, 4, 4, [240, 160, 99], BLACK);
+        }
         Culture::Mycelial => {
             // Paired asymmetric cap pods rather than a recolored timber roof.
             p.box_fill(8, 15, 6, 8, [155, 119, 141]);
@@ -469,7 +506,7 @@ mod tests {
         for (i, c) in CULTURES.into_iter().enumerate() {
             for t in Tier::ALL {
                 let k = slot(c, t);
-                assert_eq!(k, 208 + i * 3 + t as usize);
+                assert_eq!(k, if i == 5 { 229 } else { 208 + i * 3 } + t as usize);
                 let [x, y, w, h] = rect(c, t);
                 assert_eq!([w, h], [28, 28]);
                 assert!(x > 0 && y > 0 && x + w + 2 <= 512 && y + h + 2 <= 512);

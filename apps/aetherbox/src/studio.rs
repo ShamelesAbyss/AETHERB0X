@@ -23,8 +23,8 @@ use eidolith_prometheus::{
 pub const INNER: usize = 32;
 pub const GUTTER: usize = 2;
 const CORE_COLUMNS: usize = 6;
-const COLUMNS: usize = CORE_COLUMNS + 1;
-const ROWS: usize = (StudioFrame::ALL.len() + COLUMNS - 1) / COLUMNS;
+const COLUMNS: usize = CORE_COLUMNS + 2;
+const ROWS: usize = 28;
 const CELL: usize = INNER + 2 * GUTTER;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -227,6 +227,12 @@ pub enum StudioFrame {
     FirGroup,
     Mangrove,
     RedMaple,
+    RivetHall,
+    RivetCottage,
+    RivetLoft,
+    RivetLodge,
+    RivetCitizen,
+    RivetStride,
 }
 
 const NAMES: &[&str] = &[
@@ -426,6 +432,12 @@ const NAMES: &[&str] = &[
     "fir_group",
     "mangrove",
     "red_maple",
+    "rivet_hall",
+    "rivet_cottage",
+    "rivet_loft",
+    "rivet_lodge",
+    "rivet_citizen",
+    "rivet_stride",
 ];
 
 /// Four-frame procedural animation set (2 idle + 2 locomotion frames) sharing one
@@ -439,7 +451,7 @@ pub struct LivingFrames {
 }
 
 impl StudioFrame {
-    pub const ALL: [Self; 196] = [
+    pub const ALL: [Self; 202] = [
         Self::DeepWater,
         Self::Shallows,
         Self::Sand,
@@ -636,6 +648,12 @@ impl StudioFrame {
         Self::FirGroup,
         Self::Mangrove,
         Self::RedMaple,
+        Self::RivetHall,
+        Self::RivetCottage,
+        Self::RivetLoft,
+        Self::RivetLodge,
+        Self::RivetCitizen,
+        Self::RivetStride,
     ];
 
     pub(crate) fn edge_to_edge(self)->bool{
@@ -998,6 +1016,17 @@ impl StudioAtlas {
                 image: sprite,
             }));
         }
+        // Pack the sparse eighth column without moving a single historic
+        // frame or exceeding the Android 1024-pixel edge budget.
+        let used = StudioFrame::ALL.len() - StudioFrame::RivetHall as usize;
+        for row in used..ROWS {
+            frames.push((row * COLUMNS + COLUMNS - 1, AtlasFrame {
+                name: format!("reserved_{row}"), clip: String::new(), frame_index: 0,
+                facing: "east", rect: [0, 0, INNER, INNER], pivot_px: [0.; 2],
+                duration_ms: 0, anchors: Vec::new(),
+                image: ImageRgba::new(INNER, INNER, [0; 4]),
+            }));
+        }
         frames.sort_unstable_by_key(|(slot,_)|*slot);
         let frames:Vec<_>=frames.into_iter().map(|(_,f)|f).collect();
         let (mut image, manifest) = pack_atlas(&frames, COLUMNS, GUTTER);
@@ -1023,14 +1052,16 @@ impl StudioAtlas {
         atlas.validate()?;
         Ok(atlas)
     }
-    // A seventh column keeps every established 6 × 28 pixel slot in place.
+    // Extra columns keep every established frame at its original pixel coordinates.
     // Logical frame IDs, pivots and source recipes remain append-only.
     const fn slot(key:StudioFrame)->usize{
         let i = key as usize;
         if i < StudioFrame::Bank1 as usize {
             i/CORE_COLUMNS*COLUMNS + i%CORE_COLUMNS
-        }else{
-            (i-StudioFrame::Bank1 as usize)*COLUMNS+CORE_COLUMNS
+        } else if i < StudioFrame::RivetHall as usize {
+            (i - StudioFrame::Bank1 as usize) * COLUMNS + CORE_COLUMNS
+        } else {
+            (i - StudioFrame::RivetHall as usize) * COLUMNS + CORE_COLUMNS + 1
         }
     }
     pub const fn frame_rect(key: StudioFrame) -> [usize; 4] {
@@ -2452,7 +2483,7 @@ mod tests {
     #[test]
     fn calamity_frames_are_distinct_and_preserve_the_fixed_atlas() {
         let a = StudioAtlas::bake(52).unwrap();
-        assert_eq!((a.image.width, a.image.height), (252, 1008));
+        assert_eq!((a.image.width, a.image.height), (288, 1008));
         let frames = [
             StudioFrame::Cindercoil,
             StudioFrame::Flintskitter,
@@ -2484,7 +2515,7 @@ mod tests {
     #[test]
     fn exotic_pairs_append_without_reindexing_and_have_distinct_silhouettes() {
         let a = StudioAtlas::bake(52).unwrap();
-        assert_eq!((a.image.width, a.image.height), (252, 1008));
+        assert_eq!((a.image.width, a.image.height), (288, 1008));
         assert_eq!(a.rect(StudioFrame::CalamityGlint), [182, 182, 32, 32]);
         let mask = |k| {
             let [x, y, w, h] = a.rect(k);
@@ -2657,7 +2688,7 @@ mod tests {
     #[test]
     fn living_bestiary_frames_have_distinct_silhouettes_motion_and_life_stages() {
         let atlas = StudioAtlas::bake(6209).unwrap();
-        assert_eq!(StudioFrame::ALL.len(), 196);
+        assert_eq!(StudioFrame::ALL.len(), 202);
         assert!(atlas.image.width <= 1024 && atlas.image.height <= 1024);
         let mask = |key| {
             let [x, y, w, h] = atlas.rect(key);

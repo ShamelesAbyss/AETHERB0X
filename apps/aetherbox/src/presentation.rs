@@ -949,6 +949,7 @@ fn phased_overlays_with_facing(
             Culture::Verdant => F::Elf,
             Culture::Emberborn => F::Orc,
             Culture::Mycelial => F::Mycelite,
+            Culture::Rivetkin => F::RivetCitizen,
         };
         let id = (3u64 << 60) | u64::from(unit.id);
         let tick = state.tick();
@@ -2021,6 +2022,7 @@ impl WorldUi {
         let mut hud = self.hud;
         hud.set_age_cycle_enabled(state.age_cycle().is_some());
         hud.set_awakening_enabled(state.ruleset() == crate::Ruleset::V020);
+        hud.set_goblin_charters(state.civilizations().dominion_law().is_some());
         hud.set_civic_expansion_enabled(state.civic_expansion());
         hud.refresh_farmhand_status(state);
         hud.refresh_migrant_status(state);
@@ -2130,6 +2132,7 @@ impl WorldUi {
             self.last_outcome = None;
         }
         self.hud.set_awakening_enabled(owner.world().ruleset() == crate::Ruleset::V020);
+        self.hud.set_goblin_charters(owner.world().civilizations().dominion_law().is_some());
         let hit = self.hud.tap(pane, point[0], point[1]);
         if self.hud.selected() != Action::GuideWildlife {
             self.guided_wildlife = None;

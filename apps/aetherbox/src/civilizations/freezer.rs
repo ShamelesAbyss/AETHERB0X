@@ -117,7 +117,7 @@ fields!(MaritimeEvent {
     kind
 });
 
-variants!(Culture {0=>Dawnfolk, 1=>Stonekin, 2=>Verdant, 3=>Emberborn, 4=>Mycelial});
+variants!(Culture {0=>Dawnfolk, 1=>Stonekin, 2=>Verdant, 3=>Emberborn, 4=>Mycelial, 5=>Rivetkin});
 variants!(Job {0=>Forage, 1=>Fell, 2=>Quarry, 3=>Patrol, 4=>Rest});
 variants!(BuildStage {0=>Foundation, 1=>Framing, 2=>Finishing});
 variants!(CivicDecisionKind {
@@ -193,6 +193,8 @@ macro_rules! civic_body {
                     let h = crate::lineage::Heritage::get(&mut r)?;
                     h.validate(&owner, tick)?;
                     owner.heritage = Some(h);
+                } else if owner.towns.iter().any(|t| t.culture == Culture::Rivetkin) {
+                    return None;
                 }
                 owner.flight=owner.flight_history.restore_ring(tick,owner.cortex.max_agents())?;
                 if recorded!=owner.flight.total_recorded(){return None;}

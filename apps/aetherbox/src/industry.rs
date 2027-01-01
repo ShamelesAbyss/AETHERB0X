@@ -70,12 +70,13 @@ impl WorkshopTier {
         }
     }
     pub fn title(self, culture: Culture) -> &'static str {
-        const NAMES: [[&str; 3]; 5] = [
+        const NAMES: [[&str; 3]; Culture::PEOPLES.len()] = [
             ["Sunreed Frames", "Fir & Flint Yard", "Brasshearth Works"],
             ["Tallow Winch", "Deepstone Wedges", "Anvilward Kiln"],
             ["Living Loom", "Rootglass Chisels", "Amberbark Oven"],
             ["Ashcord Tools", "Cinderstone Vise", "Redglass Foundry"],
             ["Spore Loom", "Capstone Grooves", "Lantern Kiln"],
+            ["Ratchet Mill", "Copper Lathes", "Bellows Foundry"],
         ];
         if self == Self::None {
             "No workshop"
@@ -138,6 +139,11 @@ fn recipe(culture: Culture, tier: WorkshopTier) -> Option<Stores> {
             food: food + 1,
             wood: wood + 1,
             stone,
+        },
+        Culture::Rivetkin => Stores {
+            food: food + 1,
+            wood: wood - 1,
+            stone: stone + 1,
         },
         Culture::Mycelial => Stores {
             food: food + 1,
@@ -285,11 +291,7 @@ impl CraftReceipt {
         let c = Self {
             town_id: u32::from_le_bytes(raw[4..8].try_into().ok()?),
             tick: u64::from_le_bytes(raw[8..16].try_into().ok()?),
-            culture: if raw[16] == 4 {
-                Culture::Mycelial
-            } else {
-                *Culture::ALL.get(raw[16] as usize)?
-            },
+            culture: *Culture::PEOPLES.get(raw[16] as usize)?,
             tier: match raw[17] {
                 1 => WorkshopTier::Fieldcraft,
                 2 => WorkshopTier::Stonewright,
@@ -381,6 +383,10 @@ impl Industry {
             Some(Culture::Verdant) => e.wood_permille += 140,
             Some(Culture::Emberborn) => e.carry_bonus += 1,
             Some(Culture::Mycelial) => e.food_permille += 80,
+            Some(Culture::Rivetkin) => {
+                e.wood_permille += 70;
+                e.stone_permille += 70;
+            }
             None => {}
         }
         e

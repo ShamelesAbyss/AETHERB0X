@@ -17,16 +17,18 @@ pub enum Lineage {
     Dwarf,
     Orc,
     Mycelial,
+    Goblin,
 }
 
 impl Lineage {
     const LEGACY: [Self; 4] = [Self::Human, Self::Elf, Self::Dwarf, Self::Orc];
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Human,
         Self::Elf,
         Self::Dwarf,
         Self::Orc,
         Self::Mycelial,
+        Self::Goblin,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -36,6 +38,7 @@ impl Lineage {
             Self::Dwarf => "Dwarf",
             Self::Orc => "Orc",
             Self::Mycelial => "Lantern Kin",
+            Self::Goblin => "Goblin",
         }
     }
 
@@ -92,7 +95,7 @@ fields!(Heritage {
     roots,
     people
 });
-variants!(Lineage {0=>Human, 1=>Elf, 2=>Dwarf, 3=>Orc, 4=>Mycelial});
+variants!(Lineage {0=>Human, 1=>Elf, 2=>Dwarf, 3=>Orc, 4=>Mycelial, 5=>Goblin});
 
 impl Lineage {
     pub const fn from_culture(culture: Culture) -> Self {
@@ -102,6 +105,7 @@ impl Lineage {
             Culture::Verdant => Self::Elf,
             Culture::Emberborn => Self::Orc,
             Culture::Mycelial => Self::Mycelial,
+            Culture::Rivetkin => Self::Goblin,
         }
     }
 
@@ -112,6 +116,7 @@ impl Lineage {
             Self::Elf => Culture::Verdant,
             Self::Orc => Culture::Emberborn,
             Self::Mycelial => Culture::Mycelial,
+            Self::Goblin => Culture::Rivetkin,
         }
     }
 }

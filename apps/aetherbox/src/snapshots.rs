@@ -159,6 +159,7 @@ pub fn map_png(world: &World, atlas: &StudioAtlas, size: u16) -> Result<Vec<u8>,
             Culture::Verdant => [151, 214, 133, 255],
             Culture::Emberborn => [222, 121, 112, 255],
             Culture::Mycelial => [189, 148, 247, 255],
+            Culture::Rivetkin => [46, 214, 201, 255],
         };
         for d in 0..3 {
             let (x, y) = (

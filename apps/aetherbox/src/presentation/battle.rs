@@ -194,8 +194,7 @@ impl Pose {
             && self.thrust > 0.
             && super::figures::body(actor.frame)
         {
-            let n = actor.frame as usize - F::DawnCitizen as usize;
-            actor.frame = F::ALL[F::DawnCitizen as usize + (n | 1)];
+            actor.frame = super::figures::facing_away(actor.frame);
         }
         let reach = (self.thrust - self.parry * 0.6) * 0.075;
         actor.feet[0] += f32::from(self.bearing[0]) * reach;
@@ -336,6 +335,7 @@ impl Reserve {
         let (broad, shield_cut, span, height, haft) = match pose.school {
             Some(Culture::Stonekin) => (true, 21., 18., 17., 24.),
             Some(Culture::Mycelial) => (true, 23., 16., 14., 28.),
+            Some(Culture::Rivetkin) => (false, 22., 12., 13., 21.),
             Some(Culture::Emberborn) => (false, 24., 15., 15., 22.),
             Some(Culture::Verdant) => (false, 26., 13., 18., 31.),
             _ => (false, 26., 16., 17., 28.),
