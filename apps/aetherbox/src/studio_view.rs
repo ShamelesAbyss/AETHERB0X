@@ -7,7 +7,7 @@ use eidolith::entropy::EntropyCell;
 use eidolith::lumen_aion::LumenQuadInstance;
 
 mod ocean;
-use crate::presentation::{architecture, countryside, figures};
+use crate::presentation::{architecture, battle, countryside, figures};
 pub(crate) use ocean::Tide;
 
 pub const STUDIO_TEXTURE_SELECTOR: u32 = 2;
@@ -677,9 +677,13 @@ pub(crate) fn build_studio_frame_with_relief(
     let mut dressed = std::collections::BTreeMap::new();
     let mut annexes = std::collections::BTreeMap::new();
     let scan_limit = if frontier { usize::MAX } else { OVERLAY_SCAN };
-    for o in overlays.into_iter().take(scan_limit) {
+    for mut o in overlays.into_iter().take(scan_limit) {
+        let equipment = detail.streets.and_then(|s| s.gear.get(&o.stable_id));
+        if let Some(crate::presentation::settlement::Gear::Infantry{pose,..}) = equipment {
+            pose.position(&mut o);
+        }
         if let Some(q) = world_sprite(atlas, origin, pitch, pane, side, o) {
-            if let Some(gear) = detail.streets.and_then(|s| s.gear.get(&o.stable_id)) {
+            if let Some(gear) = equipment {
                 equipped.insert(o.stable_id, (o,*gear));
             }
             if let Some(&look) = detail.streets.and_then(|s| s.uniforms.get(&o.stable_id)) {
@@ -776,6 +780,9 @@ pub(crate) fn build_studio_frame_with_relief(
     // after reserving every actor and all 700 equipment and clothing slots.
     let mut trim = 12_550usize.saturating_sub(ground.len() + sprites.len() + ranks.len()).min(96);
     let stage = figures::Stage { atlas, pane, pitch, origin };
+    let leaders = ranks.iter().filter(|s| matches!(equipped.get(&s.1),
+        Some((_,crate::presentation::settlement::Gear::Infantry{commander:true,..})))).count();
+    let mut reserve = battle::Reserve::new(ranks.len(), leaders);
     for (_, id, q) in sprites.into_iter().chain(ranks) {
         // Keep 500 slots for actual parcels and campaign equipment.
         if let Some(&(actor, look)) = dressed.get(&id).filter(|_| fittings >= 507) {
@@ -806,14 +813,7 @@ pub(crate) fn build_studio_frame_with_relief(
                 }).clipped(pane) { ground.push(load); fittings-=1; }
                 continue;
             }
-            for (layer, extra) in gear.layers(actor).into_iter().enumerate() {
-                let Some(extra)=extra else {continue};
-                if fittings==0 {break}
-                if let Some((_,_,piece))=world_sprite(atlas,origin,pitch,pane,side,extra){
-                    if layer==1 { standards.push(piece); } else { ground.push(piece); }
-                    fittings-=1;
-                }
-            }
+            reserve.draw(&stage,actor,gear,&mut fittings,&mut ground,&mut standards);
         }
     }
     // Standards rise above the marching ranks, including the next row.

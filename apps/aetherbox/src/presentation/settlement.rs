@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Top-down frontier projection. Every roof, field and street depends on a
 //! current simulation record. No inference from town radius or population.
-use super::architecture;
+use super::{architecture,battle};
 use crate::{
     civilizations::{BuildStage, Cargo, CivicBuilding, CivicBuildingKind, CivicRole, Culture, Job, SettlementStage},
     studio::StudioFrame as F,
@@ -72,7 +72,7 @@ pub(super) fn heraldry(capital: u32) -> [f32; 3] {
 /// independent shield or standard behind.
 #[derive(Clone, Copy)]
 pub(crate) enum Gear {
-    Infantry { commander: bool, colors: [f32; 3] },
+    Infantry { commander: bool, colors: [f32; 3], pose: battle::Pose },
     Parcel { goods: F, crop: [f32; 4] },
 }
 
@@ -82,27 +82,22 @@ impl Gear {
             Gear::Parcel { .. } => [None, None],
             Gear::Infantry {
                 commander,
-                colors: [r, g, b],
+                colors,
+                pose,
             } => {
                 let weapon = StudioOverlay {
                     frame: F::Pike,
                     motion: None,
                     ..actor
                 };
-                let mut standard = StudioOverlay {
-                    frame: F::Standard,
-                    motion: None,
-                    size_tiles: (actor.size_tiles * 1.24).min(4.95),
-                    tint: [r, g, b, 1.],
-                    ..actor
-                };
-                let dir = if actor.facing_left { -1. } else { 1. };
-                standard.feet[0] += dir * actor.size_tiles * 0.44;
-                standard.feet[1] -= actor.size_tiles * 0.47;
+                let standard = pose.banner(actor,colors);
                 [Some(weapon), commander.then_some(standard)]
             }
         }
     }
+}
+pub(super) fn lane(id: u32) -> (f32, f32) {
+    [(-0.29,0.42), (0.,0.46), (0.29,0.42), (-0.16,0.11), (0.16,0.11)][id as usize % 5]
 }
 pub(super) fn hash(x: u16, y: u16) -> u32 {
     let a = (u32::from(y) << 16) | u32::from(x);
@@ -296,33 +291,16 @@ fn join(lanes: &mut BTreeMap<Tile, (usize, u16)>, a: Tile, b: Tile, passes: u16)
 }
 
 impl Streets {
+    #[cfg(test)]
     pub(crate) fn project(state: &World, camera: Camera, pane: [u16; 2]) -> Self {
+        Self::project_at(state,camera,pane,1.)
+    }
+
+    pub(crate) fn project_at(state: &World, camera: Camera, pane: [u16; 2], progress: f32) -> Self {
         let mut streets = Self::default();
         let window = Window::new(camera, pane);
         let civ = state.civilizations();
-        for army in civ.campaigns() {
-            let Some(origin) = civ.towns().iter().find(|t| t.id == army.origin) else {
-                continue;
-            };
-            // The ruler is a worker. The army flies the same town or realm
-            // colors as its hall, irrespective of who now occupies the throne.
-            let colors = if state.realm_size(origin.id) > 1 {
-                heraldry(state.capital_of(origin.id))
-            } else {
-                colors(origin.culture)
-            };
-            for &worker in &army.roster {
-                let Some((target, commander)) = civ.campaign_role(worker) else {
-                    continue;
-                };
-                if target == army.target {
-                    streets.gear.insert(
-                        (3u64 << 60) | u64::from(worker),
-                        Gear::Infantry { commander, colors },
-                    );
-                }
-            }
-        }
+        battle::marshal(state, window, progress, &mut streets.gear);
         for &b in civ.buildings().iter().filter(|s| window.sees(s.x, s.y)) {
             streets.roofs.insert((b.x, b.y));
             if window.pitch >= 12. && (b.kind == CivicBuildingKind::Hall || b.stage.is_some()) {
@@ -475,6 +453,7 @@ mod tests {
             let [shield, banner] = Gear::Infantry {
                 commander,
                 colors: heraldry(4),
+                pose: battle::Pose::default(),
             }
             .layers(actor);
             let shield = shield.unwrap();

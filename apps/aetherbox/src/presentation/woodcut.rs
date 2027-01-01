@@ -6,6 +6,7 @@ use crate::studio::{StudioFrame as F, INNER};
 use eidolith_prometheus::png::ImageRgba;
 mod folk;
 mod hedgerow;
+mod heraldry;
 mod masonry;
 
 type Color = u32;
@@ -469,43 +470,8 @@ impl Pen {
                 self.oval(11, 20, 5, 4, LIGHT);
                 self.oval(23, 7, 3, 3, LIGHT);
             }
-            F::Pike => {
-                self.line(21, 25, 27, 4, INK);
-                self.line(20, 25, 26, 4, WOOD);
-                self.line(21, 20, 26, 5, CREAM);
-                self.oval(26, 5, 2, 3, SHALE);
-                self.line(27, 1, 25, 7, LIGHT);
-                self.line(28, 2, 27, 6, 0xb2e1ea);
-                self.line(24, 8, 27, 9, HONEY);
-                self.oval(10, 18, 6, 6, INK);
-                self.oval(10, 18, 5, 5, HONEY);
-                self.oval(10, 18, 4, 4, 0xb43833);
-                self.line(6, 16, 14, 16, 0xe66242);
-                self.line(10, 14, 10, 22, CREAM);
-                self.oval(10, 18, 2, 2, WOOD);
-                self.oval(10, 18, 1, 1, LIGHT);
-            }
-            F::Standard => {
-                self.line(8, 2, 8, 28, INK);
-                self.line(9, 2, 9, 28, CREAM);
-                self.oval(9, 3, 2, 2, 0xffffff);
-                self.line(7, 5, 27, 5, INK);
-                for x in 11..=26 {
-                    let end = 16 + (x - 18i32).abs() / 2;
-                    self.line(x, 6, x, end, 0x382539);
-                    self.line(x, 6, x, end - 1, 0xffffff);
-                    self.line(
-                        x,
-                        8,
-                        x,
-                        end - 3,
-                        if x % 7 < 2 { 0xad9e92 } else { 0xe1e0da },
-                    );
-                }
-                self.oval(18, 11, 4, 3, DARK);
-                self.oval(18, 11, 2, 2, 0xffffff);
-                self.line(18, 7, 18, 15, 0xffffff);
-            }
+            F::Pike => self.pike(),
+            F::Standard => self.standard(),
             F::Crag => {
                 for (x, w, base, h) in [(11, 9, 24, 14), (18, 10, 26, 24), (9, 7, 27, 9)] {
                     for j in 0..h {
