@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Ephemeral little-endian snapshot for FamilyBook.java, never a save.
-//! Each unique name crosses JNI once. The entire history fits in 2 MiB:
-//! at most 98,340 17-byte records, 720 names, 12 towns, and 8,192
-//! 14-byte events. Even with all strings at 255 bytes this fits in 2 MiB.
+//! Each unique name crosses JNI once. The 2 MiB transfer guard still applies.
+//! ABK3 expands the three town references to words only when a byte is
+//! insufficient. A resident stays linked to their original hall after a move.
 use super::Host;
 use aetherbox::chronicle::TICKS_PER_YEAR;
 use aetherbox::kinship::FamilyChange;
@@ -22,13 +22,23 @@ pub(super) fn snapshot(host: &Host) -> Option<Vec<u8>> {
     encode(&host.world)
 }
 
+fn town_ref(out: &mut Vec<u8>, town: u32, wide: bool) -> Option<()> {
+    if wide {
+        out.extend_from_slice(&u16::try_from(town).ok()?.to_le_bytes());
+    } else {
+        out.push(u8::try_from(town).ok()?);
+    }
+    Some(())
+}
+
 fn encode(world: &aetherbox::World) -> Option<Vec<u8>> {
     let rows = world.families()?;
     let (omitted, history) = world.family_history()?;
     let towns = world.civilizations().towns();
     let names: BTreeSet<&str> = rows.iter().map(|p| p.name.as_str()).collect();
     let mut out = Vec::with_capacity(24 + rows.len() * 17 + history.len() * 14);
-    out.extend_from_slice(b"ABK2");
+    let wide = towns.len() > u8::MAX as usize;
+    out.extend_from_slice(if wide { b"ABK3" } else { b"ABK2" });
     out.extend_from_slice(&year(world.tick())?.to_le_bytes());
     out.extend_from_slice(&u16::try_from(names.len()).ok()?.to_le_bytes());
     out.extend_from_slice(&u16::try_from(towns.len()).ok()?.to_le_bytes());
@@ -51,8 +61,8 @@ fn encode(world: &aetherbox::World) -> Option<Vec<u8>> {
         let lost = if let Some(t) = p.lost { year(t)? } else { 0 };
         out.extend_from_slice(&lost.to_le_bytes());
         out.extend_from_slice(&index.get(p.name.as_str())?.to_le_bytes());
-        out.push(u8::try_from(p.origin).ok()?);
-        out.push(u8::try_from(p.home.unwrap_or(0)).ok()?);
+        town_ref(&mut out, p.origin, wide)?;
+        town_ref(&mut out, p.home.unwrap_or(0), wide)?;
         out.push(u8::from(p.born) | (u8::from(p.leader) << 1));
     }
     out.extend_from_slice(&u32::try_from(world.tick()).ok()?.to_le_bytes());
@@ -72,7 +82,7 @@ fn encode(world: &aetherbox::World) -> Option<Vec<u8>> {
         };
         out.extend_from_slice(&u32::try_from(e.tick).ok()?.to_le_bytes());
         out.push(kind);
-        out.push(u8::try_from(e.town).ok()?);
+        town_ref(&mut out, e.town, wide)?;
         out.extend_from_slice(&subject.to_le_bytes());
         out.extend_from_slice(&related.to_le_bytes());
     }

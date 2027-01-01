@@ -10,7 +10,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 
-/** A single native snapshot of First Light households. Never read from a file. */
+/** A single native snapshot of living households. Never read from a file. */
 final class FamilyBook {
     static final class Person {
         final int id, entered, lost, generation, originId, homeId;
@@ -166,21 +166,23 @@ final class FamilyBook {
         try {
             if (b.get() != 'A' || b.get() != 'B' || b.get() != 'K') return null;
             int schema = octet(b);
-            if (schema != '1' && schema != '2') return null;
+            boolean wide = schema == '3';
+            if (schema != '1' && schema != '2' && !wide) return null;
             int year = word(b), nameCount = word(b), townCount = word(b), count = b.getInt();
-            if (year == 0 || nameCount > 720 || townCount > 255 || count < 0 || count > 98340)
+            if (year == 0 || nameCount > 6 * 12 * 12 || wide != (townCount > 255) || count < 0 || count > 98340)
                 return null;
             String[] names = new String[nameCount], towns = new String[townCount + 1];
             for (int i = 0; i < nameCount; i++) names[i] = string(b);
             for (int i = 1; i <= townCount; i++) towns[i] = string(b);
-            if (schema == '1' ? b.remaining() != count * 17 : b.remaining() < count * 17 + 10)
+            if (schema == '1' ? b.remaining() != count * 17 : b.remaining() < count * (wide ? 19 : 17) + 10)
                 return null;
             ArrayList<Person> people = new ArrayList<>(count);
             HashMap<Integer, Person> byId = new HashMap<>();
             int previous = 0;
             for (int i = 0; i < count; i++) {
                 int id = b.getInt(), parent = b.getInt(), entered = word(b), lost = word(b);
-                int name = word(b), origin = octet(b), home = octet(b), flags = octet(b);
+                int name = word(b), origin = wide ? word(b) : octet(b);
+                int home = wide ? word(b) : octet(b), flags = octet(b);
                 boolean born = (flags & 1) != 0, leader = (flags & 2) != 0;
                 if (id <= previous || flags > 3 || entered == 0 || entered > year || lost > year
                         || name >= nameCount || origin == 0 || origin > townCount || home > townCount
@@ -204,13 +206,13 @@ final class FamilyBook {
             }
             if (schema == '1') return new FamilyBook(year, people, 0, Collections.emptyList());
             int now = b.getInt(), omitted = b.getInt(), size = word(b);
-            if (now < 0 || now > 65536 || now / 32 + 1 != year || omitted < 0 ||
-                    (omitted > 0 && size != 8192) || size > 8192 || b.remaining() != size * 14)
+            if (now < 0 || now / 32 + 1 != year || omitted < 0 ||
+                    (omitted > 0 && size != 8192) || size > 8192 || b.remaining() != size * (wide ? 15 : 14))
                 return null;
             List<Memory> history = new ArrayList<>(size);
             int last = 0;
             for (int i = 0; i < size; i++) {
-                int tick = b.getInt(), kind = octet(b), town = octet(b);
+                int tick = b.getInt(), kind = octet(b), town = wide ? word(b) : octet(b);
                 int who = b.getInt(), link = b.getInt();
                 if (tick < last || tick > now || town == 0 || town > townCount) return null;
                 last = tick;

@@ -108,7 +108,27 @@ public final class FamilyBookTest {
         System.out.println("Rust to JVM replay passed with " + book.history.size() + " events");
     }
 
+    private static void wideKingdoms() {
+        ByteBuffer b = ByteBuffer.allocate(13000).order(ByteOrder.LITTLE_ENDIAN);
+        b.put("ABK3".getBytes(StandardCharsets.UTF_8));
+        b.putShort((short) 2050).putShort((short) 864).putShort((short) 256).putInt(1);
+        for (int i = 0; i < 864; i++) string(b, "Worker" + i);
+        for (int i = 0; i < 256; i++) string(b, "Town" + (i+1));
+        b.putInt(1).putInt(0).putShort((short) 1).putShort((short) 0)
+            .putShort((short) 863).putShort((short) 1).putShort((short) 256).put((byte) 2);
+        b.putInt(65568).putInt(0).putShort((short) 1);
+        b.putInt(65568).put((byte) Memory.FOUNDED).putShort((short) 256).putInt(1).putInt(1);
+        byte[] packet = Arrays.copyOf(b.array(), b.position());
+        FamilyBook book = FamilyBook.read(packet);
+        assert book != null && book.people.size() == 1 && book.year == 2050;
+        assert book.history.get(0).account().contains("Town256");
+        assert FamilyBook.read(Arrays.copyOf(packet, packet.length - 1)) == null;
+        packet[3] = '2';
+        assert FamilyBook.read(packet) == null;
+    }
+
     public static void main(String[] args) throws java.io.IOException {
+        wideKingdoms();
         if (args.length == 1) nativeReplay(args[0]);
         ByteBuffer b = ByteBuffer.allocate(512).order(ByteOrder.LITTLE_ENDIAN);
         b.put("ABK1".getBytes(StandardCharsets.UTF_8));
