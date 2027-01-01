@@ -1,5 +1,7 @@
 # Worldforge terrain atlas
 
+[Android atlas, wildlife observations and replay checks](Fieldwork.md)
+
 **Six families. Twelve consecutive seeds each.** These are host diagnostics drawn from the terrain cells before any settlers arrive. The colors show water depth, ground, vegetation, snow and vents. The silhouettes reduce the same cells to dry land in cream and water in navy. Neither view measures Android rendering or gameplay.
 
 ## The reference worlds

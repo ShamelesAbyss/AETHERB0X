@@ -56,6 +56,19 @@ jobs:
             class="$(basename "$test" .java)"
             java -ea -cp "$jvm_cp" "com.shamelessabyss.aetherbox.$class"
           done
+      - name: Check the ecology, terrain and corruption maps against native observations
+        working-directory: apps/aetherbox/android
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/player/cargo"
+          export AETHERBOX_MAP_TEST_OUTPUT="$RUNNER_TEMP/map-fixtures"
+          mkdir -p "$AETHERBOX_MAP_TEST_OUTPUT"
+          cargo test --manifest-path rust/Cargo.toml --locked --offline --release --lib dominion_ -- --test-threads=1
+          classes="$RUNNER_TEMP/player/classes"
+          javac -encoding UTF-8 -classpath "$classes" -d "$classes" tests/{SurfaceChart,Ecology}Test.java
+          for test in SurfaceChartTest EcologyTest; do
+            java -ea -cp "$classes" "com.shamelessabyss.aetherbox.$test" "$AETHERBOX_MAP_TEST_OUTPUT"
+          done
   journey:
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
