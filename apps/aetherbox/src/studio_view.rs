@@ -7,7 +7,7 @@ use eidolith::entropy::EntropyCell;
 use eidolith::lumen_aion::LumenQuadInstance;
 
 mod ocean;
-use crate::presentation::{countryside, figures};
+use crate::presentation::{architecture, countryside, figures};
 pub(crate) use ocean::Tide;
 
 pub const STUDIO_TEXTURE_SELECTOR: u32 = 2;
@@ -107,6 +107,9 @@ fn world_sprite(
     if resident {
         uv[0] += 0.25 * (uv[2] - uv[0]);
     }
+    // The upper part of the marked-out lot stores the three workshop annexes.
+    let start = if key == StudioFrame::StonePad { 14. / 32. } else { 0. };
+    uv[1] += start * (uv[3] - uv[1]);
     let [mut px, py] = atlas.pivot(key).map(|v| v / INNER as f32);
     if overlay.facing_left {
         uv.swap(0, 2);
@@ -119,7 +122,7 @@ fn world_sprite(
     let width = if resident { size * 0.75 } else { size };
     let (x, y) = (sx - px * width, sy - py * size);
     let q = Drawing {
-        bounds: [x, y, x + width, y + size],
+        bounds: [x, y + start * size, x + width, y + size],
         uv,
         color: overlay.tint,
     }
@@ -661,7 +664,7 @@ pub(crate) fn build_studio_frame_with_relief(
             if let Some(q) = (Drawing {
                 bounds:[l,t,l+pitch,t+pitch],
                 uv:atlas.uv(key),
-                color:[1.,1.,1.,alpha],
+                color:architecture::paving(key, alpha, grid.get(x, y)),
             }).clipped(pane) { ground.push(q); }
         }
     }
@@ -672,6 +675,7 @@ pub(crate) fn build_studio_frame_with_relief(
     let mut sprites = Vec::new();
     let mut equipped = std::collections::BTreeMap::new();
     let mut dressed = std::collections::BTreeMap::new();
+    let mut annexes = std::collections::BTreeMap::new();
     let scan_limit = if frontier { usize::MAX } else { OVERLAY_SCAN };
     for o in overlays.into_iter().take(scan_limit) {
         if let Some(q) = world_sprite(atlas, origin, pitch, pane, side, o) {
@@ -680,6 +684,9 @@ pub(crate) fn build_studio_frame_with_relief(
             }
             if let Some(&look) = detail.streets.and_then(|s| s.uniforms.get(&o.stable_id)) {
                 dressed.insert(o.stable_id, (o, look));
+            }
+            if let Some(&extra) = detail.streets.and_then(|s| s.architecture.get(&o.stable_id)) {
+                annexes.insert(o.stable_id, (o, extra));
             }
             sprites.push(q);
         }
@@ -765,6 +772,9 @@ pub(crate) fn build_studio_frame_with_relief(
             }else{true}
         });
     }
+    // Optional annexes draw only for surviving buildings, from space left
+    // after reserving every actor and all 700 equipment and clothing slots.
+    let mut trim = 12_550usize.saturating_sub(ground.len() + sprites.len() + ranks.len()).min(96);
     let stage = figures::Stage { atlas, pane, pitch, origin };
     for (_, id, q) in sprites.into_iter().chain(ranks) {
         // Keep 500 slots for actual parcels and campaign equipment.
@@ -774,6 +784,11 @@ pub(crate) fn build_studio_frame_with_relief(
             fittings -= ground.len().saturating_sub(start + 1);
         } else {
             ground.push(q);
+        }
+        if let Some(&(actor, extra)) = annexes.get(&id).filter(|_| trim >= 3) {
+            let start = ground.len();
+            extra.draw(actor, &stage, &mut ground);
+            trim -= ground.len() - start;
         }
         if let Some(&(actor,gear))=equipped.get(&id) {
             if let crate::presentation::settlement::Gear::Parcel{goods,crop:[l,t,r,b]}=gear{

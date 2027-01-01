@@ -4,6 +4,7 @@ use eidolith::lumen_aion::LumenQuadInstance;
 
 mod follow;
 mod chart;
+pub(crate) mod architecture;
 pub(crate) mod bloom;
 pub(crate) mod countryside;
 pub(crate) mod figures;

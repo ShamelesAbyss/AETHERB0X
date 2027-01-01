@@ -6,6 +6,7 @@ use crate::studio::{StudioFrame as F, INNER};
 use eidolith_prometheus::png::ImageRgba;
 mod folk;
 mod hedgerow;
+mod masonry;
 
 type Color = u32;
 const INK: Color = 0x252037;
@@ -73,207 +74,6 @@ impl Pen {
         self.rect(x, t, x + 1, b, DARK);
         self.line(x, t, x, b, WOOD);
     }
-    // A tiled hip roof with a ridge thrown back from the viewer. The eaves,
-    // steps, chimney and gable profiles are specific to the five cultures.
-    fn roof(&mut self, culture: usize, y: i32, w: i32, h: i32) {
-        let [under, shade, sun, edge] = ROOFS[culture];
-        for row in 0..=h {
-            let lobe = match culture {
-                0 => w * (row + h) / (2 * h),
-                1 => (3 * w * (row + h) / (4 * h)).min(w),
-                2 => 1 + (w - 1) * row * row / (h * h),
-                3 => (w - 2) * (row + h) / (2 * h) + 2 * i32::from(row == h),
-                _ => (1..=w)
-                    .rev()
-                    .find(|r| r * r * h * h + (h - row) * (h - row) * w * w <= w * w * h * h)
-                    .unwrap_or(1),
-            };
-            let mid = 16 + (h - row) / 3;
-            let ridge = mid - lobe / 3;
-            for x in mid - lobe..=mid + lobe {
-                let stripe = (x + row / 3 * 2).rem_euclid(5);
-                let paint = if row == h || x == mid + lobe {
-                    under
-                } else if row == 0 || x == mid - lobe || (x == ridge && row % 3 != 2) {
-                    edge
-                } else if x > ridge {
-                    if row % 3 == 2 && stripe != 0 {
-                        under
-                    } else {
-                        shade
-                    }
-                } else if (row % 3 == 2 && stripe != 0) || (stripe == 0 && row % 3 != 2) {
-                    shade
-                } else {
-                    sun
-                };
-                self.dot(x, y + row, paint);
-            }
-        }
-        self.line(16 - w, y + h + 1, 16 + w, y + h + 1, INK);
-        self.line(16 - w, y + h - 1, 16 - w / 3, y + h - 1, edge);
-        if culture == 3 {
-            for d in [-1, 1] {
-                self.line(16 + d * w, y + h, 16 + d * (w + 1), y + h - 3, HONEY);
-            }
-        }
-        if culture == 4 {
-            for (dx, dy) in [(-5, 4), (2, 2), (6, 5), (-2, 6)] {
-                self.oval(16 + dx, y + dy, 1, 1, CREAM);
-            }
-        }
-    }
-    fn home(&mut self, c: usize, v: usize) {
-        let [under, shade, sun, edge] = ROOFS[c];
-        let w = [12, 10, 9, 11][v];
-        let top = [13, 17, 12, 16][v];
-        let l = 16 - w;
-        let r = 16 + w;
-        self.rect(l - 1, 23, r + 1, 26, INK);
-        self.rect(l, 23, r, 25, SHALE);
-        for i in (l..r).step_by(4) {
-            self.line(i, 25, i + 2, 25, STONE)
-        }
-        self.rect(l, top, r, 24, DARK);
-        self.rect(l + 1, top + 1, 19, 23, 0xf7cb87);
-        self.rect(20, top + 1, r - 1, 23, 0xb46f50);
-        for x in [l, 18, r - 1] {
-            self.post(x, top, 24);
-        }
-        self.rect(l + 1, top, 18, top + 2, WOOD);
-        self.rect(20, top, r, top + 2, BEAM);
-        self.line(l + 2, top + 3, l + 5, top + 5, BEAM);
-        self.line(17, top + 3, 14, top + 6, BEAM);
-        self.rect(12, 20, 16, 25, INK);
-        self.rect(13, 19, 15, 25, DARK);
-        self.rect(13, 20, 15, 24, BEAM);
-        self.line(13, 20, 13, 24, WOOD);
-        self.dot(15, 22, LIGHT);
-        self.line(11, 26, 17, 26, CREAM);
-        self.pane(l + 3, 20);
-        self.pane(21, 20);
-        if v == 2 || v == 0 {
-            self.rect(l - 1, 17, r + 1, 18, DARK);
-            self.line(l - 1, 17, 18, 17, WOOD);
-            self.pane(11, 14);
-            self.pane(15, 14);
-        }
-        if c != 2 && c != 4 {
-            self.rect(r - 4, top - 8, r - 1, top, DARK);
-            self.line(r - 3, top - 8, r - 3, top, WOOD);
-            self.rect(r - 5, top - 9, r, top - 8, BEAM);
-            self.line(r - 5, top - 9, r, top - 9, HONEY);
-        }
-        let roof_h = [7, 8, 7, 6][v];
-        self.roof(c, top - roof_h, w + 1, roof_h);
-        if v == 0 {
-            self.rect(12, 6, 18, 11, DARK);
-            self.rect(13, 6, 17, 11, CREAM);
-            self.pane(15, 8);
-            for i in 0..5 {
-                self.line(15 - i, 2 + i, 15 + i, 2 + i, shade);
-                self.dot(15 - i, 2 + i, edge)
-            }
-            self.line(10, 7, 20, 7, under);
-            self.dot(15, 1, LIGHT);
-        } else if v == 3 {
-            self.line(10, 16, 18, 16, INK);
-            for j in 0..3 {
-                for i in 10 - j..=18 + j {
-                    self.dot(i, 17 + j, if i / 2 % 2 == 0 { CREAM } else { sun });
-                }
-            }
-            self.line(8, 20, 20, 20, under);
-        } else if v == 1 {
-            for x in 6..10 {
-                self.dot(x, 25, 0x47804d);
-            }
-            self.dot(7, 24, 0xff7481);
-        }
-    }
-    fn site(&mut self, k: F) {
-        self.rect(4, 16, 27, 26, INK);
-        self.rect(5, 16, 26, 24, STONE);
-        self.rect(7, 18, 24, 22, BEAM);
-        for x in (5..26).step_by(5) {
-            self.line(x, 23, x + 3, 23, CREAM);
-            self.line(x, 16, x + 3, 16, 0xd5b59e);
-            self.dot(x, 24, SHALE);
-        }
-        if k == F::Ruin {
-            for (x, y) in [(5, 9), (7, 13), (10, 17), (23, 14), (25, 10)] {
-                self.rect(x, y, x + 1, 21, SHALE);
-                self.dot(x, y, STONE);
-            }
-            for i in 0..10 {
-                self.oval(
-                    6 + i * 2,
-                    22 - (i * 7 % 5),
-                    2,
-                    1,
-                    if i % 2 == 0 { STONE } else { SHALE },
-                )
-            }
-            self.oval(23, 24, 4, 2, 0x335651);
-            self.line(24, 21, 27, 16, 0x82a850);
-            return;
-        }
-        if k == F::Citadel {
-            self.rect(4, 12, 27, 23, SHALE);
-            for y in [6, 10, 14, 18, 22] {
-                for x in [5, 9, 19, 23] {
-                    self.rect(x, y, x + 3, y + 2, STONE)
-                }
-            }
-            for x in [4, 19] {
-                self.rect(x, 5, x + 8, 24, SHALE);
-                self.rect(x + 1, 5, x + 5, 22, 0xb7b6b0);
-                self.rect(x - 1, 4, x + 9, 6, STONE);
-                for i in [0, 4, 8] {
-                    self.rect(x + i - 1, 2, x + i + 1, 4, 0xe1d5b8)
-                }
-                self.pane(x + 3, 10);
-                self.pane(x + 3, 17);
-            }
-            self.rect(13, 17, 18, 25, INK);
-            self.line(12, 16, 19, 16, HONEY);
-            return;
-        }
-        if k != F::StonePad {
-            for x in [6, 15, 23] {
-                self.post(x, 10, 24);
-            }
-            for y in [11, 17] {
-                self.rect(5, y, 25, y + 1, BEAM);
-                self.line(5, y, 25, y, CREAM)
-            }
-            for x in [6, 15] {
-                self.line(x, 22, x + 8, 12, WOOD);
-            }
-            for d in [-1, 1] {
-                self.line(15, 4, 15 + 11 * d, 11, WOOD)
-            }
-            if k == F::RoofFrame {
-                self.rect(8, 13, 22, 22, 0xce925f);
-                self.rect(14, 17, 18, 23, DARK);
-                self.pane(10, 16);
-                self.roof(0, 5, 11, 8);
-                self.line(21, 5, 26, 23, DARK);
-            }
-            for i in [0, 4] {
-                self.line(22 + i, 24, 19 + i, 10, HONEY)
-            }
-            for y in (12..23).step_by(3) {
-                let x = 19 + (y - 10) / 4;
-                self.line(x, y, x + 4, y, CREAM);
-            }
-        }
-        for y in [21, 23, 25] {
-            self.line(3, y, 11, y, WOOD);
-            self.dot(3, y, CREAM)
-        }
-    }
-
     fn sail(&mut self) {
         self.rect(14, 3, 15, 23, DARK);
         self.line(15, 3, 25, 4, 0xd43a3e);
@@ -449,38 +249,6 @@ impl Pen {
         }
     }
 
-    fn lane(&mut self, mask: u32) {
-        for y in 0i32..32 {
-            for x in 0i32..32 {
-                let a = (2 * x - 31).abs();
-                let b = (2 * y - 31).abs();
-                let mut d = a.max(b);
-                if mask & if y < 16 { 1 } else { 4 } != 0 {
-                    d = d.min(a);
-                }
-                if mask & if x < 16 { 8 } else { 2 } != 0 {
-                    d = d.min(b);
-                }
-                let grit = (x * 131 + y * 223 + x * y * 19) % 23;
-                let col = match d {
-                    1..=9 if grit < 2 => 0xb88853,
-                    1..=9 if grit > 19 => 0xfce19a,
-                    1..=9 => 0xe3b575,
-                    11 => 0xc69057,
-                    13 => {
-                        if (x + y) % 7 != 0 {
-                            0x855c40
-                        } else {
-                            0x987849
-                        }
-                    }
-                    15 if grit < 7 => 0x947e49,
-                    _ => continue,
-                };
-                self.dot(x, y, col)
-            }
-        }
-    }
     // Mask order follows the same compass as lanes. The edge profile melts
     // consecutive banks into the inside of a rounded cove. Mid-channel texels
     // are transparent, exposing the original motion and depth tint below.
@@ -800,7 +568,7 @@ pub(crate) fn paint(k: F) -> ImageRgba {
         let off = i - F::DawnCitizen as usize;
         p.person(off / 2, off % 2 == 1);
     } else if (F::Lane1 as usize..=F::Lane15 as usize).contains(&i) {
-        p.lane((i - F::Lane1 as usize + 1) as u32);
+        p.lane(i - F::Lane1 as usize + 1);
     } else if (F::Bank1 as usize..=F::Bank15 as usize).contains(&i) {
         p.bank((i - F::Bank1 as usize + 1) as u32);
     } else {
