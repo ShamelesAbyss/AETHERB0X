@@ -38,7 +38,7 @@ final class LocalCheckpointStore {
     private static final int FRONTIER = 0x41424332; // ABC2 authenticates the AFP1 digest.
     private static final int TAG_BYTES = 32;
     private static final int HEADER_BYTES = 4 + 36 + 4 + 32 + 4;
-    static final int MAX_LEGACY = 8 * 1024 * 1024 + 64 * 1024;
+    static final int MAX_LEGACY = 8 * 1024 * 1024 + 12 + 36 * 24;
     static final int MAX_PAYLOAD = 32 * 1024 * 1024;
     private static final Object LOCK = new Object();
     private final Context context;

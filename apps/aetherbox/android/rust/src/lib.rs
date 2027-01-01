@@ -67,6 +67,8 @@ mod paint_gesture;
 mod survey_worker;
 #[cfg(test)]
 mod siltweave_abi;
+#[cfg(test)]
+mod frontier_checkpoint_abi;
 
 const MAX_QUADS: usize = 16_384;
 const MAX_ATLAS_EDGE: usize = 1024;
@@ -385,6 +387,17 @@ pub unsafe extern "C" fn ab_android_reopen(data: *const u8, len: usize) -> *mut 
     })
 }
 
+// Transport bounds only. The game checks the native frame and all sections.
+// The larger allowance is exclusive to a Frontier journal paired with AFP1.
+const MAX_ACP1: usize = 12 + 36 * aetherbox::industry::RECEIPT_BYTES
+    + aetherbox::checkpoint_sections::MAX_ENVELOPE_BYTES;
+const MAX_AFP1: usize = 32 * 1024 * 1024;
+
+fn checkpoint_body_matches(frontier: bool, body: &[u8]) -> bool {
+    let (magic, limit) = if frontier { (b"AFP1", MAX_AFP1) } else { (b"ACP1", MAX_ACP1) };
+    (12..=limit).contains(&body.len()) && body.starts_with(magic)
+}
+
 // This JNI lane is reachable only after app-private storage authenticated
 // the precise ABJ/cache pair. SAF/import continues using ab_android_reopen.
 /// # Safety
@@ -401,13 +414,22 @@ pub unsafe extern "C" fn ab_android_reopen_local(
     boundary(ptr::null_mut(), || {
         if journal.is_null() || payload.is_null()
             || !(32..=aetherbox::journal::MAX_BYTES).contains(&journal_len)
-            || !(12..=aetherbox::local_checkpoint_payload::MAX_PAYLOAD_BYTES).contains(&payload_len)
+            || !(12..=MAX_AFP1).contains(&payload_len)
         { return ptr::null_mut(); }
         let journal_bytes = unsafe { slice::from_raw_parts(journal, journal_len) };
+        let frontier = match &journal_bytes[..4] {
+            b"ABJF" => true,
+            b"ABJ1" | b"ABJ2" if payload_len <= MAX_ACP1 => false,
+            _ => return ptr::null_mut(),
+        };
         let payload = unsafe { slice::from_raw_parts(payload, payload_len) };
+        if !checkpoint_body_matches(frontier, payload) { return ptr::null_mut(); }
         let Ok((journal, world)) = aetherbox::local_checkpoint_payload::reopen_local_payload(
-            journal_bytes, payload, |_, _| true
+            journal_bytes, payload, |j, p| j == journal_bytes && p == payload
         ) else { return ptr::null_mut(); };
+        if world.is_frontier() != frontier || journal.encode() != journal_bytes {
+            return ptr::null_mut();
+        }
         let Ok(atlas) = StudioAtlas::bake(world.seed()) else { return ptr::null_mut(); };
         Box::into_raw(Box::new(Host {
             owner: thread::current().id(), world, atlas, ui: WorldUi::compact(), journal,
@@ -426,9 +448,13 @@ pub unsafe extern "C" fn ab_android_reopen_local(
 pub unsafe extern "C" fn ab_android_prepare_checkpoint(p: *mut Host) -> usize {
     boundary(0, || {
         let Some(host) = (unsafe { own(p) }) else { return 0; };
-        host.prepared_checkpoint = aetherbox::local_checkpoint_payload::capture_local_payload(
+        // A failing preparation must not leave a prior tick available to take.
+        host.prepared_checkpoint = Vec::new();
+        let Ok(body) = aetherbox::local_checkpoint_payload::capture_local_payload(
             &host.world, &host.journal
-        ).unwrap_or_default();
+        ) else { return 0; };
+        if !checkpoint_body_matches(host.world.is_frontier(), &body) { return 0; }
+        host.prepared_checkpoint = body;
         host.prepared_checkpoint.len()
     })
 }
