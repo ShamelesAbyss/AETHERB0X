@@ -3,6 +3,11 @@ name: AETHERB0X Android gameplay and upgrade
 # Internal pull requests and manual checks. No release keys or APK uploads.
 on:
   workflow_dispatch:
+    inputs:
+      checkpoint_journey:
+        description: "Run the independent fresh Frontier checkpoint test instead of the upgrade journey"
+        type: boolean
+        default: false
   pull_request:
     branches: [main]
 
@@ -138,8 +143,10 @@ jobs:
           test -c /dev/kvm
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm
           test -r /dev/kvm && test -w /dev/kvm
-      - name: Verify upgrade, Watershed and unfolded controls on a fresh emulator
+      - name: Qualify the selected journey on a fresh emulator
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        env:
+          AETHERBOX_CHECKPOINT_JOURNEY: ${{ github.event_name == 'workflow_dispatch' && inputs.checkpoint_journey && '1' || '0' }}
         with:
           api-level: 35
           target: default

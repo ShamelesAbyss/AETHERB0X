@@ -15,8 +15,10 @@ import android.view.MotionEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 
 import java.io.File;
+import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.util.Arrays;
@@ -27,12 +29,12 @@ import java.util.zip.CRC32;
 /**
  * Platform-only connected tests. No AndroidX, test build type, reflection,
  * production entry point, direct JNI calls or modifications to saved games.
- * All mutations run via user-visible controls. The app's own journal is a
- * second, read-only witness for changes made through the Vulkan SurfaceView.
+ * Gameplay changes use the UI. The optional checkpoint journey also injects
+ * a fault in one newly created disposable cache tag. ABJs stay read-only.
  */
 public final class PlayerJourney extends Instrumentation {
     private static final String APP = "com.shamelessabyss.aetherbox";
-    private String phase, stage;
+    private String phase, stage, fixture;
     private UiAutomation ui;
     private boolean recoveredLauncher;
     private final Bundle results = new Bundle();
@@ -40,6 +42,7 @@ public final class PlayerJourney extends Instrumentation {
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
         phase = arguments.getString("phase", "");
+        fixture = arguments.getString("fixture", "");
         start();
     }
 
@@ -62,6 +65,11 @@ public final class PlayerJourney extends Instrumentation {
                 case "upgrade": upgrade(); break;
                 case "journey": journey(); break;
                 case "unfolded": unfolded(); break;
+                case "checkpoint-save":
+                case "checkpoint-hit":
+                case "checkpoint-fallback":
+                case "checkpoint-repaired":
+                    checkpoint(); break;
                 default: throw new AssertionError("Unknown phase " + phase);
             }
             results.putString("result", "OMNI_PASS " + phase);
@@ -103,7 +111,8 @@ public final class PlayerJourney extends Instrumentation {
             AccessibilityNodeInfo root = ui.getRootInActiveWindow();
             AccessibilityNodeInfo match = scan(root, query);
             if (match != null) return match;
-            if (!recoveredLauncher && "baseline".equals(phase) && quickstep(root)) {
+            if (!recoveredLauncher && ("baseline".equals(phase)||"checkpoint-save".equals(phase))
+                    && quickstep(root)) {
                 // On this disposable API 35 guest, Wait reopens the same
                 // launcher ANR over the baseline. Allow Android to restart
                 // only Quickstep, via its own dialog, once. Never use a
@@ -259,8 +268,20 @@ public final class PlayerJourney extends Instrumentation {
     }
     private void load(String name) {
         press("World");press("Load saved world");click(node("+"+name));
-        expect("Load this checkpoint?");press("Load");expect("Saved world reopened");
-        ready();
+        expect("Load this checkpoint?");
+        AccessibilityNodeInfo confirm=node("=Load");
+        // Measured up to the first observed status, including input and poll
+        // latency. This is an upper bound, not native decode or render time.
+        long started=now();
+        click(confirm);
+        AccessibilityNodeInfo status=node("+Saved world reopened");
+        results.putLong("load_to_status_ms",now()-started);
+        boolean cached=s(status.getContentDescription()).contains(" · checkpoint · paused");
+        results.putString("restore_path",cached?"checkpoint":"replay");
+        expect("Vulkan queue accepted");
+        results.putLong("load_to_vulkan_ms",now()-started);
+        map();
+        waitMs(600);
     }
 
     private byte[] saveBytes(long seed) throws Exception {
@@ -287,10 +308,14 @@ public final class PlayerJourney extends Instrumentation {
             results.putLong("saved_tick",tick);
             if(seed==9181) {
                 check(bytes[14]==6,"Expected Watershed");
-                boolean raised=false;
-                for(int at=28;at<bytes.length-4;at+=32)
-                    raised|=bytes[at+8]==5 && bytes[at+13]==0;
-                check(raised,"No accepted Raise power in saved commands");
+                if(phase.startsWith("checkpoint-")){
+                    check(tick==8,"Expected exactly eight ordinary steps");
+                }else{
+                    boolean raised=false;
+                    for(int at=28;at<bytes.length-4;at+=32)
+                        raised|=bytes[at+8]==5 && bytes[at+13]==0;
+                    check(raised,"No accepted Raise power in saved commands");
+                }
             }
             found=bytes;
         }
@@ -302,6 +327,98 @@ public final class PlayerJourney extends Instrumentation {
         for(byte b:MessageDigest.getInstance("SHA-256").digest(bytes))
             out.append(String.format(Locale.US,"%02x",b&255));
         return out.toString();
+    }
+
+    // Only the isolated checkpoint journey uses this witness. A path must
+    // originate from this guest's unique fresh save and match its ABC2 header.
+    private File checkpointFile(byte[] journal) throws Exception {
+        File shelf=new File(getTargetContext().getFilesDir(),"aetherbox-realms");
+        File[] files=shelf.listFiles();
+        check(files!=null&&files.length==1,"Expected one new private world");
+        String name=files[0].getName();
+        check(name.matches("[0-9a-f-]{36}\\.abj1"),"Unexpected slot name");
+        String id=name.substring(0,36);
+        java.util.UUID uuid=java.util.UUID.fromString(id);
+        check(uuid.version()==4&&uuid.variant()==2&&id.equals(uuid.toString()),"Invalid slot");
+        String binding=id+"-"+digest(journal);
+        if(!"checkpoint-save".equals(phase))check(binding.equals(fixture),"Different guest fixture");
+        results.putString("fixture",binding);
+        File base=getTargetContext().getNoBackupFilesDir().getCanonicalFile();
+        File cache=new File(new File(base,"aetherbox-staged-v1"),id+".abc2");
+        check(cache.equals(cache.getCanonicalFile())&&cache.isFile(),"Private cache missing");
+        try(RandomAccessFile in=new RandomAccessFile(cache,"r")){
+            check(in.readInt()==0x41424332,"Not ABC2");
+            byte[] owner=new byte[36],hash=new byte[32];
+            in.readFully(owner);
+            check(id.equals(new String(owner,StandardCharsets.US_ASCII)),"Wrong cache slot");
+            check(in.readInt()==journal.length,"Wrong journal length");
+            in.readFully(hash);
+            check(Arrays.equals(hash,MessageDigest.getInstance("SHA-256").digest(journal)),"Wrong journal digest");
+            int size=in.readInt();
+            check(size>=12&&size<=32*1024*1024&&in.length()==80L+size+32,"Wrong AFP1 size");
+            check(in.readInt()==0x41465031,"Not AFP1");
+            results.putInt("checkpoint_bytes",size);
+        }
+        return cache;
+    }
+
+    private byte[] checkpointTag(File cache) throws Exception {
+        byte[] tag=new byte[32];
+        try(RandomAccessFile frame=new RandomAccessFile(cache,"r")){
+            frame.seek(frame.length()-tag.length);
+            frame.readFully(tag);
+        }
+        return tag;
+    }
+
+    private void checkpoint() throws Exception {
+        results.putInt("checkpoint_pid",android.os.Process.myPid());
+        boolean first="checkpoint-save".equals(phase);
+        boolean fallback="checkpoint-fallback".equals(phase);
+        if(first){
+            check(fixture.isEmpty(),"Expected a fresh run");
+            File[] files=new File(getTargetContext().getFilesDir(),"aetherbox-realms").listFiles();
+            check(files==null||files.length==0,"Fresh shelf required");
+            for(int i=0;i<8;i++){
+                press("Menu");press("Step one tick");
+            }
+            save();
+        }
+        byte[] journal=saveBytes(9181);
+        File cache=checkpointFile(journal);
+        if(!first){
+            byte[] damaged=null;
+            if(fallback){
+                // Keep the original private frame in the disposable guest,
+                // never in CI artifacts. Only the final tag byte is changed.
+                Files.copy(cache.toPath(),cache.toPath().resolveSibling(cache.getName()+".qa-original"));
+                try(RandomAccessFile frame=new RandomAccessFile(cache,"rw")){
+                    long at=frame.length()-1;
+                    frame.seek(at);
+                    int last=frame.readUnsignedByte();
+                    frame.seek(at);
+                    frame.writeByte(last^1);
+                    frame.getFD().sync();
+                }
+                damaged=checkpointTag(cache);
+            }
+            load("Watershed · 9181");
+            String path=results.getString("restore_path");
+            check((fallback?"replay":"checkpoint").equals(path),"Unexpected restore path "+path);
+            if(fallback){
+                long deadline=now()+30_000;
+                while(now()<deadline && (!cache.isFile()||Arrays.equals(damaged,checkpointTag(cache))))
+                    waitMs(300);
+                check(!Arrays.equals(damaged,checkpointTag(cache)),"Cache never repaired");
+                checkpointFile(journal);
+            }
+        }
+        check(Arrays.equals(journal,saveBytes(9181)),"The journal changed while opening");
+        press("World");press("Observe fullscreen");
+        node("=Play");
+        check(observeTick("checkpoint_census")==8,"Wrong restored tick");
+        inspectPixels(bounds(node("+Observation mode.")));
+        shot(phase);
     }
 
     private void baseline() throws Exception {

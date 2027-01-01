@@ -3,6 +3,7 @@
 #include <android/native_window_jni.h>
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <utility>
 #include <memory>
 #include <new>
@@ -46,7 +47,12 @@ namespace {
 constexpr int kMaxQuads=16384;
 constexpr size_t kCueFloats=360u*48u*2u;
 constexpr size_t kMaxJournal=28u+8192u*32u+4u;
-constexpr size_t kMaxLocalCheckpoint=8u*1024u*1024u+12u+36u*24u;
+constexpr size_t kMaxAcp1=8u*1024u*1024u+12u+36u*24u;
+constexpr size_t kMaxAfp1=32u*1024u*1024u;
+bool validCheckpoint(const uint8_t* body,size_t n,bool frontier) {
+    return n>=12 && n<=(frontier?kMaxAfp1:kMaxAcp1)
+        && std::memcmp(body,frontier?"AFP1":"ACP1",4)==0;
+}
 using Renderer=eidolith::lumen::DirectVulkanRenderer;
 struct Host {
     AppWorld* world{};
@@ -260,9 +266,10 @@ extern "C" JNIEXPORT jbyteArray JNICALL APP(localCheckpoint)(JNIEnv* env,jclass,
     if (!h || h->gallery_pose>=0 || h->fallback_renderer) return nullptr;
     try {
         const size_t n=ab_android_prepare_checkpoint(h->world);
-        if(n<12 || n>kMaxLocalCheckpoint)return nullptr;
+        if(n<12 || n>kMaxAfp1)return nullptr;
         std::vector<uint8_t> body(n);
-        if(ab_android_take_checkpoint(h->world,body.data(),n)!=n)return nullptr;
+        if(ab_android_take_checkpoint(h->world,body.data(),n)!=n ||
+           !(validCheckpoint(body.data(),n,true)||validCheckpoint(body.data(),n,false)))return nullptr;
         auto out=env->NewByteArray(static_cast<jsize>(n));
         if(!out)return nullptr;
         env->SetByteArrayRegion(out,0,static_cast<jsize>(n),reinterpret_cast<const jbyte*>(body.data()));
@@ -275,15 +282,25 @@ extern "C" JNIEXPORT jbyteArray JNICALL APP(localCheckpoint)(JNIEnv* env,jclass,
 extern "C" JNIEXPORT jboolean JNICALL APP(prepareLocalCheckpoint)(
     JNIEnv* env,jclass,jlong key,jbyteArray journal,jbyteArray payload) {
     auto* h=host(key);
-    if(!h || h->gallery_pose>=0 || h->fallback_renderer || !journal || !payload)return JNI_FALSE;
+    if(!h)return JNI_FALSE;
     h->pending_local.reset();
+    if(h->gallery_pose>=0 || h->fallback_renderer || !journal || !payload)return JNI_FALSE;
     try {
         const auto journal_n=env->GetArrayLength(journal), payload_n=env->GetArrayLength(payload);
         if(journal_n<32 || static_cast<size_t>(journal_n)>kMaxJournal || payload_n<12 ||
-            static_cast<size_t>(payload_n)>kMaxLocalCheckpoint)return JNI_FALSE;
-        std::vector<uint8_t> abj(static_cast<size_t>(journal_n)),body(static_cast<size_t>(payload_n));
+            static_cast<size_t>(payload_n)>kMaxAfp1)return JNI_FALSE;
+        std::vector<uint8_t> abj(static_cast<size_t>(journal_n));
         env->GetByteArrayRegion(journal,0,journal_n,reinterpret_cast<jbyte*>(abj.data()));
         if(env->ExceptionCheck())return JNI_FALSE;
+        const bool frontier=std::memcmp(abj.data(),"ABJF",4)==0;
+        if(!frontier && std::memcmp(abj.data(),"ABJ1",4)!=0 && std::memcmp(abj.data(),"ABJ2",4)!=0)
+            return JNI_FALSE;
+        // Reject a cross-format or oversized body before allocating its copy.
+        uint8_t prefix[4];
+        env->GetByteArrayRegion(payload,0,4,reinterpret_cast<jbyte*>(prefix));
+        if(env->ExceptionCheck() || !validCheckpoint(prefix,static_cast<size_t>(payload_n),frontier))
+            return JNI_FALSE;
+        std::vector<uint8_t> body(static_cast<size_t>(payload_n));
         env->GetByteArrayRegion(payload,0,payload_n,reinterpret_cast<jbyte*>(body.data()));
         if(env->ExceptionCheck())return JNI_FALSE;
         h->pending_local.reset(ab_android_reopen_local(abj.data(),abj.size(),body.data(),body.size()));

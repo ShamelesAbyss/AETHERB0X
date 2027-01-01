@@ -4,10 +4,17 @@ here="$(cd "$(dirname "$0")" && pwd -P)"
 source "$here/emulator.sh"
 phase="${1:?phase}"
 out="${2:?evidence folder}"
-case "$phase" in baseline|upgrade|journey|unfolded) ;; *) exit 2 ;; esac
+extra=()
+case "$phase" in
+  baseline|upgrade|journey|unfolded|checkpoint-save) ;;
+  checkpoint-hit|checkpoint-fallback|checkpoint-repaired)
+    [[ "${3:-}" =~ ^[0-9a-f-]{36}-[0-9a-f]{64}$ ]] || exit 2
+    extra=(-e fixture "$3") ;;
+  *) exit 2 ;;
+esac
 mkdir -p "$out"
 log="$out/$phase.txt"
-on_avd shell am instrument -w -r -e phase "$phase" "$package.tests/.PlayerJourney" |
+on_avd shell am instrument -w -r -e phase "$phase" "${extra[@]}" "$package.tests/.PlayerJourney" |
   tee "$log" |
   while IFS= read -r line; do
     line="${line%$'\r'}"

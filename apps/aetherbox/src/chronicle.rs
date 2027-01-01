@@ -621,3 +621,11 @@ impl Annals {
         text
     }
 }
+
+crate::civilizations::freezer::fields!(TownHistory {
+    peak, births, lost, harvests, grain, famine, abandoned, flood, fire, last_warning, landmarks, founded
+});
+crate::civilizations::freezer::fields!(Annals {
+    last_tick, incomplete, first, latest, omitted, towns, contacts, exchanges, wars, trades,
+    peak, peak_tick, census, edits
+});

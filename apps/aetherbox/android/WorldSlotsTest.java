@@ -14,7 +14,47 @@ public final class WorldSlotsTest {
         for(int i=0;i<8;i++)b[4+i]=(byte)(seed>>>(8*i));
         b[14]=(byte)preset;return b;
     }
+    private static void publication() throws IOException {
+        Path root=Files.createTempDirectory("realm-publication");
+        WorldSlots shelf=new WorldSlots(root.toFile());
+        byte[] initial=header(9181L,6);
+        initial[3]='F';initial[12]=64;initial[15]=(byte)129;
+        WorldSlots.Saved first=shelf.publish(null,initial);
+        assert WorldSlots.validUuid(first.id)&&Arrays.equals(first.bytes,initial);
+        WorldSlots another=new WorldSlots(root.toFile());
+        WorldSlots.Saved opened=another.read(first.id);
+        byte[] next=initial.clone();next[16]=19;
+        WorldSlots.Saved second=shelf.publish(first,next);
+        assert first.id.equals(second.id)&&Arrays.equals(another.read(first.id).bytes,next);
+        try{another.publish(opened,initial);throw new AssertionError("late writer overwrote current save");}
+        catch(IOException stale){assert Arrays.equals(shelf.read(first.id).bytes,next);}
+        byte[] rejected=next.clone();rejected[15]=0;
+        try{shelf.publish(second,rejected);throw new AssertionError("invalid shape published");}
+        catch(IOException invalid){assert Arrays.equals(another.read(first.id).bytes,next);}
+        // Staging files are never offered as worlds, even after process death.
+        Path destination=shelf.path(first.id).toPath();
+        Files.write(destination.resolveSibling(".realm-unfinished.pending"),new byte[]{1});
+        assert shelf.list().size()==1&&!shelf.list().get(0).recover;
+        for(String suffix:new String[]{".bak",".new"}){
+            Path recovery=destination.resolveSibling(destination.getFileName()+suffix);
+            Files.write(recovery,initial);
+            try{shelf.publish(second,initial);throw new AssertionError("recovery sidecar discarded");}
+            catch(IOException protectedSlot){
+                assert Arrays.equals(Files.readAllBytes(destination),next);
+                assert Arrays.equals(Files.readAllBytes(recovery),initial);
+            }
+            Files.delete(recovery);
+        }
+        byte[] legacy=header(40L,1);
+        Files.write(shelf.path(WorldSlots.LEGACY).toPath(),legacy);
+        WorldSlots.Saved old=shelf.read(WorldSlots.LEGACY);
+        legacy[16]=8;
+        assert WorldSlots.LEGACY.equals(shelf.publish(old,legacy).id);
+        assert Arrays.equals(legacy,another.read(WorldSlots.LEGACY).bytes);
+        assert Arrays.equals(next,shelf.read(first.id).bytes);
+    }
     public static void main(String[] args) throws Exception {
+        publication();
         final Path root=Files.createTempDirectory("aetherworld-slots");
         final WorldSlots ws=new WorldSlots(root.toFile());
         assert ws.list().isEmpty();
@@ -27,6 +67,7 @@ public final class WorldSlotsTest {
         final WorldSlots reopened=new WorldSlots(root.toFile());
         byte[] importBearing=Arrays.copyOf(header(9L,1),32+32+228);
         importBearing[3]='2'; importBearing[24]=1;
+        assert WorldSlots.canUseLocalCache(old)&&WorldSlots.canUseLocalCache(importBearing);
         Files.write(reopened.path(beta).toPath(),importBearing);
         assert reopened.list().stream().anyMatch(e->e.id.equals(beta)&&!e.recover);
         Files.write(reopened.path(beta).toPath(),Arrays.copyOf(importBearing,importBearing.length-1));
@@ -132,13 +173,30 @@ public final class WorldSlotsTest {
         byte[] frontier=v8.clone();frontier[3]='F';frontier[15]=(byte)129;
         frontier[12]=0;frontier[13]=1;
         assert WorldSlots.checkpointStatus(frontier,frontier.length)==WorldSlots.CheckpointStatus.READY;
-        assert !WorldSlots.canUseLocalCache(frontier);
+        assert WorldSlots.canUseLocalCache(frontier);
         assert Arrays.equals(frontier,WorldSlots.freezePortableBackup(frontier));
+        for(int side:new int[]{64,96,128,256}){
+            frontier[12]=(byte)side;
+            frontier[13]=(byte)(side>>8);
+            for(int rules:new int[]{129,193}){
+                frontier[15]=(byte)rules;
+                assert WorldSlots.canUseLocalCache(frontier);
+            }
+        }
+        byte[] wrongMagic=frontier.clone();wrongMagic[0]='X';
+        assert !WorldSlots.canUseLocalCache(wrongMagic);
+        byte[] malformed=frontier.clone();malformed[24]=2;
+        assert !WorldSlots.canUseLocalCache(malformed);
+        malformed=frontier.clone();malformed[12]=1;
+        assert !WorldSlots.canUseLocalCache(malformed);
         frontier[15]=1;
+        assert !WorldSlots.canUseLocalCache(frontier);
         assert WorldSlots.checkpointStatus(frontier,frontier.length)==WorldSlots.CheckpointStatus.RECOVERY;
         Files.write(reopened.path(beta).toPath(),unsupported);
         assert reopened.list().stream().anyMatch(e->e.id.equals(beta)
                 &&e.status==WorldSlots.CheckpointStatus.NEWER_FORMAT&&e.recover);
+        try{reopened.publish(reopened.read(beta),old);throw new AssertionError("future format overwritten");}
+        catch(IOException expected){assert Arrays.equals(Files.readAllBytes(reopened.path(beta).toPath()),unsupported);}
         assert Arrays.equals(Files.readAllBytes(reopened.path(beta).toPath()),unsupported);
         byte[] truncated=Arrays.copyOf(v3WithCard,v3WithCard.length-1);
         Files.write(reopened.path(beta).toPath(),truncated);
@@ -241,7 +299,7 @@ public final class WorldSlotsTest {
         for(String arg:args){
             Path nativeOutput=Path.of(arg);
             byte[] fromNative=Files.readAllBytes(nativeOutput);
-            assert fromNative[3]>='1'&&fromNative[3]<='9';
+            assert fromNative[3]>='1'&&fromNative[3]<='9'||fromNative[3]=='F';
             assert Arrays.equals(WorldSlots.freezePortableBackup(fromNative),fromNative);
             assert Arrays.equals(WorldSlots.readPortableBackup(()->new java.io.ByteArrayInputStream(fromNative)),fromNative);
             Files.write(reopened.path(beta).toPath(),fromNative);

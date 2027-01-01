@@ -6,6 +6,9 @@ use crate::migrant_route::Charter;
 use crate::migrant_route::{Action, MigrantRoute, Phase, RouteError, WorkerAt};
 use eidolith::entropy::EntropyCell;
 
+#[path = "civilizations/frozen_migration.rs"]
+mod frozen_migration;
+
 pub const MIGRATION_FOOD: u16 = 8;
 pub const MIGRATION_WOOD: u16 = 4;
 type TerrainCell = Option<EntropyCell>;

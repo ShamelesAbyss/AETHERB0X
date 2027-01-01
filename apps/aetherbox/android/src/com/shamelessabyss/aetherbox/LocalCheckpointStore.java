@@ -34,10 +34,12 @@ final class LocalCheckpointStore {
     private static final String ALIAS = "aetherbox.local-checkpoint.hmac.v1";
     private static final String KEYSTORE = "AndroidKeyStore";
     private static final String HMAC = "HmacSHA256";
-    private static final int MAGIC = 0x41424331; // ABC1, private Android cache only.
+    private static final int LEGACY = 0x41424331; // ABC1 authenticates ACP1 directly.
+    private static final int FRONTIER = 0x41424332; // ABC2 authenticates the AFP1 digest.
     private static final int TAG_BYTES = 32;
     private static final int HEADER_BYTES = 4 + 36 + 4 + 32 + 4;
-    static final int MAX_PAYLOAD = 8 * 1024 * 1024 + 64 * 1024;
+    static final int MAX_LEGACY = 8 * 1024 * 1024 + 12 + 36 * 24;
+    static final int MAX_PAYLOAD = 32 * 1024 * 1024;
     private static final Object LOCK = new Object();
     private final Context context;
 
@@ -49,9 +51,9 @@ final class LocalCheckpointStore {
         if (!validInput(slot, abj)) return null;
         synchronized (LOCK) {
             try {
-                File file = path(slot, false);
+                File file = path(slot, abj, false);
                 if (file == null || recovery(file) || !file.isFile()
-                        || !validLength(file.length())) return null;
+                        || !validLength(abj, file.length())) return null;
                 SecretKey key = loadKey(false);
                 if (key == null) return null;
                 try (FileInputStream in = new FileInputStream(file)) {
@@ -64,11 +66,11 @@ final class LocalCheckpointStore {
     }
 
     boolean write(String slot, byte[] abj, byte[] payload) {
-        if (!validInput(slot, abj) || payload == null || !validPayload(payload.length))
+        if (!validInput(slot, abj) || !matchesPayload(abj, payload))
             return false;
         synchronized (LOCK) {
             try {
-                File file = path(slot, true);
+                File file = path(slot, abj, true);
                 if (file == null || recovery(file) || (file.exists() && !file.isFile()))
                     return false;
                 SecretKey key = loadKey(true);
@@ -95,14 +97,14 @@ final class LocalCheckpointStore {
         }
     }
 
-    private File path(String slot, boolean create) throws IOException {
+    private File path(String slot, byte[] abj, boolean create) throws IOException {
         File raw = context.getNoBackupFilesDir();
         if (raw == null || Files.isSymbolicLink(raw.toPath())) return null;
         File base = raw.getCanonicalFile();
         if (!base.isDirectory()) return null;
         File dir = child(base, DIRECTORY);
         if (!dir.isDirectory() && (!create || (!dir.mkdir() && !dir.isDirectory()))) return null;
-        return child(dir, slot + ".abc1");
+        return child(dir, slot + (abj[3] == 'F' ? ".abc2" : ".abc1"));
     }
 
     private static File child(File parent, String name) throws IOException {
@@ -136,45 +138,62 @@ final class LocalCheckpointStore {
     }
 
     private static boolean validInput(String slot, byte[] abj) {
-        return WorldSlots.validUuid(slot) && abj != null && abj.length >= 32
-                && abj.length <= WorldSlots.MAX_JOURNAL
-                && abj[0] == 'A' && abj[1] == 'B' && abj[2] == 'J'
-                && (abj[3] == '1' || abj[3] == '2');
+        return WorldSlots.validUuid(slot) && WorldSlots.canUseLocalCache(abj);
     }
 
-    private static boolean validPayload(int length) {
-        return length > 0 && length <= MAX_PAYLOAD;
+    private static boolean validPayload(byte[] abj, long length) {
+        return length >= 12 && length <= (abj[3] == 'F' ? MAX_PAYLOAD : MAX_LEGACY);
     }
 
-    private static boolean validLength(long length) {
-        return length > HEADER_BYTES + TAG_BYTES
-                && length <= HEADER_BYTES + (long) MAX_PAYLOAD + TAG_BYTES;
+    private static boolean matchesPayload(byte[] abj, byte[] payload) {
+        return payload != null && validPayload(abj, payload.length)
+                && payload[0] == 'A' && payload[1] == (abj[3] == 'F' ? 'F' : 'C')
+                && payload[2] == 'P' && payload[3] == '1';
+    }
+
+    private static boolean validLength(byte[] abj, long length) {
+        return length >= HEADER_BYTES + TAG_BYTES
+                && validPayload(abj, length - HEADER_BYTES - TAG_BYTES);
     }
 
     private static byte[] header(String slot, byte[] abj, int length)
             throws GeneralSecurityException {
-        return ByteBuffer.allocate(HEADER_BYTES).putInt(MAGIC)
+        return ByteBuffer.allocate(HEADER_BYTES).putInt(abj[3] == 'F' ? FRONTIER : LEGACY)
                 .put(slot.getBytes(StandardCharsets.US_ASCII))
                 .putInt(abj.length).put(MessageDigest.getInstance("SHA-256").digest(abj))
                 .putInt(length).array();
     }
 
-    private static Mac mac(SecretKey key) throws GeneralSecurityException {
-        Mac mac = Mac.getInstance(HMAC);
-        mac.init(key);
-        return mac;
+    // Keep large AFP1 buffers out of Keystore IPC. The ABC2 header separates
+    // this construction from ABC1 even when the same installation key is used.
+    private static final class Authenticator {
+        private final Mac mac;
+        private final MessageDigest hash;
+        Authenticator(SecretKey key, byte[] head) throws GeneralSecurityException {
+            mac = Mac.getInstance(HMAC);
+            mac.init(key);
+            mac.update(head);
+            hash = ByteBuffer.wrap(head).getInt() == FRONTIER
+                    ? MessageDigest.getInstance("SHA-256") : null;
+        }
+        void update(byte[] part, int n) {
+            if (hash == null) mac.update(part, 0, n);
+            else hash.update(part, 0, n);
+        }
+        byte[] finish() {
+            return hash == null ? mac.doFinal() : mac.doFinal(hash.digest());
+        }
     }
 
     // Package-visible codecs let desktop JVM tests use an ephemeral test key.
     static byte[] writeFrame(OutputStream out, SecretKey key, String slot,
             byte[] abj, byte[] payload) throws IOException, GeneralSecurityException {
-        if (!validInput(slot, abj) || payload == null || !validPayload(payload.length))
+        if (!validInput(slot, abj) || !matchesPayload(abj, payload))
             throw new IOException("Invalid checkpoint cache input");
         byte[] head = header(slot, abj, payload.length);
-        Mac mac = mac(key);
-        mac.update(head);
-        mac.update(payload);
-        byte[] tag = mac.doFinal();
+        Authenticator auth = new Authenticator(key, head);
+        auth.update(payload, payload.length);
+        byte[] tag = auth.finish();
         out.write(head);
         out.write(payload);
         out.write(tag);
@@ -184,33 +203,37 @@ final class LocalCheckpointStore {
     /** Returns payload only after auth. With expectedTag, verifies publication without copying it. */
     static byte[] readFrame(InputStream stream, long size, SecretKey key, String slot,
             byte[] abj, byte[] expectedTag) throws IOException, GeneralSecurityException {
-        if (!validInput(slot, abj) || !validLength(size)) return null;
+        if (!validInput(slot, abj) || !validLength(abj, size)) return null;
         DataInputStream in = new DataInputStream(stream);
         byte[] head = new byte[HEADER_BYTES];
         in.readFully(head);
         int length = ByteBuffer.wrap(head).getInt(HEADER_BYTES - 4);
-        if (!validPayload(length) || size != HEADER_BYTES + (long) length + TAG_BYTES
+        if (!validPayload(abj, length) || size != HEADER_BYTES + (long) length + TAG_BYTES
                 || !MessageDigest.isEqual(head, header(slot, abj, length))) return null;
-        Mac mac = mac(key);
-        mac.update(head);
+        Authenticator auth = new Authenticator(key, head);
         byte[] payload = null;
         if (expectedTag == null) {
-            payload = new byte[length];
+            try {
+                payload = new byte[length];
+            } catch (OutOfMemoryError tooLargeForCache) {
+                return null; // The small authoritative ABJ remains readable.
+            }
             in.readFully(payload);
-            mac.update(payload);
+            auth.update(payload, payload.length);
         } else {
             byte[] chunk = new byte[8192];
             for (int left = length; left > 0;) {
                 int n = Math.min(chunk.length, left);
                 in.readFully(chunk, 0, n);
-                mac.update(chunk, 0, n);
+                auth.update(chunk, n);
                 left -= n;
             }
         }
         byte[] tag = new byte[TAG_BYTES];
         in.readFully(tag);
-        if (in.read() != -1 || !MessageDigest.isEqual(mac.doFinal(), tag)
+        if (in.read() != -1 || !MessageDigest.isEqual(auth.finish(), tag)
                 || (expectedTag != null && !MessageDigest.isEqual(expectedTag, tag))) return null;
+        if (expectedTag == null && !matchesPayload(abj, payload)) return null;
         return expectedTag == null ? payload : tag;
     }
 }

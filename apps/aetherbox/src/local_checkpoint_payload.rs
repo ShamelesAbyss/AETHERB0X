@@ -47,6 +47,9 @@ pub fn capture_local_payload(
     journal: &Journal,
 ) -> Result<Vec<u8>, LocalPayloadError> {
     let portable = journal.encode();
+    if portable.starts_with(b"ABJF") {
+        return crate::frontier_checkpoint::freeze(world, &portable).ok_or(LocalPayloadError::Binding);
+    }
     if !supported_local_journal(&portable) {
         return Err(LocalPayloadError::Binding);
     }
@@ -100,7 +103,16 @@ pub fn reopen_local_payload(
     payload: &[u8],
     authenticated_pair: impl FnOnce(&[u8], &[u8]) -> bool,
 ) -> Result<(Journal, World), LocalPayloadError> {
-    // Later formats use complete replay until independently qualified.
+    if journal_bytes.starts_with(b"ABJF") {
+        if !(12..=crate::frontier_checkpoint::MAX).contains(&payload.len()) || !payload.starts_with(b"AFP1") {
+            return Err(LocalPayloadError::Frame);
+        }
+        if !authenticated_pair(journal_bytes, payload) {
+            return Err(LocalPayloadError::Unauthenticated);
+        }
+        return crate::frontier_checkpoint::thaw(journal_bytes, payload).ok_or(LocalPayloadError::Frame);
+    }
+    // Other journal formats retain full replay.
     if !supported_local_journal(journal_bytes) {
         return Err(LocalPayloadError::Binding);
     }

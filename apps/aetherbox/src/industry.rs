@@ -949,3 +949,23 @@ mod tests {
         assert_eq!(i.encode_checkpoint(), raw);
     }
 }
+
+impl Industry {
+    /// Reconstitute paid tiers using the authenticated owner's ordered receipts.
+    /// This does not charge any town or change the legacy twelve-town codec.
+    pub(crate) fn from_paid_frontier(receipts: &[CraftReceipt], tick: u64) -> Option<Self> {
+        let mut state = Self::frontier();
+        for &r in receipts {
+            let id = state.slot(r.town_id)?;
+            let old = state.workshop(id);
+            if r.tick > tick || r.tick <= old.tick || old.tier.next() != Some(r.tier)
+                || old.culture.is_some_and(|c| c != r.culture)
+                || recipe(r.culture, r.tier) != Some(r.spent)
+            {
+                return None;
+            }
+            state.commit(id, r);
+        }
+        Some(state)
+    }
+}
