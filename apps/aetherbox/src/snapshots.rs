@@ -51,8 +51,8 @@ fn checked_atlas(atlas: &StudioAtlas) -> bool {
     let image = &atlas.image;
     image.width > 0
         && image.height > 0
-        && image.width <= 512
-        && image.height <= 512
+        && image.width <= 1024
+        && image.height <= 1024
         && image
             .width
             .checked_mul(image.height)
