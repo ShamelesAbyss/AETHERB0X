@@ -102,6 +102,12 @@ fn world_sprite(
         overlay.frame
     };
     let mut uv = atlas.uv(key);
+    // A single-card consumer gets the portrait. WorldUi composes the whole rig.
+    if matches!(key, StudioFrame::Cindercoil | StudioFrame::Flintskitter) {
+        let height = if key == StudioFrame::Cindercoil { 18. } else { 16. };
+        uv[2] = uv[0] + (uv[2] - uv[0]) * (18. / 32.);
+        uv[3] = uv[1] + (uv[3] - uv[1]) * (height / 32.);
+    }
     // The first eight columns of a resident frame contain separate garments.
     let resident = figures::body(key);
     if resident {

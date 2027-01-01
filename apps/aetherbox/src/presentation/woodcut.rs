@@ -8,6 +8,7 @@ mod folk;
 mod hedgerow;
 mod heraldry;
 mod masonry;
+mod scales;
 
 type Color = u32;
 const INK: Color = 0x252037;
@@ -539,6 +540,8 @@ pub(crate) fn paint(k: F) -> ImageRgba {
         p.bank((i - F::Bank1 as usize + 1) as u32);
     } else {
         match k {
+            F::Cindercoil => p.dragon(),
+            F::Flintskitter => p.skitter(),
             F::FoamCorner => p.bank(0),
             F::CurrentEast | F::CurrentSouth | F::SwellA | F::SwellB => p.swell(k),
             F::Summit | F::Glacier | F::Scree => p.mountain(k),
