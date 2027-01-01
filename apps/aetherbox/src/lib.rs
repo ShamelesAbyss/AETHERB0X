@@ -10,6 +10,7 @@ pub mod biome_creep;
 pub mod calamities;
 pub mod calamity_tape;
 pub mod caravan_art;
+pub mod carried_customs;
 pub mod checkpoint_sections;
 pub mod choir_stream;
 pub mod chronicle;
