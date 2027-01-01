@@ -254,6 +254,111 @@ fn record(frontier: bool) -> std::io::Result<()> {
     record.flush()
 }
 
+/// Additional opt-in evidence for late play. All pictures come from the
+/// Android host's normal world, atlas and completed-tick presentation.
+struct TownTake {
+    dir: std::path::PathBuf,
+    record: std::fs::File,
+    index: u32,
+}
+impl TownTake {
+    fn fresh(path: std::path::PathBuf) -> std::fs::File {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .unwrap()
+    }
+    fn new(path: std::ffi::OsString, atlas: &StudioAtlas) -> Self {
+        let dir = std::path::PathBuf::from(path);
+        std::fs::create_dir(&dir).unwrap();
+        let mut file = Self::fresh(dir.join("atlas.rgba"));
+        for n in [atlas.image.width, atlas.image.height] {
+            file.write_all(&(n as u32).to_le_bytes()).unwrap();
+        }
+        file.write_all(&atlas.image.data).unwrap();
+        let record = Self::fresh(dir.join("views.txt"));
+        Self {
+            dir,
+            record,
+            index: 0,
+        }
+    }
+    fn picture(
+        &mut self,
+        world: &World,
+        atlas: &StudioAtlas,
+        tile: [u16; 2],
+        span: f32,
+        label: &str,
+    ) {
+        let pane = [EDGE as u16; 2];
+        let mut camera = Camera::explore(world.side(), pane);
+        camera.focus(world.side(), pane, tile, Some(span));
+        let mut ui = WorldUi::compact();
+        ui.observe(true);
+        let quads = ui.frame_at_progress(world, atlas, camera, pane, 1.);
+        assert!(!quads.is_empty() && quads.len() < MAX_QUADS && self.index < 360);
+        let mut file = BufWriter::new(Self::fresh(self.dir.join(format!("{}.abq1", self.index))));
+        file.write_all(b"ABQ1").unwrap();
+        for n in [EDGE, EDGE, quads.len() as u32] {
+            file.write_all(&n.to_le_bytes()).unwrap();
+        }
+        for q in &quads {
+            for value in [
+                q.x0, q.y0, q.x1, q.y1, q.u0, q.v0, q.u1, q.v1, q.tr, q.tg, q.tb, q.ta, q.br, q.bg,
+                q.bb, q.ba,
+            ] {
+                file.write_all(&value.to_le_bytes()).unwrap();
+            }
+            file.write_all(&q.flags.to_le_bytes()).unwrap();
+        }
+        file.flush().unwrap();
+        write!(
+            self.record,
+            "frame={} label={label} x={} y={} span={span} quads={} {}",
+            self.index,
+            tile[0],
+            tile[1],
+            quads.len(),
+            census::summary(world)
+        )
+        .unwrap();
+        for town in world
+            .civilizations()
+            .towns()
+            .iter()
+            .filter(|t| t.x == tile[0] && t.y == tile[1])
+        {
+            let civ = world.civilizations();
+            write!(
+                self.record,
+                " town={} residents={} fort_hp={} capital={} protector={:?}",
+                town.id,
+                civ.population(town.id),
+                civ.fort_hp(town.id),
+                world.capital_of(town.id),
+                world.protector_of(town.id)
+            )
+            .unwrap();
+            for w in civ
+                .workers()
+                .iter()
+                .filter(|w| w.hp > 0 && w.x.abs_diff(town.x) + w.y.abs_diff(town.y) <= 1)
+            {
+                write!(
+                    self.record,
+                    " nearby={}:{}@{},{}:{:?}",
+                    w.id, w.town, w.x, w.y, w.job
+                )
+                .unwrap();
+            }
+        }
+        writeln!(self.record).unwrap();
+        self.index += 1;
+    }
+}
+
 /// Exercise a real growing world, without adding any residents for the test.
 /// The HUD must remain present and identical across all camera scales on one
 /// orientation, even where the renderer has to thin out incidental scenery.
@@ -278,11 +383,50 @@ fn frontier_stress() {
     let mut most = 0;
     let mut peak = 0;
     let mut min_hud = MAX_QUADS;
-    for tick in 0..=1300 {
+    // An optional fresh directory enables the longer, fixed-camera take.
+    let mut take = std::env::var_os("AETHERBOX_TOWN_TAKE").map(|path| TownTake::new(path, atlas));
+    let last = if take.is_some() { 1856 } else { 1300 };
+    let mut transfer = None;
+    for tick in 0..=last {
         if tick != 0 {
             host.journal.advance(world).unwrap();
         }
-        if tick % 64 != 0 && tick != 1300 {
+        if let Some(output) = &mut take {
+            if transfer.is_none() {
+                if let Some((subject, lord, center)) =
+                    world.civilizations().towns().iter().find_map(|t| {
+                        world
+                            .protector_of(t.id)
+                            .map(|lord| (t.id, lord, [t.x, t.y]))
+                    })
+                {
+                    println!("First submission tick={tick} subject={subject} lord={lord} center={center:?}");
+                    transfer = Some((tick, center));
+                    let other = ab_android_create_sized(9181, 0x709, false, 64);
+                    assert!(!other.is_null());
+                    let _other = Owner(other);
+                    // SAFETY: this second host is independently owned here.
+                    let prior = unsafe { &mut *other };
+                    for n in 0..tick {
+                        if matches!(tick - n, 1 | 4 | 8) {
+                            assert!(prior.world.protector_of(subject).is_none());
+                            output.picture(&prior.world, &prior.atlas, center, 7.5, "before");
+                        }
+                        prior.journal.advance(&mut prior.world).unwrap();
+                    }
+                    assert_eq!(
+                        prior.world.canonical_bytes().unwrap(),
+                        world.canonical_bytes().unwrap()
+                    );
+                }
+            }
+            if let Some((at, center)) = transfer {
+                if matches!(tick - at, 0 | 1 | 4 | 8 | 16 | 32) {
+                    output.picture(world, atlas, center, 7.5, "after");
+                }
+            }
+        }
+        if tick % 64 != 0 && tick != last {
             continue;
         }
         most = most.max(
@@ -293,11 +437,16 @@ fn frontier_stress() {
                 .filter(|w| w.hp > 0)
                 .count(),
         );
-        if most < 1500 && !matches!(tick, 0 | 256 | 512 | 768 | 1024 | 1300) {
+        if tick != last && tick % 256 != 0 && (take.is_some() || most < 1500) {
             continue;
         }
         let before = world.canonical_bytes().unwrap();
         println!("{}", census::summary(world));
+        if let Some(output) = &mut take {
+            for span in [64., 26., 9.] {
+                output.picture(world, atlas, [31, 31], span, "growth");
+            }
+        }
         for pane in [[864, 1728], [1728, 864]] {
             let mut tail = None;
             for span in [64., 26., 9., 4.] {
@@ -337,10 +486,13 @@ fn frontier_stress() {
             }
         }
         assert_eq!(before, world.canonical_bytes().unwrap());
-        if most >= 1500 {
+        if most >= 1500 && take.is_none() {
             break;
         }
     }
     println!("peak_live={most} peak_total_packets={peak} min_hud_packets={min_hud}");
+    if let Some(output) = take {
+        println!("frames={} first_submission={transfer:?}", output.index);
+    }
     assert!(most >= 1000, "insufficient residents for the density probe");
 }
