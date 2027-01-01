@@ -1,7 +1,7 @@
 //! Native civic migration custody, intended as a child of civilizations.
 //! Native tick consumes one explicit charter; journal/UI are separate.
 //! Integration must hook away/port checks in *both* directions before activation.
-use super::{distance, safe, Civilizations, EventKind, Relation, Tile, Town, MAX_STOCK, MAX_TOWNS};
+use super::{distance, safe, Civilizations, EventKind, Relation, Tile, Town, MAX_STOCK};
 use crate::migrant_route::Charter;
 use crate::migrant_route::{Action, MigrantRoute, Phase, RouteError, WorkerAt};
 use eidolith::entropy::EntropyCell;
@@ -196,7 +196,7 @@ fn eligible_site(
     worker: u32,
     terrain: &impl Fn(u16, u16) -> TerrainCell,
 ) -> bool {
-    civ.towns.len() < MAX_TOWNS
+    civ.can_found_at(at)
         && at.0 < civ.side
         && at.1 < civ.side
         && civ.owner_at(at.0, at.1).is_none()
@@ -541,6 +541,7 @@ impl MigrationCustody {
                     radius: 3,
                     hungry_ticks: 0,
                 });
+                civ.register_hall();
                 civ.remember(id, home.id, EventKind::Founded, 1);
                 if let Some(book) = &mut civ.households {
                     book.remember(civ.tick, id, crate::kinship::FamilyChange::Founded {

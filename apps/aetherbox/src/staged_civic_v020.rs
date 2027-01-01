@@ -245,9 +245,9 @@ fn decode(mut bytes: &[u8], civ: &Civilizations) -> Result<Extension, Failure> {
 /// Detached reconstruction only. Cannot be called by production.
 pub(super) fn install_fixture(bytes: &[u8], civ: &mut Civilizations) -> Result<(), Failure> {
     let staged = decode(bytes, civ)?;
-    civ.fort_hp = staged.fort_hp;
-    civ.construction = staged.construction;
-    civ.dispute_causes = staged.causes;
+    civ.fort_hp = staged.fort_hp.to_vec();
+    civ.construction = staged.construction.to_vec();
+    civ.dispute_causes = staged.causes.into_iter().map(|row| row.to_vec()).collect();
     civ.decisions = staged.decisions;
     Ok(())
 }

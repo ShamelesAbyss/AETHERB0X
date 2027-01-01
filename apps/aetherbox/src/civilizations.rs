@@ -13,6 +13,10 @@ use eidolith::{
 };
 use std::collections::VecDeque;
 
+#[path = "civilizations_frontier.rs"]
+mod frontier;
+pub use frontier::{CivicBuilding, CivicBuildingKind, CivicField, CivicLane};
+
 #[cfg(any(test, feature = "private-durable-preview"))]
 #[path = "staged_siege_custody.rs"]
 mod staged_siege_custody;
@@ -731,19 +735,20 @@ pub struct Civilizations {
     tick: u64,
     next_id: u32,
     towns: Vec<Town>,
-    fortified: [bool; MAX_TOWNS],
-    fort_hp: [u16; MAX_TOWNS],
-    construction: [Option<ConstructionSite>; MAX_TOWNS],
-    leaders: [Option<CivicLeader>; MAX_TOWNS],
+    frontier: Option<frontier::Frontier>,
+    fortified: Vec<bool>,
+    fort_hp: Vec<u16>,
+    construction: Vec<Option<ConstructionSite>>,
+    leaders: Vec<Option<CivicLeader>>,
     leadership_events: VecDeque<LeadershipEvent>,
     decisions: VecDeque<CivicDecision>,
     workers: Vec<Worker>,
     events: VecDeque<Event>,
-    relations: [[Relation; MAX_TOWNS]; MAX_TOWNS],
-    accords: [[Accord; MAX_TOWNS]; MAX_TOWNS],
-    last_decrees: [[Option<u64>; MAX_TOWNS]; MAX_TOWNS],
-    grievances: [[u16; MAX_TOWNS]; MAX_TOWNS],
-    dispute_causes: [[Option<DisputeCause>; MAX_TOWNS]; MAX_TOWNS],
+    relations: Vec<Vec<Relation>>,
+    accords: Vec<Vec<Accord>>,
+    last_decrees: Vec<Vec<Option<u64>>>,
+    grievances: Vec<Vec<u16>>,
+    dispute_causes: Vec<Vec<Option<DisputeCause>>>,
     accord_events: VecDeque<AccordEvent>,
     templates: [Option<TemplateHandle>; 5],
     cortex: CortexRuntime,
@@ -960,7 +965,16 @@ impl Civilizations {
     }
 
     pub fn new_with_ruleset(seed: u64, side: u16, ruleset: crate::Ruleset) -> Self {
-        let mut cortex = CortexRuntime::new(seed, MAX_WORKERS);
+        Self::new_with_frontier(seed, side, ruleset, false)
+    }
+
+    pub fn new_with_frontier(seed: u64, side: u16, ruleset: crate::Ruleset, frontier: bool) -> Self {
+        let frontier = frontier && ruleset == crate::Ruleset::V020;
+        // Older states hash all twelve relation rows, including unused ones.
+        let n = if frontier { 0 } else { MAX_TOWNS };
+        let mut cortex = CortexRuntime::new(seed, if frontier {
+            usize::from(side).pow(2).saturating_mul(4)
+        } else { MAX_WORKERS });
         let mut templates = [None; 5];
         for culture in Culture::ALL.into_iter().chain([Culture::Mycelial]) {
             let tag = u64::from(culture as u8) + 1;
@@ -985,20 +999,21 @@ impl Civilizations {
             tick: 0,
             next_id: 1,
             towns: Vec::new(),
+            frontier: frontier.then(frontier::Frontier::default),
             households: None,
-            fortified: [false; MAX_TOWNS],
-            fort_hp: [0; MAX_TOWNS],
-            construction: [None; MAX_TOWNS],
-            leaders: [None; MAX_TOWNS],
+            fortified: vec![false; n],
+            fort_hp: vec![0; n],
+            construction: vec![None; n],
+            leaders: vec![None; n],
             leadership_events: VecDeque::new(),
             decisions: VecDeque::new(),
             workers: Vec::new(),
             events: VecDeque::new(),
-            relations: [[Relation::Neutral; MAX_TOWNS]; MAX_TOWNS],
-            accords: [[Accord::None; MAX_TOWNS]; MAX_TOWNS],
-            last_decrees: [[None; MAX_TOWNS]; MAX_TOWNS],
-            grievances: [[0; MAX_TOWNS]; MAX_TOWNS],
-            dispute_causes: [[None; MAX_TOWNS]; MAX_TOWNS],
+            relations: vec![vec![Relation::Neutral; n]; n],
+            accords: vec![vec![Accord::None; n]; n],
+            last_decrees: vec![vec![None; n]; n],
+            grievances: vec![vec![0; n]; n],
+            dispute_causes: vec![vec![None; n]; n],
             accord_events: VecDeque::new(),
             templates,
             cortex,
@@ -1043,7 +1058,7 @@ impl Civilizations {
     }
 
     fn add_worker(&mut self, town: u32, culture: Culture, tile: Tile) -> Option<u32> {
-        if self.workers.len() >= MAX_WORKERS {
+        if self.workers.len() >= self.cortex.max_agents() {
             return None;
         }
         let id = self.next_id;
@@ -1080,8 +1095,8 @@ impl Civilizations {
         y: u16,
         terrain: impl Fn(u16, u16) -> Option<EntropyCell>,
     ) -> Option<u32> {
-        if self.towns.len() >= MAX_TOWNS
-            || self.workers.len() + 3 > MAX_WORKERS
+        if !self.can_found_at((x, y))
+            || self.workers.len() + 3 > self.cortex.max_agents()
             || x >= self.side
             || y >= self.side
             || self
@@ -1117,6 +1132,7 @@ impl Civilizations {
             radius: 3,
             hungry_ticks: 0,
         });
+        self.register_hall();
         if let Some(book) = &mut self.households {
             for worker in &self.workers[first..] {
                 book.founder(worker.id, id, self.tick);
