@@ -1,19 +1,24 @@
 <h1 align="center">AETHERB0X</h1>
-<p align="center"><b>Rise of Empires · v0.6.0</b><br>Shape a river. Watch cities rise along its banks.</p>
+<p align="center"><b>Living History · v0.5.0 available now</b><br>Shape a river. Watch cities rise along its banks.</p>
 <p align="center">
-  <a href="https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.6.0/AETHERB0X-v0.6.0-arm64.apk"><b>Download for Android · ARM64</b></a> &nbsp; · &nbsp;
-  <a href="https://github.com/ShamelesAbyss/AETHERB0X/releases/latest">Latest release</a> &nbsp; · &nbsp;
-  <a href="https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.6.0/AETHERB0X-v0.6.0-Player-Guide.html">Interactive player guide</a> &nbsp; · &nbsp;
-  <a href="apps/aetherbox/RELEASE_NOTES_v0.6.0.md">Release notes</a>
+  <a href="https://github.com/ShamelesAbyss/AETHERB0X/releases/latest"><b>Get Living History for Android</b></a> &nbsp; · &nbsp;
+  <a href="apps/aetherbox/RELEASE_NOTES_v0.5.0.md">Living History notes</a> &nbsp; · &nbsp;
+  <a href="apps/aetherbox/RELEASE_NOTES_v0.6.0.md">Rise of Empires notes</a>
 </p>
 
-## Four halls beside a river
+| Android version | Code | Status |
+| :--- | ---: | :--- |
+| [First Light](https://github.com/ShamelesAbyss/AETHERB0X/releases/tag/v0.4.0) | 5 | Published |
+| [Living History](apps/aetherbox/RELEASE_NOTES_v0.5.0.md) | 6 | [Published](https://github.com/ShamelesAbyss/AETHERB0X/releases/tag/v0.5.0) · [ARM64 APK](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.5.0/AETHERB0X-v0.5.0-arm64.apk) |
+| [Rise of Empires](apps/aetherbox/RELEASE_NOTES_v0.6.0.md) | 7 | Signed candidate · Long-world restoration work in progress |
+
+## In development · Rise of Empires
 
 <p align="center"><img src="docs/rise-of-empires/first-minute.png" width="100%" alt="The same river bend at ticks 0, 65, 248 and 464. Fields, houses and roads spread from the four founding halls."></p>
 
 At dawn, two workers carry timber back to Ashstead. Across the water, Willowwash builds its first house. The towns meet and trade. Then their claims overlap, and the ruler of Ashstead sends four of those residents to the border.
 
-In this Android 15 emulator recording, Ashstead grew from five people to 56 in a minute. A replay of the same world identified the residents and the reason for their march. The camera stayed still. No orders were issued after Play. [Watch the continuous Android recording](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.6.0/Android-gameplay.mp4) from the earlier development build `68c0846`. Look west of the river around 0:25. Timing and routes can differ in the release.
+In this Android 15 emulator recording, Ashstead grew from five people to 56 in a minute. A replay of the same world identified the residents and the reason for their march. The camera stayed still. No orders were issued after Play. The continuous recording used development build `68c0846`. Look west of the river around 0:25. Timing and routes can differ between builds.
 
 **Try it yourself.** Choose **Living World → Watershed**, seed **9181**, size **64 × 64**. Zoom twice and tap **Watch**, or hold **World** on a narrow screen. Press **Play** at 1×. Pause and tap the map once to leave Watch, then inspect a worker. Start again with **Peaceful councils** to see how trade changes when nobody can declare war.
 
@@ -31,13 +36,14 @@ Left is Android 15 with SwiftShader in a wide emulator window. Center and right 
 
 Town 49 brought five patrolling workers to the unfortified hall of Town 27. Only one local resident stood nearby. The hall submitted at tick 556. All 36 residents remained. These two desktop Vulkan frames use the same camera.
 
-[Try a saved world](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.6.0/Playable-worlds.zip) · [Open the screenshot gallery](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.6.0/Screenshots.zip) · [Watch the desktop film](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.6.0/Desktop-Vulkan.mp4) · [Read the test evidence](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.6.0/Qualification.zip)
 
 ## What to know before starting a long world
 
 The largest continuous map is 256 × 256. Living World saves replay from founding and have finite command and tick budgets. Restoring an older 30-minute world took nearly six minutes on a software-rendered emulator. Physical Fold performance, thermals and battery life remain unmeasured. [Read the limits and upgrade instructions](apps/aetherbox/RELEASE_NOTES_v0.6.0.md).
 
 ## Living History · 0.5.0
+
+[Read the game release notes](apps/aetherbox/RELEASE_NOTES_v0.5.0.md) · [Interactive guide](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.5.0/Living-History.html) · [Two playable worlds](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.5.0/Playable-worlds.zip) · [Android gameplay](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.5.0/Android-gameplay.mp4) · [Upgrade test](https://github.com/ShamelesAbyss/AETHERB0X/actions/runs/53123195750)
 
 At tick 679, Erik Slate founded Cairnreach. One tick later his sibling Krag welcomed Thorn into the family. Their stories started in the same valley. You can now trace the journey between them.
 
@@ -93,7 +99,6 @@ Want to build the first settlement yourself? Clear **First Light** in the new wo
 2. Before upgrading, export your favorite worlds and keep the original backups. Open the signed APK over the existing app. Android should offer an update. If Android reports a signature conflict, leave the existing installation intact.
 3. To try a demonstration save, extract the archive and use **World → Import world backup as new slot**, then **World → Load saved world**. Use v0.6.0 for the Rise of Empires demonstration worlds.
 
-[Release manifest](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.6.0/release-manifest.json) · [SHA-256 checksums](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.6.0/SHA256SUMS.txt) · [Verification evidence](https://github.com/ShamelesAbyss/AETHERB0X/releases/download/v0.6.0/Qualification.zip)
 
 The official Android application ID is `com.shamelessabyss.aetherbox`. The internal side-by-side test app has its own storage and signing key. Never uninstall the original game to resolve an installation problem.
 

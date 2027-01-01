@@ -481,6 +481,15 @@ public final class PlayerJourney extends Instrumentation {
     }
 
     private void unfolded() throws Exception {
+        // Check before touching the screen. A later layout can hide a cold
+        // start regression even when accessibility reports both labels.
+        Rect board=map(), play=bounds(node("=Play")), watch=bounds(node("=Watch"));
+        float density=getTargetContext().getResources().getDisplayMetrics().density;
+        int inset=Math.max(0,(board.width()-Math.round(512*density))/2);
+        check(play.left>=board.left+inset && watch.right<=board.right-inset
+                && play.right<watch.left && play.top==watch.top
+                && Math.min(play.width(),watch.width())>=Math.round(48*density),
+                "Clipped wide toolbar at launch "+play+" / "+watch+" in "+board);
         byte[] saved=saveBytes(9181);
         load("Watershed · 9181");
         inspectPixels(map());shot("wide-reopened");

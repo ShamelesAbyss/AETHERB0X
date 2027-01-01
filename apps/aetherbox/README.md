@@ -6,6 +6,12 @@ A standalone, original god-sandbox prototype on EIDOLITH v0.8.0 ETHELIA. This ch
 
 Shameless Abyss builds AETHERB0X on EIDOLITH. Start with Watershed 9181 at 64 × 64. Zoom in on the river and press Play in Watch mode. Follow a carrier to the storehouse, find a new colony or track an army to its destination. See the [release notes](RELEASE_NOTES_v0.6.0.md) for the save limits and upgrade instructions.
 
+## Living History · Android 0.5.0
+
+[Download build 6](https://github.com/ShamelesAbyss/AETHERB0X/releases/tag/v0.5.0) · [Read the release notes](RELEASE_NOTES_v0.5.0.md)
+
+Follow a family across two settlements, compare two versions of the same valley and recover its five stitches. The upgrade from First Light retained the exact saved journal at tick 28 in the Android 15 emulator. The new world reopened at tick 21 on the wide display. Export your favorite worlds before updating.
+
 ## First Light · Android 0.4.0
 
 Begin on Watershed seed 9181, press **Play** and use **Menu → Find & follow** to travel with a founder. Hold **World** for fullscreen observation. Visit **Menu → Chronicle** to see who arrived, which settlements grew and who ran out of food. Clear **First Light** in the new-world preview to begin with empty land.

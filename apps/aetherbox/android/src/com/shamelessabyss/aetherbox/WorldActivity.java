@@ -61,7 +61,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     private SurfaceView board;
     private LinearLayout rootLayout;
     private TextView status;
-    private Button play, studioPoseButton, watchPlay, watchNormal, watchSpeed;
+    private Button play, studioPoseButton, watch, watchPlay, watchNormal, watchSpeed;
     private TextView watchTick;
     private int displayedSpeed=-1;
     private LinearLayout simRow, studioRow, watchRow;
@@ -480,12 +480,7 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         atlas.setOnLongClickListener(v->{toggleObservation();return true;});
         button(simRow,"+","Zoom in",false,()->centerZoom(ZOOM_STEP));
         button(simRow,"Menu","Simulation and world tools menu",false,this::showMore);
-        final Button watch=button(simRow,"Watch","Watch the world fullscreen",false,this::toggleObservation);
-        simRow.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
-            // The World long press and the menus also work in narrow split screen.
-            float scale=Math.max(1f,getResources().getConfiguration().fontScale);
-            watch.setVisibility(r-l>=dp(336)*scale?android.view.View.VISIBLE:android.view.View.GONE);
-        });
+        watch=button(simRow,"Watch","Watch the world fullscreen",false,this::toggleObservation);
         watchRow=controlRail(root);
         watchRow.setVisibility(android.view.View.GONE);
         watchPlay=button(watchRow,"Play","Play simulation",true,this::togglePlayback);
@@ -544,13 +539,23 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
     }
 
     private LinearLayout controlRail(LinearLayout root) {
-        final LinearLayout rail=new LinearLayout(this);
+        // Weighted children must be measured inside their final insets on the
+        // first pass. Padding added after layout clips Play and Watch on tablets.
+        final LinearLayout rail=new LinearLayout(this){
+            @Override protected void onMeasure(int widthSpec,int heightSpec){
+                int width=MeasureSpec.getSize(widthSpec);
+                int side=Math.max(dp(4),(width-dp(512))/2);
+                if(side!=getPaddingLeft())setPadding(side,dp(2),side,dp(2));
+                if(this==simRow&&watch!=null){
+                    // The World long press remains available in narrow split screen.
+                    float scale=Math.max(1f,getResources().getConfiguration().fontScale);
+                    int visibility=width>=dp(336)*scale?VISIBLE:GONE;
+                    if(watch.getVisibility()!=visibility)watch.setVisibility(visibility);
+                }
+                super.onMeasure(widthSpec,heightSpec);
+            }
+        };
         rail.setGravity(Gravity.CENTER_VERTICAL);
-        rail.setPadding(dp(4),dp(2),dp(4),dp(2));
-        rail.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
-            int side=Math.max(dp(4),(r-l-dp(512))/2);
-            if(side!=v.getPaddingLeft())v.setPadding(side,dp(2),side,dp(2));
-        });
         rail.setBackgroundColor(SHELL);
         root.addView(rail,new LinearLayout.LayoutParams(-1,-2));
         return rail;
