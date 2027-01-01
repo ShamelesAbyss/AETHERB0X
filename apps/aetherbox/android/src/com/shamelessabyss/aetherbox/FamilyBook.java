@@ -13,20 +13,21 @@ import java.util.List;
 /** A single native snapshot of First Light households. Never read from a file. */
 final class FamilyBook {
     static final class Person {
-        final int id, entered, lost, generation, originId;
+        final int id, entered, lost, generation, originId, homeId;
         final String name, origin, home;
         final boolean born, leader;
         final Person guardian;
         final List<Person> children = new ArrayList<>();
         int descendants, livingDescendants;
 
-        Person(int id, Person guardian, String name, int originId, String origin, String home,
+        Person(int id, Person guardian, String name, int originId, String origin, int homeId, String home,
                int entered, int lost, boolean born, boolean leader) {
             this.id = id;
             this.guardian = guardian;
             this.name = name;
             this.originId = originId;
             this.origin = origin;
+            this.homeId = homeId;
             this.home = home;
             this.entered = entered;
             this.lost = lost;
@@ -185,7 +186,7 @@ final class FamilyBook {
                 Person guardian = byId.get(parent);
                 if (parent != 0 && (!born || guardian == null || guardian.entered > entered
                         || (guardian.lost != 0 && guardian.lost < entered))) return null;
-                Person p = new Person(id, guardian, names[name], origin, towns[origin], towns[home],
+                Person p = new Person(id, guardian, names[name], origin, towns[origin], home, towns[home],
                         entered, lost, born, leader);
                 people.add(p);
                 byId.put(id, p);
