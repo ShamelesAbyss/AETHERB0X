@@ -20,6 +20,8 @@ use eidolith_prometheus::{
     png::ImageRgba,
 };
 
+mod shoal;
+
 pub const INNER: usize = 32;
 pub const GUTTER: usize = 2;
 const CORE_COLUMNS: usize = 6;
@@ -2104,7 +2106,11 @@ fn living_organism(key: StudioFrame, seed: u64) -> ImageRgba {
     let rest_sdf = build(CreatureClip::Idle, 0, 0);
     let (eye, target, span) = rest_sdf.auto_camera(0.36);
     let sdf = build(clip, sample, phase);
-    frame(bake_creature_ortho(&sdf, &cfg(eye, target, span * 1.08), &pal).sprite)
+    let mut sprite = frame(bake_creature_ortho(&sdf, &cfg(eye, target, span * 1.08), &pal).sprite);
+    if family == 1 {
+        shoal::illuminate(&mut sprite, seed, young_or_elder);
+    }
+    sprite
 }
 
 /// Bake a representative using the exact live species factory and biome
