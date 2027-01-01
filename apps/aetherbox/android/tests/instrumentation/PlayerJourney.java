@@ -187,7 +187,11 @@ public final class PlayerJourney extends Instrumentation {
                     k==15?MotionEvent.ACTION_UP:MotionEvent.ACTION_MOVE;
             send(MotionEvent.obtain(down,now(),code,(k==0||k==15)?1:2,properties,coords,
                     0,0,1,1,0,0,InputDevice.SOURCE_TOUCHSCREEN,0));
-            waitMs(35);
+            // Leave multiple presentation intervals between changes in
+            // span. Slow guests can otherwise batch all moves into the
+            // detector's initial threshold crossing and lose the zoom.
+            if (code == MotionEvent.ACTION_MOVE) waitForIdleSync();
+            waitMs(110);
         }
         waitMs(760);
     }
