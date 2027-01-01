@@ -46,7 +46,7 @@ jobs:
           bash build-host.sh "$RUNNER_TEMP/player"
           apk="$RUNNER_TEMP/player/aetherbox-host-unsigned-static.apk"
           "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging "$apk" > "$RUNNER_TEMP/identity"
-          grep -F "package: name='com.shamelessabyss.aetherbox' versionCode='9' versionName='0.8.0'" "$RUNNER_TEMP/identity"
+          grep -F "package: name='com.shamelessabyss.aetherbox' versionCode='10' versionName='0.9.0'" "$RUNNER_TEMP/identity"
           grep -Fx "native-code: 'arm64-v8a'" "$RUNNER_TEMP/identity" || grep -E "^native-code: 'arm64-v8a'[[:space:]]*$" "$RUNNER_TEMP/identity"
           testdir="$RUNNER_TEMP/player/classes"
           jvm_cp="$testdir:$ANDROID_HOME/platforms/android-35/android.jar"
@@ -78,7 +78,7 @@ jobs:
       ANDROID_BUILD_TOOLS: '35.0.0'
       ANDROID_ABI: x86_64
       ANDROID_STATIC_PACKAGE_CHECK: '1'
-      BASELINE: 862c8f57848772b2709945793cc519f623bc3754
+      BASELINE: 759e3a023deab0ccf7d36a97e05ba4529e799cc1
       APP: apps/aetherbox/android
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -114,21 +114,21 @@ jobs:
           sudo apt-get install -y acl ffmpeg
           mkdir -p "$RUNNER_TEMP/evidence"
           git log -1 --format='%H %T %P' >"$RUNNER_TEMP/evidence/source.txt"
-          # Require the exact published Pandæmonium tag and its full ancestry.
-          test "$(git rev-parse 'refs/tags/v0.7.0^{commit}')" = "$BASELINE"
-          test "$(git rev-parse "$BASELINE^")" = "19c664bc5aeb8e4843f07965e0b57a27615b395f"
+          # Resolve the published Dominion tag in the fresh hosted checkout only.
+          test "$(git rev-parse 'refs/tags/v0.8.0^{commit}')" = "$BASELINE"
+          test "$(git rev-parse "$BASELINE^")" = "9b5e0881ae14e973e3945e727a4de6550af04f79"
           git merge-base --is-ancestor "$BASELINE" HEAD
           git log -1 --format='%H %T %P' "$BASELINE" >>"$RUNNER_TEMP/evidence/source.txt"
           rustc -vV >>"$RUNNER_TEMP/evidence/source.txt"
           echo "Emulator NDK $guest_ndk" >>"$RUNNER_TEMP/evidence/source.txt"
-      - name: Build published v0.7.0 player for the emulator
+      - name: Build the published Dominion v0.8.0 player for the emulator
         run: |
           set -euo pipefail
           export ANDROID_SDK_ROOT="$ANDROID_HOME"
           previous="$RUNNER_TEMP/released-source"
           mkdir -p "$previous"
           git archive "$BASELINE" | tar -x -C "$previous"
-          # Pandæmonium already supports ANDROID_ABI=x86_64. Only the runner
+          # Dominion already supports ANDROID_ABI=x86_64. Only the runner
           # toolchain path needs adapting in the disposable archive.
           driver="$previous/$APP/build-host.sh"
           sed -i "s|/ndk/27.2.12479018/|/ndk/$GUEST_NDK_REV/|g" "$driver"
@@ -148,11 +148,11 @@ jobs:
           apk=aetherbox-host-unsigned-static.apk
           # Preserve the historical 4→5 QA script. Apply only the version
           # assertions for this pair in the temporary emulator workspace.
-          pair="$RUNNER_TEMP/tests/upgrade-8-to-9.sh"
-          sed -e 's/ baseline 4$/ baseline 8/' -e 's/ candidate 5$/ candidate 9/' \
+          pair="$RUNNER_TEMP/tests/upgrade-9-to-10.sh"
+          sed -e 's/ baseline 4$/ baseline 9/' -e 's/ candidate 5$/ candidate 10/' \
             "$instr/sign-upgrade.sh" >"$pair"
-          grep -Fx 'sign_test "$baseline" baseline 8' "$pair"
-          grep -Fx 'sign_test "$candidate" candidate 9' "$pair"
+          grep -Fx 'sign_test "$baseline" baseline 9' "$pair"
+          grep -Fx 'sign_test "$candidate" candidate 10' "$pair"
           bash "$pair" "$RUNNER_TEMP/baseline/$apk" "$RUNNER_TEMP/candidate/$apk" "$RUNNER_TEMP/tests"
       - name: Grant only this runner user access to KVM
         run: |

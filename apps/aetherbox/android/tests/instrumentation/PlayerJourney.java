@@ -55,9 +55,10 @@ public final class PlayerJourney extends Instrumentation {
             check(APP.equals(getTargetContext().getPackageName()), "Unexpected target");
             android.content.pm.PackageInfo info = getTargetContext().getPackageManager().getPackageInfo(APP, 0);
             boolean prior = "baseline".equals(phase);
-            check(info.versionCode == (prior ? 8 : 9)
-                    && (prior ? "0.7.0" : "0.8.0").equals(info.versionName),
+            check(info.versionCode == (prior ? 9 : 10)
+                    && (prior ? "0.8.0" : "0.9.0").equals(info.versionName),
                     "Wrong build " + info.versionName + " (" + info.versionCode + ")");
+            results.putString("player",info.versionName+" ("+info.versionCode+")");
             ui = getUiAutomation();
             // UiAutomation requests even hidden/unimportant descendants by default.
             // Match the public accessibility tree a player actually navigates.
@@ -398,7 +399,9 @@ public final class PlayerJourney extends Instrumentation {
             if(b.getLong(4)!=seed)continue;
             check(found==null,"Ambiguous test slot");
             boolean frontier=seed==FORGE_SEED || seed==9181 || seed==584;
-            int rules=seed==FORGE_SEED?0xa1:seed==9181?0xe1:seed==584?0x81:1;
+            // Dominion's Watershed picker and Worldforge both default to
+            // Independent. The historical Everbloom valley also has peace.
+            int rules=seed==9181?0xe1:frontier?0xa1:1;
             check(b.getInt(0)==(frontier?0x464a4241:0x384a4241)
                     &&(bytes[15]&255)==rules,"Wrong rules for seed "+seed+": "+(bytes[15]&255));
             check(b.getShort(12)==64,"Unexpected world side");
@@ -413,6 +416,7 @@ public final class PlayerJourney extends Instrumentation {
             if(seed==584) {
                 check(bytes[14]==6 && tick==8,"Expected the original Watershed 584 at tick eight");
             }
+            if(seed==7433)check(bytes[14]==3,"Expected Three Hearths on Box World");
             if(seed==FORGE_SEED) {
                 check(bytes[14]==7,"Expected Shattered Seas");
                 if(phase.startsWith("checkpoint-")){
@@ -584,12 +588,13 @@ public final class PlayerJourney extends Instrumentation {
         play();save();
         results.putString("legacy",digest(saveBytes(7433)));
         shot("baseline-saved");
-        // The previous APK alone still has these legacy creation routes.
+        // Dominion defaults to an Independent Living World on Watershed.
+        // Keep its actual picker defaults and verify them in the saved ABJF.
         press("World");press("New world");
         expect("Watershed terrain, 64 tiles across");
         setSeed("9181","584");waitMs(650);
         expect("Watershed terrain, 64 tiles across");
-        press("Create");expect("Seed 584");ready();
+        press("Create");expect("Watershed · 64 × 64 · Seed 584");ready();
         for(int step=0;step<8;step++){
             press("Menu");press("Step one tick");
         }

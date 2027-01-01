@@ -15,6 +15,8 @@ bash "$here/run-phase.sh" baseline "$out"
 # Deliberately keep the package and all app data.
 on_avd install -r "$tests/candidate.apk"
 bash "$here/run-phase.sh" upgrade "$out"
+grep -Fxq 'INSTRUMENTATION_RESULT: player=0.8.0 (9)' "$out/baseline.txt"
+grep -Fxq 'INSTRUMENTATION_RESULT: player=0.9.0 (10)' "$out/upgrade.txt"
 before="$(sed -n 's/^INSTRUMENTATION_RESULT: legacy=//p' "$out/baseline.txt")"
 after="$(sed -n 's/^INSTRUMENTATION_RESULT: legacy=//p' "$out/upgrade.txt")"
 [[ "$before" =~ ^[0-9a-f]{64}$ && "$before" == "$after" ]]
@@ -24,7 +26,8 @@ for field in frontier frontier_tick frontier_census; do
   after="$(sed -n "s/^INSTRUMENTATION_RESULT: $field=//p" "$out/upgrade.txt")"
   [[ -n "$before" && "$before" == "$after" ]]
   case "$field" in
-    frontier) [[ "$before" =~ ^[0-9a-f]{64}$ ]] ;;
+    # Exact 64 × 64 Independent Watershed produced by Dominion at tick 8.
+    frontier) [[ "$before" == 2ac38752f7ec4fb0d817defc3e08c17b4fe01e14f2a0b13b3b56d0deebc1fdc6 ]] ;;
     frontier_tick) [[ "$before" == 8 ]] ;;
     frontier_census) [[ "$before" == "tick=8 people="* ]] ;;
   esac
