@@ -11,6 +11,7 @@
 
 extern "C" {
 struct AppWorld;
+bool ab_android_preview(uint64_t,uint32_t,uint32_t,uint32_t*,size_t);
 AppWorld* ab_android_create(uint64_t seed,uint32_t preset,bool ecology);
 AppWorld* ab_android_create_sized(uint64_t seed,uint32_t preset,bool ecology,uint32_t side);
 bool ab_android_score_observe(AppWorld*,uint64_t);
@@ -92,6 +93,18 @@ std::vector<uint8_t> exactJournal(AppWorld* world) {
     return bytes;
 }
 #define APP(name) Java_com_shamelessabyss_aetherbox_WorldActivity_##name
+}
+
+extern "C" JNIEXPORT jintArray JNICALL APP(terrainPreview)(JNIEnv* env,jclass,jlong seed,jint index,jint side) {
+    if(index<0 || index>6 || (side!=64 && side!=96 && side!=128))return nullptr;
+    try {
+        std::vector<uint32_t> pixels(side*side);
+        if(!ab_android_preview(static_cast<uint64_t>(seed),index,side,pixels.data(),pixels.size()))return nullptr;
+        auto out=env->NewIntArray(side*side);
+        if(!out)return nullptr;
+        env->SetIntArrayRegion(out,0,side*side,reinterpret_cast<const jint*>(pixels.data()));
+        return env->ExceptionCheck()?nullptr:out;
+    } catch (...) {return nullptr;}
 }
 
 extern "C" JNIEXPORT jlong JNICALL APP(create)(JNIEnv*,jclass,jlong seed,jint preset) {
@@ -359,7 +372,7 @@ extern "C" JNIEXPORT jintArray JNICALL APP(rehearse)(JNIEnv* env,jclass) {
 
 extern "C" JNIEXPORT jbyteArray JNICALL APP(prepareExport)(JNIEnv* env,jclass,jlong key,jint kind) {
     auto* h=host(key);
-    if(!h||kind<0||kind==3||kind>5)return nullptr;
+    if(!h||kind<0||kind==3||kind>8)return nullptr;
     if(kind>=4&&(!h->playing||!h->surface||h->gallery_pose>=0||h->fallback_renderer))return nullptr;
     try {
         const size_t n=ab_android_prepare_export(h->world,static_cast<uint32_t>(kind));

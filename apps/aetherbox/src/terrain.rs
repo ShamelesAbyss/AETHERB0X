@@ -2,6 +2,8 @@
 //! EIDOLITH Cosmogenesis descriptor fingerprint and integer lattice sampler;
 //! the original engine WorldPlan is side-view and is not used as a map grid.
 
+mod watershed;
+
 use eidolith::{
     entropy::{EntropyCell, EntropyMaterial},
     genesis::Size,
@@ -19,6 +21,7 @@ pub enum Preset {
     BoxWorld,
     Wasteland,
     Custom,
+    Watershed,
 }
 
 impl Preset {
@@ -31,6 +34,7 @@ impl Preset {
             Self::BoxWorld => 4,
             Self::Wasteland => 5,
             Self::Custom => 6,
+            Self::Watershed => 7,
         }
     }
 }
@@ -70,6 +74,9 @@ pub fn build(seed: u64, preset: Preset, side: u16) -> Vec<EntropyCell> {
     let descriptor = WorldDescriptor::new(Size::Tiny, seed as i64, ModifierFlags::NONE);
     let fp = descriptor.fingerprint();
     let domain = preset.domain();
+    if preset == Preset::Watershed {
+        return watershed::build(fp, side as usize);
+    }
     let islands = archipelago(fp);
     let shape = hash_domain(fp, DOMAIN_PROVINCES, domain, 0, 0, 0);
     let major_dx = (shape & 127) as i32 - 63;
@@ -121,6 +128,7 @@ pub fn build(seed: u64, preset: Preset, side: u16) -> Vec<EntropyCell> {
                 }
                 Preset::Wasteland => 62 + broad / 38 + fine / 51 - r2 / 26000,
                 Preset::Custom => 95 - r2 / 9400 + broad / 54 + fine / 115,
+                Preset::Watershed => unreachable!("whole-map drainage is generated first"),
             }
             .clamp(-360, 440);
             let water = if elevation < 0 && preset != Preset::Wasteland {

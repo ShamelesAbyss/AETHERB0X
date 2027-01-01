@@ -191,6 +191,9 @@ fn reopen_profile(
         sounds: p.sound_events().iter().copied().collect(),
         next_sound_id: p.next_sound_id(),
         civilizations: core.capsule.civic,
+        // A private staged checkpoint lacks the prior ABJ command stream.
+        // Its narrative can begin only at the observed tick.
+        annals: crate::chronicle::Annals::staged(),
         previous_animals: BTreeMap::new(),
         previous_exotics: BTreeMap::new(),
         previous_boats: BTreeMap::new(),

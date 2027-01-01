@@ -6,6 +6,9 @@ use crate::view::{build_frame, Camera, MAX_FRAME_QUADS};
 use eidolith::entropy::EntropyCell;
 use eidolith::lumen_aion::LumenQuadInstance;
 
+mod ocean;
+pub(crate) use ocean::Tide;
+
 pub const STUDIO_TEXTURE_SELECTOR: u32 = 2;
 const AXIS_BUDGET: u16 = 120;
 const OVERLAY_QUOTA: usize = 512;
@@ -179,6 +182,27 @@ impl TerrainGrid {
 fn dry(c: EntropyCell) -> bool {
     c.water_mu == 0 && c.lava_mu == 0 && c.ice_mu == 0 && !c.burning
 }
+
+// A high ridge can be glaciated on one side and bare on the other. Calculate
+// its normals across both materials, with open water excluded. Keep tall
+// spires above the ordinary terrain's 500 cm shading clamp.
+fn alpine_light(g: &TerrainGrid, x: u16, y: u16, c: EntropyCell) -> [f32; 4] {
+    let here = c.elevation_cm.min(1400) as f32;
+    let height = |dx, dy| {
+        g.at(x, y, dx, dy)
+            .filter(|&(_, _, p)| p.water_mu == 0 && p.lava_mu == 0)
+            .map_or(here, |(_, _, p)| p.elevation_cm.clamp(-500, 1400) as f32)
+    };
+    let (w, e, n, s) = (height(-1, 0), height(1, 0), height(0, -1), height(0, 1));
+    let east = (e - w) + (height(2, 0) - height(-2, 0)) * 0.35;
+    let south = (s - n) + (height(0, 2) - height(0, -2)) * 0.35;
+    let slope = (east * 0.9 + south * 0.68) / f32::from(g.stride);
+    let ridge = (here - (w + e + n + s) * 0.25).clamp(-90., 90.) / 90.;
+    let light = (0.56 + 0.47 * slope / (65. + slope.abs()) + 0.23 * ridge).clamp(0., 1.);
+    // Slate shadows under cool skylight, cream highlights on the sunward face.
+    [0.36 + 0.64 * light, 0.48 + 0.51 * light, 0.69 + 0.26 * light, 1.]
+}
+
 fn art_shade(g: &TerrainGrid, x: u16, y: u16, c: EntropyCell) -> [f32; 4] {
     if c.lava_mu > 0 {
         return [1., 0.92, 0.84, 1.];
@@ -186,13 +210,16 @@ fn art_shade(g: &TerrainGrid, x: u16, y: u16, c: EntropyCell) -> [f32; 4] {
     if c.burning && c.water_mu == 0 {
         return [1., 0.73, 0.55, 1.];
     }
+    if c.elevation_cm >= 160 && c.water_mu == 0
+        && (c.ice_mu != 0 || c.material.is_foundation() || c.temp_d10 < -15)
+    {
+        return alpine_light(g, x, y, c);
+    }
     if c.ice_mu > 0 {
         return [0.83, 0.92, 0.98, 1.];
     }
     if c.water_mu > 0 {
-        // Keep hydraulic depth truthful: no terrain hillshade on the water surface.
-        let deep = (c.water_mu.min(900) as f32 / 900.).sqrt();
-        return [0.92 - 0.16 * deep, 0.98 - 0.11 * deep, 1. - 0.06 * deep, 1.];
+        return ocean::water_light(c);
     }
     let here = c.elevation_cm.clamp(-500, 500) as f32;
     let h = |dx, dy| {
@@ -211,12 +238,17 @@ fn art_shade(g: &TerrainGrid, x: u16, y: u16, c: EntropyCell) -> [f32; 4] {
     let cavity = (((w + e + n + s) * 0.25 - here) / span * 0.036).clamp(0., 0.10);
     let altitude = (here * 0.00031).clamp(-0.04, 0.09);
     let moisture = (f32::from(c.soil_moisture_mu.min(850)) / 850.).clamp(0., 1.);
-    let q = (0.86 + grade + altitude - cavity).clamp(0.58, 1.0);
-    // Muted cool moisture and warmer dry ground, preserving material pigment.
+    let q = (0.87 + grade + altitude - cavity).clamp(0.58, 1.0);
+    // A warmer fringe in sun-baked meadows; cool skylight on shaded slopes.
+    let grass = if c.vegetation_mu > 0 && c.vegetation_mu <= 450 {
+        (1.0 - f32::from(c.vegetation_mu) / 450.0) * 0.32
+    } else {
+        0.
+    };
     [
-        q * (0.98 - 0.11 * moisture),
-        q * (0.95 + 0.05 * moisture),
-        q * (0.86 + 0.14 * moisture),
+        (q * (1.0 - 0.18 * moisture + grass)).min(1.),
+        q * (0.93 + 0.07 * moisture - 0.4 * grass),
+        (q * (0.84 + 0.16 * moisture - grass) + 0.32 * (1.0 - q)).min(1.),
         1.,
     ]
 }
@@ -382,6 +414,7 @@ pub fn build_studio_frame(
         pane,
         studio,
         GroundDetail {
+            tide: None,
             relief: true,
             paths: None,
             bridges: &[],
@@ -392,6 +425,7 @@ pub fn build_studio_frame(
 }
 
 pub(crate) struct GroundDetail<'a> {
+    pub tide: Option<Tide>,
     pub relief: bool,
     pub paths: Option<&'a crate::road_traffic::RoadTraffic>,
     pub bridges: &'a [crate::footbridge_art::BridgeVisual],
@@ -434,6 +468,17 @@ pub(crate) fn build_studio_frame_with_relief(
     let mut ground = Vec::new();
     let mut flora = Vec::new();
     let mut silt = Vec::new();
+    let mut marine = Vec::new();
+    // Sample across the entire visible forest instead of spending all of
+    // the foliage budget along the north edge on large or lush worlds.
+    let wooded = |c: &EntropyCell| c.vegetation_mu >= 440 && !c.burning
+        && StudioFrame::terrain(c) == StudioFrame::Woodland;
+    let tree_odds = if pitch >= MIN_SPRITE_PITCH && stride == 1 {
+        let count = grid.cells.iter().flatten().filter(|c| wooded(c)).count();
+        ((FLORA_QUOTA * 7 / 8) * 65536 / count.max(1)).min(if pitch >= 24.0 { 31_000 } else { 19_000 })
+    } else {
+        0
+    };
     for y in aligned(top, bottom) {
         for x in aligned(left, right) {
             let Some(c) = grid.get(x, y) else {
@@ -450,11 +495,20 @@ pub(crate) fn build_studio_frame_with_relief(
             }
             let key = StudioFrame::terrain(&c);
             let color = art_shade(&grid, x, y, c);
-            let top_color = terrain_gradient(&grid, x, y, c, color, -1);
-            let bottom_color = terrain_gradient(&grid, x, y, c, color, 1);
+            let mut top_color = terrain_gradient(&grid, x, y, c, color, -1);
+            let mut bottom_color = terrain_gradient(&grid, x, y, c, color, 1);
+            let mut uv = terrain_uv(atlas, key, x, y);
+            if let Some(tide) = detail.tide {
+                if matches!(key, StudioFrame::DeepWater | StudioFrame::Shallows) && !c.burning {
+                    tide.refract([x, y], stride, &mut uv, &mut top_color, &mut bottom_color);
+                    if stride == 1 && detail.relief && pitch >= 9.0 && c.water_mu >= 32 {
+                        tide.details([x, y], c, bounds, pane, &mut marine);
+                    }
+                }
+            }
             if let Some(mut q) = (Drawing {
                 bounds,
-                uv: terrain_uv(atlas, key, x, y),
+                uv,
                 color: top_color,
             })
             .clipped(pane)
@@ -474,31 +528,29 @@ pub(crate) fn build_studio_frame_with_relief(
                     return ground;
                 }
             }
-            if pitch >= MIN_SPRITE_PITCH
-                && stride == 1
-                && flora.len() < FLORA_QUOTA
-                && key == StudioFrame::Woodland
-                && c.vegetation_mu >= 440
-                && !c.burning
-            {
+            if tree_odds > 0 && flora.len() < FLORA_QUOTA && wooded(&c) {
                 let h = (u32::from(x).wrapping_mul(0x9e37_79b1)
                     ^ u32::from(y).wrapping_mul(0x85eb_ca77))
                 .wrapping_mul(0xc2b2_ae35);
-                if (h >> 15) % 9 == 0 {
-                    let tree = if c.temp_d10 < 35 {
+                if ((h >> 16) as usize) < tree_odds {
+                    let tree = if c.temp_d10 < 35 || (c.elevation_cm > 110 && h & 3 == 0) {
                         StudioFrame::Spire
-                    } else if c.soil_moisture_mu > 520 {
+                    } else if c.soil_moisture_mu > 520 && (h >> 4) & 3 != 0 {
                         StudioFrame::Willow
                     } else {
                         StudioFrame::Oak
                     };
+                    let drift = detail.tide.map_or(0., |t| t.wind(x, y));
                     let o = StudioOverlay {
                         frame: tree,
                         motion: None,
                         moving: false,
                         phase: 0,
-                        feet: [f32::from(x) + 0.5, f32::from(y) + 0.72],
-                        size_tiles: 1.32,
+                        feet: [
+                            f32::from(x) + 0.32 + ((h >> 6) & 15) as f32 * 0.024,
+                            f32::from(y) + 0.59 + ((h >> 12) & 15) as f32 * 0.022,
+                        ],
+                        size_tiles: 1.33 + 0.027 * (h & 15) as f32 + drift,
                         facing_left: h & 1 == 1,
                         tint: color,
                         stable_id: (1u64 << 63) | (u64::from(y) << 16) | u64::from(x),
@@ -512,6 +564,8 @@ pub(crate) fn build_studio_frame_with_relief(
     }
     silt.truncate((MAX_FRAME_QUADS - OVERLAY_QUOTA).saturating_sub(ground.len()));
     ground.extend(silt);
+    marine.truncate((MAX_FRAME_QUADS - OVERLAY_QUOTA - 512).saturating_sub(ground.len()));
+    ground.extend(marine);
     if detail.relief {
         crate::relief_shading::append(
             side,
@@ -559,8 +613,38 @@ pub(crate) fn build_studio_frame_with_relief(
         }
     }
     let left = OVERLAY_QUOTA - sprites.len();
-    sprites.extend(flora.into_iter().take(left));
+    flora.truncate(left);
+    flora.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     sprites.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    // Flatten the actual atlas silhouette about its foot, retaining the
+    // clipped UV span. Shadows only consume spare sprite slots. In particular
+    // a crowded settlement can never discard a person to admit a shadow.
+    if detail.relief && detail.tide.is_some() && pitch >= 15.0 {
+        let mut budget = (left - flora.len()).min(160);
+        for &(feet, id, q) in sprites.iter().chain(&flora) {
+            if budget == 0 {
+                break;
+            }
+            let (reach, offset, alpha) = match id >> 60 {
+                2 => (0.25, 0.14, 0.39), // settlement
+                3 => (0.32, 0.045, 0.40), // inhabitant
+                8 => (0.30, 0.13, 0.35), // tree
+                _ => continue,
+            };
+            let d = offset * pitch;
+            let shadow = Drawing {
+                bounds: [q.x0+d, feet+(feet-q.y1)*reach, q.x1+d, feet+(feet-q.y0)*reach],
+                uv: [q.u0,q.v1,q.u1,q.v0],
+                color: [0.035,0.08,0.16,alpha],
+            };
+            if let Some(s) = shadow.clipped(pane) {
+                ground.push(s);
+                budget -= 1;
+            }
+        }
+    }
+    // Keep the interactive inhabitants readable even at the foot of a canopy.
+    ground.extend(flora.into_iter().map(|(_, _, q)| q));
     ground.extend(sprites.into_iter().map(|(_, _, q)| q));
     ground
 }
@@ -568,6 +652,21 @@ pub(crate) fn build_studio_frame_with_relief(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_glaciated_alpine_ridge_has_two_faces_without_extra_packets() {
+        let mut source = |x: u16, _: u16| Some(EntropyCell {
+            material: eidolith::entropy::EntropyMaterial::Stone,
+            elevation_cm: 1000 - 180 * i32::from(x.abs_diff(3)),
+            ice_mu: 60,
+            ..EntropyCell::default()
+        });
+        let grid = TerrainGrid::new(7, 1, [0, 0, 7, 7], &mut source);
+        let tint = |x| art_shade(&grid, x, 3, grid.get(x, 3).unwrap());
+        let (sun, shade) = (tint(2), tint(4));
+        assert!(sun[0] > shade[0] + 0.35 && shade[2] > shade[0]);
+        assert!(sun.into_iter().chain(shade).all(|v| (0.0..=1.).contains(&v)));
+    }
     #[test]
     fn window_clip_preserves_texel_position_and_reversed_u() {
         let a = Drawing {
@@ -700,6 +799,7 @@ mod native_silt_bank_tests {
                 pane,
                 Some(&atlas),
                 GroundDetail {
+                    tide: None,
                     relief: enabled,
                     paths: None,
                     bridges: &[],

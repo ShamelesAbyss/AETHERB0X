@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Omnigenesis" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#101D22</item>
+        <item name="android:colorAccent">#9CDDC5</item>
+        <item name="android:colorBackground">#182A30</item>
+        <item name="android:alertDialogTheme">@style/OmnigenesisDialog</item>
+    </style>
+    <style name="OmnigenesisDialog" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#9CDDC5</item>
+        <item name="android:textColorPrimary">#F7E8CF</item>
+        <item name="android:textColorSecondary">#ACCEC8</item>
+        <item name="android:colorBackground">#15272C</item>
+        <item name="android:windowBackground">@drawable/dialog_window</item>
+    </style>
+</resources>

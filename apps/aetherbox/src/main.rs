@@ -75,6 +75,7 @@ fn parse_preset(raw: &OsString) -> Result<Preset, Box<dyn Error>> {
         Some("box") => Preset::BoxWorld,
         Some("wasteland") => Preset::Wasteland,
         Some("custom") => Preset::Custom,
+        Some("watershed") => Preset::Watershed,
         _ => return Err("unknown preset".into()),
     })
 }

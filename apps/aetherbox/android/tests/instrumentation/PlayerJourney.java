@@ -1,0 +1,384 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.shamelessabyss.aetherbox.tests;
+
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.app.UiAutomation;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Rect;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.SystemClock;
+import android.view.InputDevice;
+import android.view.MotionEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+
+import java.io.File;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.file.Files;
+import java.security.MessageDigest;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.zip.CRC32;
+
+/**
+ * Platform-only connected tests. No AndroidX, test build type, reflection,
+ * production entry point, direct JNI calls or modifications to saved games.
+ * All mutations run via user-visible controls. The app's own journal is a
+ * second, read-only witness for changes made through the Vulkan SurfaceView.
+ */
+public final class PlayerJourney extends Instrumentation {
+    private static final String APP = "com.shamelessabyss.aetherbox";
+    private String phase, stage;
+    private UiAutomation ui;
+    private final Bundle results = new Bundle();
+
+    @Override public void onCreate(Bundle arguments) {
+        super.onCreate(arguments);
+        phase = arguments.getString("phase", "");
+        start();
+    }
+
+    @Override public void onStart() {
+        try {
+            check(Build.HARDWARE.contains("ranchu") || Build.HARDWARE.contains("goldfish"),
+                    "Requires a disposable Android emulator");
+            stage = "launch";
+            check(APP.equals(getTargetContext().getPackageName()), "Unexpected target");
+            int version = getTargetContext().getPackageManager().getPackageInfo(APP, 0).versionCode;
+            check(version == ("baseline".equals(phase) ? 4 : 5), "Wrong build " + version);
+            ui = getUiAutomation();
+            Intent intent = new Intent(Intent.ACTION_MAIN).setClassName(APP, APP + ".WorldActivity")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            Activity screen = startActivitySync(intent);
+            check(screen != null, "No activity");
+            ready();
+            switch (phase) {
+                case "baseline": baseline(); break;
+                case "upgrade": upgrade(); break;
+                case "journey": journey(); break;
+                case "unfolded": unfolded(); break;
+                default: throw new AssertionError("Unknown phase " + phase);
+            }
+            results.putString("result", "OMNI_PASS " + phase);
+            finish(Activity.RESULT_OK, results);
+        } catch (Throwable t) {
+            results.putString("failure", "OMNI_FAIL " + phase + " at " + stage + " " + t);
+            results.putString("stack", android.util.Log.getStackTraceString(t));
+            finish(Activity.RESULT_CANCELED, results);
+        }
+    }
+
+    private static void check(boolean ok, String why) {
+        if (!ok) throw new AssertionError(why);
+    }
+    private static void waitMs(long ms) { SystemClock.sleep(ms); }
+    private static long now() { return SystemClock.uptimeMillis(); }
+    private static String s(CharSequence text) { return text == null ? "" : text.toString(); }
+
+    // Find visible, user-facing labels in the active window only. '+' prefix
+    // denotes substring matching, '=' denotes exact (case-insensitive) text.
+    private AccessibilityNodeInfo scan(AccessibilityNodeInfo n, String query) {
+        if (n == null) return null;
+        String text = s(n.getText()), desc = s(n.getContentDescription());
+        String label = query.substring(1);
+        if (n.isVisibleToUser() && (query.charAt(0) == '='
+                ? label.equalsIgnoreCase(text) || label.equalsIgnoreCase(desc)
+                : text.contains(label) || desc.contains(label))) return n;
+        for (int i = 0; i < n.getChildCount(); i++) {
+            AccessibilityNodeInfo match = scan(n.getChild(i), query);
+            if (match != null) return match;
+        }
+        return null;
+    }
+    private AccessibilityNodeInfo node(String query) {
+        stage = "waiting for " + query;
+        long deadline = now() + 45_000;
+        boolean scrolled = false;
+        do {
+            AccessibilityNodeInfo root = ui.getRootInActiveWindow();
+            AccessibilityNodeInfo match = scan(root, query);
+            if (match != null) return match;
+            if (!scrolled && now() > deadline - 43_000 && root != null) {
+                scrolled = scrollList(root);
+            }
+            waitMs(140);
+        } while (now() < deadline);
+        throw new AssertionError("Missing control or status " + query);
+    }
+    private boolean scrollList(AccessibilityNodeInfo n) {
+        if (n == null) return false;
+        if (n.isScrollable() && s(n.getClassName()).contains("ListView")
+                && n.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) return true;
+        for (int i=0;i<n.getChildCount();i++) if (scrollList(n.getChild(i))) return true;
+        return false;
+    }
+    private void click(AccessibilityNodeInfo n) {
+        Rect r = bounds(n);
+        // Go through touch dispatch, including dialogs with a clickable row
+        // but a non-clickable text child. Never invoke a listener directly.
+        tap(r.centerX(), r.centerY());
+        waitMs(340);
+    }
+    private void press(String name) { click(node("=" + name)); }
+    private void expect(String text) { node("+" + text); }
+    private Rect bounds(AccessibilityNodeInfo n) {
+        Rect r = new Rect();
+        n.getBoundsInScreen(r);
+        check(!r.isEmpty(), "No screen bounds");
+        return r;
+    }
+    private Rect map() { return bounds(node("+World map.")); }
+    private void ready() {
+        expect("Vulkan queue accepted");
+        map();
+        waitMs(600);
+    }
+    private void shot(String label) {
+        stage = label;
+        waitMs(420);
+        Bundle b = new Bundle();
+        b.putString("shot", label);
+        sendStatus(1,b);
+        // Allow the host to finish pulling this frame before another tab
+        // replaces it. The Annals text scrolls as a single native view.
+        waitMs("annals".equals(label) ? 2500 : 1250);
+    }
+    private void send(MotionEvent e) {
+        try {
+            e.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+            check(ui.injectInputEvent(e,true), "Touch injection rejected");
+        } finally { e.recycle(); }
+    }
+    private void touch(long down,int action,float x,float y) {
+        send(MotionEvent.obtain(down,now(),action,x,y,0));
+    }
+    private void tap(float x,float y) {
+        long down=now();
+        touch(down,MotionEvent.ACTION_DOWN,x,y);
+        waitMs(55);
+        touch(down,MotionEvent.ACTION_UP,x,y);
+    }
+    private void pinch(Rect r) {
+        stage = "two-finger zoom";
+        final long down = now();
+        MotionEvent.PointerProperties[] properties = new MotionEvent.PointerProperties[2];
+        MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[2];
+        for (int i=0; i<2; i++) {
+            properties[i]=new MotionEvent.PointerProperties();
+            properties[i].id=i;
+            properties[i].toolType=MotionEvent.TOOL_TYPE_FINGER;
+            coords[i]=new MotionEvent.PointerCoords();
+            coords[i].y=r.centerY();
+            coords[i].size=0.1f;
+            coords[i].pressure=1;
+        }
+        float side = Math.min(r.width(),r.height());
+        for(int k=0;k<16;k++) {
+            float delta = side * (0.08f + Math.max(0,Math.min(12,k-1))*0.022f);
+            coords[0].x=r.centerX()-delta;
+            coords[1].x=r.centerX()+delta;
+            int code=k==0?MotionEvent.ACTION_DOWN:k==1?
+                    MotionEvent.ACTION_POINTER_DOWN|(1<<MotionEvent.ACTION_POINTER_INDEX_SHIFT):
+                    k==14?MotionEvent.ACTION_POINTER_UP|(1<<MotionEvent.ACTION_POINTER_INDEX_SHIFT):
+                    k==15?MotionEvent.ACTION_UP:MotionEvent.ACTION_MOVE;
+            send(MotionEvent.obtain(down,now(),code,(k==0||k==15)?1:2,properties,coords,
+                    0,0,1,1,0,0,InputDevice.SOURCE_TOUCHSCREEN,0));
+            waitMs(35);
+        }
+        waitMs(760);
+    }
+    private void drag(Rect r) {
+        long down=now();
+        for(int i=0;i<=14;i++){
+            int action=i==0?MotionEvent.ACTION_DOWN:i==14?MotionEvent.ACTION_UP:MotionEvent.ACTION_MOVE;
+            touch(down,action,r.centerX()+r.width()*(0.10f-i*0.018f),r.centerY()+r.height()*0.006f*i);
+            waitMs(33);
+        }
+        waitMs(640);
+    }
+    private int[] inspectPixels(Rect r) {
+        Bitmap raw=ui.takeScreenshot();
+        check(raw!=null,"Missing screenshot");
+        Bitmap b=raw.copy(Bitmap.Config.ARGB_8888,false);
+        raw.recycle();
+        check(b!=null,"Could not read pixels");
+        HashSet<Integer> colors=new HashSet<>();
+        int[] samples=new int[32*32];
+        int side=Math.min(r.width(),r.height());
+        for(int j=0;j<32;j++)for(int i=0;i<32;i++) {
+            int pixel=b.getPixel(r.centerX()+(i-16)*side/42,r.centerY()+(j-16)*side/42);
+            samples[j*32+i]=pixel;
+            colors.add(pixel);
+        }
+        b.recycle();
+        check(colors.size()>15, "World surface is nearly blank");
+        return samples;
+    }
+    private void play() {
+        press("Play"); expect("Pause simulation");
+        shot(phase+"-playing");
+        press("Pause"); expect("Play simulation");
+        waitMs(450);
+    }
+    private void save() {
+        press("World");press("Save current world");expect("World saved");
+        waitMs(340);
+    }
+    private void load(String name) {
+        press("World");press("Load saved world");click(node("+"+name));
+        expect("Load this checkpoint?");press("Load");expect("Saved world reopened");
+        ready();
+    }
+
+    private byte[] saveBytes(long seed) throws Exception {
+        File[] files=new File(getTargetContext().getFilesDir(),"aetherbox-realms").listFiles();
+        check(files!=null, "Missing shelf");
+        byte[] found=null;
+        for(File entry:files) {
+            if(!entry.getName().endsWith(".abj1"))continue;
+            check(entry.length()>=32 && entry.length()<=28+8192*32+4,"Unexpected save length");
+            byte[] bytes=Files.readAllBytes(entry.toPath());
+            ByteBuffer b=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+            if(b.getLong(4)!=seed)continue;
+            check(found==null,"Ambiguous test slot");
+            check(b.getInt(0)==0x384a4241, "Expected ABJ8"); // A B J 8
+            check(b.getShort(12)==64,"Unexpected world side");
+            int commands=b.getInt(24);
+            check(commands>0 && bytes.length==32+commands*32,"Incorrect ABJ8 size");
+            CRC32 crc=new CRC32();crc.update(bytes,0,bytes.length-4);
+            check(b.getInt(bytes.length-4)==(int)crc.getValue(),"Save CRC mismatch");
+            long tick=b.getLong(16);
+            check(tick>(seed==7433?8:0),"Simulation never advanced");
+            results.putLong("saved_tick",tick);
+            if(seed==9181) {
+                check(bytes[14]==6,"Expected Watershed");
+                boolean raised=false;
+                for(int at=28;at<bytes.length-4;at+=32)
+                    raised|=bytes[at+8]==5 && bytes[at+13]==0;
+                check(raised,"No accepted Raise power in saved commands");
+            }
+            found=bytes;
+        }
+        check(found!=null,"Missing saved seed "+seed);
+        return found;
+    }
+    private String digest(byte[] bytes) throws Exception {
+        StringBuilder out=new StringBuilder();
+        for(byte b:MessageDigest.getInstance("SHA-256").digest(bytes))
+            out.append(String.format(Locale.US,"%02x",b&255));
+        return out.toString();
+    }
+
+    private void baseline() throws Exception {
+        press("World");click(node("+Starter worlds"));press("Three Hearths");press("Start paused");
+        expect("Three Hearths · paused");ready();
+        inspectPixels(map());
+        play();save();
+        results.putString("legacy",digest(saveBytes(7433)));
+        shot("baseline-saved");
+    }
+    private void upgrade() throws Exception {
+        byte[] old=saveBytes(7433);
+        load("Box World · 7433");
+        inspectPixels(map());shot("upgrade-restored");
+        press("Menu");press("Chronicle");expect("founded");
+        press("Towns");expect("Verdant");expect("Emberborn");expect("Stonekin");
+        shot("upgrade-towns");
+        press("People");expect("living residents");press("Done");
+        check(Arrays.equals(old,saveBytes(7433)),"Upgrade modified the original save");
+        results.putString("legacy",digest(old));
+    }
+
+    private void journey() throws Exception {
+        press("World");press("New world");
+        expect("Watershed terrain, 64 tiles across");
+        // Change the editable seed twice to exercise the asynchronous preview.
+        setSeed("9181","4507"); waitMs(580);
+        setSeed("4507","9181"); waitMs(650);
+        expect("Watershed terrain, 64 tiles across");
+        shot("preview");
+        press("Create"); expect("Seed 9181");ready();
+        Rect r=map();
+        int[] before=inspectPixels(r);
+        shot("valley");
+        pinch(r);
+        int[] after=inspectPixels(r);
+        int changed=0;
+        for(int i=0;i<before.length;i++) if(before[i]!=after[i]) changed++;
+        check(changed>100,"Pinch failed to change the map");
+        results.putInt("zoom_samples_changed",changed);
+        shot("close");
+        drag(r);shot("pan");
+
+        // The rendered dock is native, not a View. Match HudTransform's
+        // automatic scale and its bottom-aligned six-tab, two-column layout.
+        float scale=Math.min(2.8f,Math.max(1f,Math.min(r.width(),r.height())/700f));
+        float width=Math.min(668f*scale,r.width());
+        float panelX=r.exactCenterX()-width/2f;
+        float tabX=panelX+width/12f,tabY=r.bottom-20f*scale;
+        tap(tabX,tabY);
+        shot("land");
+        tap(panelX+width/4f,r.bottom-131f*scale);
+        waitMs(520);
+        tap(r.centerX(),r.centerY());
+        expect("Power applied");
+        shot("raised");
+        tap(tabX,tabY);waitMs(380);
+        play();
+
+        press("Menu");press("Chronicle");expect("Terrain raised");
+        shot("annals");press("Towns");expect("Verdant");shot("towns");
+        press("People");expect("living residents");shot("people");
+        press("Find");expect("Towns & residents");
+        // A living leader, never a generated list index.
+        click(node("+Leader"));
+        // The dialog's accessibility tree can appear before its hit targets
+        // settle on a software-rendered display. Never send a speculative
+        // second tap, as the same action would clear an existing favorite.
+        expect("Follow keeps this resident in view.");
+        waitMs(550);
+        press("Favorite");
+        expect("Towns & residents");
+        expect("★");click(node("+★"));
+        node("=Unstar");waitMs(400);press("Follow");
+        expect("Following ");ready();shot("following");
+        press("Menu");press("Observe fullscreen");
+        Rect fullscreen=bounds(node("+Observation mode."));
+        check(fullscreen.height()>r.height(),"Observation did not reclaim the rails");
+        shot("observe");
+        tap(fullscreen.centerX(),fullscreen.centerY());ready();
+        save();
+        byte[] original=saveBytes(9181);
+        shot("saved");
+        load("Watershed · 9181");
+        check(Arrays.equals(original,saveBytes(9181)),"Reopen modified the world");
+        press("Menu");press("Find & follow");expect("★");shot("favorite-reopened");
+        press("Close");ready();
+        results.putString("watershed",digest(original));
+    }
+
+    private void setSeed(String old,String value) {
+        AccessibilityNodeInfo field=node("="+old);
+        Bundle input=new Bundle();
+        input.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,value);
+        check(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,input),"Cannot edit seed");
+        node("="+value);
+    }
+
+    private void unfolded() throws Exception {
+        byte[] saved=saveBytes(9181);
+        load("Watershed · 9181");
+        inspectPixels(map());shot("wide-reopened");
+        press("Menu");press("Find & follow");
+        click(node("+★"));press("Follow");expect("Following ");ready();
+        shot("wide-following");
+        press("Menu");press("Chronicle");expect("Terrain raised");
+        shot("wide-annals");press("Done");
+        check(Arrays.equals(saved,saveBytes(9181)),"Wide view changed the world");
+        results.putString("watershed",digest(saved));
+    }
+}

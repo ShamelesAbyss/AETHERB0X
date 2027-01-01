@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.shamelessabyss.aetherbox.tests">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
+    <instrumentation android:name=".PlayerJourney" android:targetPackage="com.shamelessabyss.aetherbox"
+        android:label="AETHERB0X emulator checks" />
+    <application android:hasCode="true" android:allowBackup="false" android:testOnly="true" />
+</manifest>

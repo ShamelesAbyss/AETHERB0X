@@ -1,3 +1,5 @@
+> **First Light · v0.4.0 · build 5** · [PR #5](https://github.com/ShamelesAbyss/AETHERB0X/pull/5) carries the complete development checkpoint into the release branch. Read the [release notes](apps/aetherbox/RELEASE_NOTES_v0.4.0.md), [qualification record](apps/aetherbox/OMNIGENESIS.md) and [living chronicle](docs/first-light/CHRONICLE.md). The production signer remains offline. Require the established certificate and the signed download checks before marking this release stable. The previous handoff follows.
+
 # AETHERB0X handoff · v0.3.0 Living Worlds
 
 ## State at handoff

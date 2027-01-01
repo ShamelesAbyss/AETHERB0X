@@ -15,13 +15,14 @@ const ROW: usize = 12;
 const CRC: usize = 4;
 const MAX_CHARTERS: usize = 12;
 pub const MAX_BYTES: usize = HEADER + ROW * MAX_CHARTERS + CRC;
-const PRESETS: [Preset; 6] = [
+const PRESETS: [Preset; 7] = [
     Preset::Continents,
     Preset::Archipelago,
     Preset::Ring,
     Preset::BoxWorld,
     Preset::Wasteland,
     Preset::Custom,
+    Preset::Watershed,
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
