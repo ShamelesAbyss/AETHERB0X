@@ -62,7 +62,7 @@ final class AtlasFolio extends FrameLayout {
             if(android.os.Build.VERSION.SDK_INT>=30){
                 android.graphics.Insets safe=insets.getInsets(WindowInsets.Type.systemBars()
                         |WindowInsets.Type.displayCutout()|WindowInsets.Type.ime());
-                setPadding(safe.left,safe.top,safe.right,safe.bottom);
+                setPadding(safe.left,safe.top,safe.right,host.controlBottom(insets,safe.bottom));
             }
             return insets;
         });

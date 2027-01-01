@@ -16,13 +16,21 @@ public final class FirstLightHintTest {
         }
         // API 35 wide guest reports a 76 px taskbar, with touch targets
         // reaching 38 px above that boundary. Preserve other safe areas.
-        assert PlayerControls.bottomInset(76, 76, 76, 740) == 114;
-        assert PlayerControls.bottomInset(77, 77, 77, 600) == 116;
-        assert PlayerControls.bottomInset(96, 96, 96, 432) == 96;
-        assert PlayerControls.bottomInset(32, 32, 0, 740) == 32;
-        assert PlayerControls.bottomInset(125, 76, 76, 740) == 125;
-        assert PlayerControls.bottomInset(0, 0, 76, 740) == 0;
-        assert PlayerControls.bottomInset(16, 0, 76, 740) == 16;
+        PlayerControls rail = new PlayerControls();
+        assert rail.bottomInset(96, 96, 96, 432) == 96;
+        assert rail.bottomInset(32, 32, 0, 740) == 32;
+        assert rail.bottomInset(0, 0, 76, 740) == 0;
+        assert rail.bottomInset(96, 96, 96, 432) == 96;
+        assert rail.bottomInset(76, 76, 76, 740) == 114;
+        assert rail.bottomInset(77, 77, 77, 600) == 116;
+        assert rail.bottomInset(125, 76, 76, 740) == 125;
+        assert rail.bottomInset(16, 0, 76, 740) == 16;
+        assert rail.bottomInset(96, 96, 96, 432) == 192;
+        assert rail.bottomInset(560, 96, 96, 432) == 560;
+        assert rail.bottomInset(32, 32, 0, 432) == 32;
+        assert rail.bottomInset(0, 0, 96, 432) == 0;
+        assert rail.bottomInset(76, 76, 76, 740) == 114;
+        assert new PlayerControls().bottomInset(96, 96, 96, 432) == 96;
         for (String text : new String[]{"Rivetkin goblins founded Brasshollow",
                 "Rivetkin goblins set out northeast of Sunford", "Recall requested · Len back to Sunford"}) {
             assert FirstLightHint.statusLine("OK: " + text).equals(text);
