@@ -175,6 +175,33 @@ fn volcanism(land: &mut [Site], n: usize, key: u64) {
     }
 }
 
+// AGC1 allows 100 million units of water plus ice. Leave six million
+// units for later edits. Preserve the entire shelf, ice and waterlines.
+// A tile has liquid or ice (at most 1,305), never both. Even on a 256²
+// map the protected portion cannot exceed 1,410 × 65,536 = 92,405,760.
+const WATER_BUDGET: u64 = 94_000_000;
+const SHELF: u32 = 1_410;
+
+fn fit_water_budget(cells: &mut [EntropyCell]) {
+    let total: u64 = cells.iter().map(EntropyCell::total_h2o).sum();
+    if total <= WATER_BUDGET {
+        return;
+    }
+    let deep: u64 = cells
+        .iter()
+        .map(|c| u64::from(c.water_mu.saturating_sub(SHELF)))
+        .sum();
+    let remaining = WATER_BUDGET - (total - deep);
+    for c in cells.iter_mut().filter(|c| c.water_mu > SHELF) {
+        // Round down to whole centimeters and raise the bed by precisely
+        // the removed depth. The existing pressure head remains correct.
+        let cm = u64::from((c.water_mu - SHELF) / 10);
+        let kept = SHELF + (cm * remaining / deep) as u32 * 10;
+        c.elevation_cm += ((c.water_mu - kept) / 10) as i32;
+        c.water_mu = kept;
+    }
+}
+
 pub(super) fn build(fp: u64, family: Preset, n: usize) -> Vec<EntropyCell> {
     if family == Preset::BlankCanvas {
         return vec![
@@ -197,7 +224,8 @@ pub(super) fn build(fp: u64, family: Preset, n: usize) -> Vec<EntropyCell> {
     if ember {
         volcanism(&mut land, n, key);
     }
-    land.iter()
+    let mut cells: Vec<_> = land
+        .iter()
         .enumerate()
         .map(|(i, p)| {
             let h = p.bed;
@@ -208,7 +236,8 @@ pub(super) fn build(fp: u64, family: Preset, n: usize) -> Vec<EntropyCell> {
             let latitude = coord(i / n, n) + ((weather >> 4) % 377) as i32 - 188;
             let sun = if ember { 347 } else { 302 } - latitude * latitude / 3480;
             let temp = if p.vent {
-                11000
+                // Heat a vent to 750 °C, below the AGC1 ceiling of 800 °C.
+                7_500
             } else if hot {
                 364
             } else if wet {
@@ -288,5 +317,52 @@ pub(super) fn build(fp: u64, family: Preset, n: usize) -> Vec<EntropyCell> {
                 ..EntropyCell::default()
             }
         })
-        .collect()
+        .collect();
+    fit_water_budget(&mut cells);
+    cells
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ground_checkpoint::{decode_ground, encode_ground};
+    use eidolith::{
+        chronos::{ChronosConfig, ChronosWorld},
+        entropy::{EdgePolicy, EntropyGeometry, EntropyWorld},
+    };
+
+    #[test]
+    fn hot_vents_and_deep_seas_round_trip_native_ground() {
+        for (family, seed, side) in [
+            (Preset::Emberlands, 0, 64),
+            (Preset::Emberlands, 91, 256),
+            (Preset::ShatteredSeas, 57, 256),
+        ] {
+            let cells = crate::terrain::build(seed, family, side);
+            assert!(cells.iter().map(EntropyCell::total_h2o).sum::<u64>() <= WATER_BUDGET);
+            if family == Preset::Emberlands {
+                assert!(cells.iter().any(|c| c.lava_mu > 0 && c.temp_d10 >= 7_000));
+            }
+            let n = i32::from(side);
+            let mut surface = EntropyWorld::new(
+                n,
+                n,
+                EntropyGeometry::TopDownPlanar,
+                EdgePolicy::ClosedReflective,
+                256,
+            )
+            .unwrap();
+            for (i, c) in cells.into_iter().enumerate() {
+                assert_eq!(c.pressure_head, c.elevation_cm * 10 + c.water_mu as i32);
+                surface.set_cell(i as i32 % n, i as i32 / n, c).unwrap();
+            }
+            let clock = ChronosWorld::new(ChronosConfig::standard(seed)).unwrap();
+            let encoded = encode_ground(side, seed, &surface, &clock).unwrap();
+            let restored = decode_ground(&encoded, side, seed).unwrap();
+            assert_eq!(
+                encode_ground(side, seed, &restored.surface, &restored.clock).unwrap(),
+                encoded
+            );
+        }
+    }
 }
