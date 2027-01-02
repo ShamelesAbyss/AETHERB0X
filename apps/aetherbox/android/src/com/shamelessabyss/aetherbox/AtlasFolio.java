@@ -104,7 +104,7 @@ final class AtlasFolio extends FrameLayout {
         shuffle=action("Shuffle","Shuffle",()->ask(request.shuffle(pinFamily,pinSize)));
         details=action("Options","World options",this::toggle);
         create=action("Create","Create",()->{
-            if(busy)return;
+            if(busy||pendingSeed())return;
             if(failed){ask(request);return;}
             if(!ready())return;
             hideKeys();host.openFolioWorld(shown);
@@ -524,8 +524,11 @@ final class AtlasFolio extends FrameLayout {
         }catch(NumberFormatException bad){seed.setError("Use a number up to 18446744073709551615");}
     }
     private boolean ready(){return !failed&&shown!=null&&shown.request==request;}
+    private boolean pendingSeed(){
+        return expanded&&seed!=null&&!request.number().contentEquals(seed.getText());
+    }
     private void buttons(){
-        boolean edits=expanded&&seed!=null&&!request.number().contentEquals(seed.getText());
+        boolean edits=pendingSeed();
         enable(back,!busy&&(history.canGoBack()||shown!=null&&!ready()));
         if(compare!=null)enable(compare,!busy&&(comparing||!edits&&ready()&&history.size()>1));
         enable(shuffle,!busy);enable(details,!busy);
