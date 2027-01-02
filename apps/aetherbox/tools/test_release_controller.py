@@ -55,6 +55,21 @@ def mock_bundle(args):
             signingCertificateSha256=c.audit.CERT))
 
 
+class RepositoryIdentityTest(unittest.TestCase):
+    def test_require_live_public_project(self):
+        project = dict(id=1519780422, full_name="ShamelesAbyss/AETHERB0X",
+                       private=False, visibility="public", archived=False, default_branch="main")
+        c.check_repository(project)
+        for key, wrong in (("id", 123), ("full_name", "Other/AETHERB0X"),
+                           ("private", True), ("private", 0), ("visibility", "internal"),
+                           ("visibility", "private"), ("archived", True), ("default_branch", "dev")):
+            with self.subTest(key=key, value=wrong):
+                with self.assertRaises(ValueError):
+                    c.check_repository({**project, key: wrong})
+                with self.assertRaises(ValueError):
+                    c.check_repository({k: v for k, v in project.items() if k != key})
+
+
 class FakeService:
     def __init__(self):
         self.dispatched, self.uploaded, self.data = [], [], {}

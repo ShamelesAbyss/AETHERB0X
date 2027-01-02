@@ -68,15 +68,21 @@ def write(method, endpoint, body):
     return json.loads(gh("api", "--method", method, f"repos/{REPO}/{endpoint}", "--input", "-", body=body))
 
 
+def check_repository(info):
+    # A transferred or recreated repository can have a familiar name.
+    check(info.get("id") == 1519780422 and info.get("full_name") == REPO
+          and info.get("private") is False and info.get("visibility") == "public"
+          and info.get("archived") is False and info.get("default_branch") == "main",
+          "Expected the public AETHERB0X repository on main")
+
+
 def guard(revision, allowed):
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     check(head == strict(revision, SHA), "Use the exact reviewed checkout")
     subprocess.run(["git", "diff", "--quiet", "HEAD", "--"], cwd=ROOT, check=True)
     check(not subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard",
           "--", "apps/aetherbox/tools"], cwd=ROOT), "Unexpected files alongside release tools")
-    info = json.loads(gh("api", "repos/" + REPO))
-    check(info["private"] and info["full_name"] == REPO and info["default_branch"] == "main",
-          "Expected the private AETHERB0X repository")
+    check_repository(json.loads(gh("api", "repos/" + REPO)))
     check(github("branches/main")["commit"]["sha"] == revision, "Main has moved")
     check(github("releases/latest")["id"] in allowed, "Unexpected latest release")
 
