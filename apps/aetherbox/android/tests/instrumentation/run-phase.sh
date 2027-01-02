@@ -6,7 +6,7 @@ phase="${1:?phase}"
 out="${2:?evidence folder}"
 extra=()
 case "$phase" in
-  baseline|upgrade|journey|unfolded|everbloom|checkpoint-save) ;;
+  dominion|baseline|upgrade|journey|unfolded|everbloom|checkpoint-save) ;;
   checkpoint-hit|checkpoint-fallback|checkpoint-repaired|checkpoint-private|checkpoint-resume)
     [[ "${3:-}" =~ ^[0-9a-f-]{36}-[0-9a-f]{64}$ ]] || exit 2
     extra=(-e fixture "$3") ;;
