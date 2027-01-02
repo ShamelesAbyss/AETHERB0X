@@ -980,17 +980,10 @@ fn inspection_subject(world:&World, anchor_x:u16, anchor_y:u16, watched:Option<I
         let _=write!(out,"\nColony · {} #{}\nAge: {} ticks  ·  Health: {}  ·  Energy: {}\n",
             actor.kind.label(),actor.id,actor.age_ticks,actor.health,actor.energy);
     }
-    let shown = if watched.is_some() {
-        creature
-    } else {
-        world.bestiary().individuals().filter(|a|a.x==x&&a.y==y&&a.health>0).min_by_key(|a|a.id)
-    };
-    if let Some(creature)=shown {
-        let organism=creature.organism();
-        let _=write!(out,"\nBestiary · {} #{}\nAge: {} ticks  ·  Health: {}  ·  Energy: {}\nLife stage: {:?}  ·  Gait family: {:?}\nDiet: {:?}  ·  Legs: {}\n",
-            creature.kind.label(),creature.id,creature.age_ticks,creature.health,creature.energy,
-            organism.blueprint.stage,organism.locomotion,organism.diet,organism.leg_count);
-        tracks::describe(world,creature,&mut out);
+    if let Some(animal) = creature {
+        tracks::describe_one(world, animal, &mut out);
+    } else if watched.is_none() {
+        tracks::describe_tile(world, x, y, &mut out);
     }
     let owned = civ.owner_at(x, y);
     if world.is_frontier() {
