@@ -9,27 +9,42 @@ if grep -Eq '^package:com\.shamelessabyss\.aetherbox(\.tests)?$' <<< "$packages"
     echo "Use a fresh emulator. Refusing to overwrite an existing game or instrumentation package." >&2
     exit 1
 fi
-on_avd install "$tests/baseline.apk"
+# Dominion still has the historical starter picker. Seed real saves via
+# taps and retain this same installation through both replacements.
+on_avd install "$tests/dominion.apk"
 on_avd install -t "$tests/instrumentation.apk"
+bash "$here/run-phase.sh" dominion "$out"
+on_avd install -r "$tests/baseline.apk"
 bash "$here/run-phase.sh" baseline "$out"
-# Deliberately keep the package and all app data.
 on_avd install -r "$tests/candidate.apk"
 bash "$here/run-phase.sh" upgrade "$out"
-grep -Fxq 'INSTRUMENTATION_RESULT: player=0.8.0 (9)' "$out/baseline.txt"
-grep -Fxq 'INSTRUMENTATION_RESULT: player=0.9.0 (10)' "$out/upgrade.txt"
-before="$(sed -n 's/^INSTRUMENTATION_RESULT: legacy=//p' "$out/baseline.txt")"
-after="$(sed -n 's/^INSTRUMENTATION_RESULT: legacy=//p' "$out/upgrade.txt")"
-[[ "$before" =~ ^[0-9a-f]{64}$ && "$before" == "$after" ]]
-echo "Original Three Hearths save preserved across upgrade: $before"
-for field in frontier frontier_tick frontier_census; do
-  before="$(sed -n "s/^INSTRUMENTATION_RESULT: $field=//p" "$out/baseline.txt")"
-  after="$(sed -n "s/^INSTRUMENTATION_RESULT: $field=//p" "$out/upgrade.txt")"
-  [[ -n "$before" && "$before" == "$after" ]]
-  case "$field" in
-    # Exact 64 × 64 Independent Watershed produced by Dominion at tick 8.
+
+grep -Fxq 'INSTRUMENTATION_RESULT: player=0.8.0 (9)' "$out/dominion.txt"
+grep -Fxq 'INSTRUMENTATION_RESULT: player=0.9.0 (10)' "$out/baseline.txt"
+grep -Fxq 'INSTRUMENTATION_RESULT: player=0.10.0 (11)' "$out/upgrade.txt"
+field() {
+  sed -n "s/^INSTRUMENTATION_RESULT: $2=//p" "$out/$1.txt"
+}
+for key in legacy saved_tick frontier frontier_tick frontier_census; do
+  before="$(field dominion "$key")"
+  [[ -n "$before" && "$before" == "$(field baseline "$key")" && "$before" == "$(field upgrade "$key")" ]]
+  case "$key" in
+    legacy) [[ "$before" =~ ^[0-9a-f]{64}$ ]] ;;
+    saved_tick) [[ "$before" =~ ^[1-9][0-9]*$ && "$before" -gt 8 ]] ;;
     frontier) [[ "$before" == 2ac38752f7ec4fb0d817defc3e08c17b4fe01e14f2a0b13b3b56d0deebc1fdc6 ]] ;;
     frontier_tick) [[ "$before" == 8 ]] ;;
     frontier_census) [[ "$before" == "tick=8 people="* ]] ;;
   esac
-  echo "Original Watershed 584 $field preserved across upgrade: $before"
+  echo "Dominion $key preserved through both upgrades: $before"
+done
+for key in atlas_save atlas_seed atlas_tick atlas_census; do
+  before="$(field baseline "$key")"
+  [[ -n "$before" && "$before" == "$(field upgrade "$key")" ]]
+  case "$key" in
+    atlas_save) [[ "$before" == 241795e86b944778ee0c326950fbb1ef1c60cc773c48d6f90983cf3bdb016116 ]] ;;
+    atlas_seed) [[ "$before" == 9182 ]] ;;
+    atlas_tick) [[ "$before" == 8 ]] ;;
+    atlas_census) [[ "$before" == "tick=8 people=21 homes=4 sites=0 towns=4 realms=4 food=113 fields=4 roads=17 caravans=0 ships=0 wars=0 births=0 losses=0 contacts=1 trades=0 declarations=0 armies=0 orders=0 returns=0" ]] ;;
+  esac
+  echo "Worldforge $key preserved after upgrade: $before"
 done

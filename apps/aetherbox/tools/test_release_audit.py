@@ -22,24 +22,30 @@ ENV = dict(GITHUB_SHA=REV, GITHUB_REPOSITORY=audit.REPO, GITHUB_REF="refs/heads/
            RELEASE_ID="8", CHECKSUMS_SHA256=PIN)
 
 
-def guest(changed=False, baseline=audit.FIRST, wrong_code=False, rise=False, defect=None, dominion=False, forge=False):
+def guest(changed=False, baseline=audit.FIRST, wrong_code=False, rise=False, defect=None, dominion=False, forge=False, tides=False):
+    forge = forge or tides
     previous, code = (9, 10) if forge else (8, 9) if dominion else (7, 8) if rise else (5, 6)
     if forge or dominion or rise:
         baseline = audit.DOMINION if forge else audit.PANDAEMONIUM if dominion else audit.RISE
     expected = baseline if forge or dominion or rise else audit.FIRST
+    if tides:
+        previous, code = 10, 11
+        baseline = expected = audit.WORLDFORGE
     if defect == "prior":
         baseline = expected = audit.RISE
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
-        z.writestr("source.txt", f"{REV} tree\n{baseline} prior\n")
+        writer = audit.RISE if defect == "writer" else audit.DOMINION
+        z.writestr("source.txt", f"{REV} tree\n{baseline} prior\n" + (f"{writer} writer\n" if tides else ""))
         z.writestr("result.txt", f"AETHERB0X_EMULATOR_PASS api=35 abi=x86_64 upgrade={previous}-{code} journey=portrait reopen=unfolded\n")
         z.writestr("installed.txt", "versionCode=60 minSdk=26\n" if wrong_code else f"versionCode={code} minSdk=26\n")
         z.writestr("video.json", json.dumps({"streams": [{"codec_name": "h264", "duration": "45.12"}]}))
         z.writestr("journey.mp4", "test-only placeholder")
         for shot in ("upgrade/upgrade-restored", "journey/favorite-reopened", "unfolded/wide-following"):
             z.writestr(shot + ".png", "test-only placeholder")
-        for phase in ("baseline", "upgrade", "journey", "unfolded"):
-            folder = "upgrade" if phase == "baseline" else phase
+        phases = ("baseline", "upgrade", "journey", "unfolded")
+        for phase in (("dominion",) if tides else ()) + phases:
+            folder = "upgrade" if phase in ("dominion", "baseline") else phase
             key = "legacy" if folder == "upgrade" else "watershed"
             h = "c" * 64 if phase == "unfolded" and changed else PIN
             extra = ""
@@ -71,6 +77,23 @@ def guest(changed=False, baseline=audit.FIRST, wrong_code=False, rise=False, def
                 extra = (f"INSTRUMENTATION_RESULT: frontier={digest}\n"
                          "INSTRUMENTATION_RESULT: frontier_tick=8\n"
                          f"INSTRUMENTATION_RESULT: frontier_census={census}\n")
+            if tides and phase == "dominion":
+                if defect == "historical":
+                    h = "c" * 64
+                if defect == "first_census":
+                    extra = extra.replace("food=75", "food=77")
+            if tides and phase in ("baseline", "upgrade"):
+                shot = "" if defect == "photo" and phase == "upgrade" else "test-only placeholder"
+                z.writestr(f"upgrade/{phase}-atlas.png", shot)
+                saved = "c" * 64 if defect == "both" or defect == "save" and phase == "upgrade" else audit.ATLAS_SAVE
+                seed = "9181" if defect == "wrong_atlas" else "9182"
+                census = audit.ATLAS_CENSUS
+                if defect == "food" and phase == "baseline":
+                    census = census.replace("food=113", "food=114")
+                extra += (f"INSTRUMENTATION_RESULT: atlas_save={saved}\n"
+                          f"INSTRUMENTATION_RESULT: atlas_seed={seed}\n"
+                          "INSTRUMENTATION_RESULT: atlas_tick=8\n"
+                          f"INSTRUMENTATION_RESULT: atlas_census={census}\n")
             z.writestr(f"{folder}/{phase}.txt", extra +
                        f"INSTRUMENTATION_RESULT: result=OMNI_PASS {phase}\n"
                        f"INSTRUMENTATION_RESULT: {key}={h}\n"
@@ -80,6 +103,13 @@ def guest(changed=False, baseline=audit.FIRST, wrong_code=False, rise=False, def
 
 
 class ReleaseAuditTest(unittest.TestCase):
+    def test_windows_unsigned_build_matches_player_identity(self):
+        tag, code = audit.candidate(OLD)
+        builder = (audit.APP / "android/build-arm64.ps1").read_text("utf8")
+        self.assertIn(f'AETHERB0X-{tag}-arm64-unsigned.apk"', builder)
+        escaped = tag[1:].replace(".", r"\.")
+        self.assertIn(f"versionCode='{code}' versionName='{escaped}'", builder)
+
     def test_download_media_types_preserve_byte_verification(self):
         import hashlib
         import tempfile
@@ -163,6 +193,18 @@ class ReleaseAuditTest(unittest.TestCase):
                        "alias", "seed", "fixed", "overflow"):
             with self.subTest(defect=defect), self.assertRaises(ValueError):
                 guest(forge=True, defect=defect)
+
+    def test_wild_tides_keeps_the_original_writer_and_both_upgrades(self):
+        proof = guest(tides=True)
+        self.assertEqual(proof["historicalWriter"], audit.DOMINION)
+        self.assertEqual(proof["atlasSha256"], audit.ATLAS_SAVE)
+        self.assertEqual(proof["atlasSeed"], 9182)
+        self.assertEqual(proof["atlasTick"], 8)
+        self.assertEqual(proof["atlasCensus"], audit.ATLAS_CENSUS)
+        for defect in ("writer", "historical", "first_census", "prior", "save", "both",
+                       "wrong_atlas", "food", "photo", "bytes", "census", "seed", "fixed"):
+            with self.subTest(defect=defect), self.assertRaises(ValueError):
+                guest(tides=True, defect=defect)
 
     def test_android_identity(self):
         info = (f"package: name='{audit.PACKAGE}' versionCode='6' versionName='0.5.0'\n"
