@@ -26,7 +26,7 @@ In our paused Android emulator experiment we added a second fish to that tile an
 ## At the waterline
 
 - Look for pearl flanks and coral fins on the Abyss Shoals. Young fish have their own silhouettes. Verdant Stags wear four woodland coats, and fawns carry pale spots. Bramble and Razor Gloom Stalkers have distinct crests, markings and eyes.
-- Zoom in on a shared tile to see animals spread apart. Try **Wandering Continents**, size **64**, seed `13762283057876645407`. At tick 4, adult stag **#4** and spotted fawn **#7** meet at **(40, 27)**.
+- Zoom in on a shared tile to see animals spread apart. Try **Wandering Continents**, size **64**, seed `13762283057876645407`. At tick 4, adult stag **#4** and spotted fawn **#7** meet at **(40, 27)**. Inspect the shared tile to compare their life stages, health, energy and nearby food. Following one of them keeps the focus on that individual.
 - Follow the softer edges of forests, beaches and coastal shelves inland. Street paving varies with the seed and follows the junctions the town actually built.
 
 ## Twelve food across the strait
