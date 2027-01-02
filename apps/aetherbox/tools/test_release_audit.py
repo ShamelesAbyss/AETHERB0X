@@ -103,6 +103,13 @@ def guest(changed=False, baseline=audit.FIRST, wrong_code=False, rise=False, def
 
 
 class ReleaseAuditTest(unittest.TestCase):
+    def test_windows_unsigned_build_matches_player_identity(self):
+        tag, code = audit.candidate(OLD)
+        builder = (audit.APP / "android/build-arm64.ps1").read_text("utf8")
+        self.assertIn(f'AETHERB0X-{tag}-arm64-unsigned.apk"', builder)
+        escaped = tag[1:].replace(".", r"\.")
+        self.assertIn(f"versionCode='{code}' versionName='{escaped}'", builder)
+
     def test_download_media_types_preserve_byte_verification(self):
         import hashlib
         import tempfile
