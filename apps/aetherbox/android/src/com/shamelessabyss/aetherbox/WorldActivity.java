@@ -571,9 +571,10 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         status.setTextColor(PAPER);
         status.setTextSize(13);
         status.setCompoundDrawablePadding(dp(6));
-        status.setSingleLine(true);
+        // Reserve both lines throughout play so a longer sighting never shifts the map.
+        status.setLines(2);
         status.setEllipsize(TextUtils.TruncateAt.END);
-        status.setPadding(dp(12),dp(6),dp(8),dp(6));
+        status.setPadding(dp(10),dp(4),dp(6),dp(4));
         status.setGravity(Gravity.CENTER_VERTICAL);
         status.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
         status.setContentDescription(baseNote+". Tap for details.");
@@ -582,9 +583,9 @@ public final class WorldActivity extends Activity implements SurfaceHolder.Callb
         mapBar.setGravity(Gravity.CENTER_VERTICAL);
         mapBar.addView(status,new LinearLayout.LayoutParams(0,-2,1f));
         legendButton=button(mapBar,"Legend","Map legend",false,()->chart.showLegend());
-        legendButton.setLayoutParams(new LinearLayout.LayoutParams(dp(88),dp(46)));
+        legendButton.setLayoutParams(new LinearLayout.LayoutParams(dp(88),dp(48)));
         mapButton=button(mapBar,"Map","Map modes and borders",true,()->chart.choose());
-        mapButton.setLayoutParams(new LinearLayout.LayoutParams(dp(76),dp(46)));
+        mapButton.setLayoutParams(new LinearLayout.LayoutParams(dp(76),dp(48)));
         root.addView(mapBar,new LinearLayout.LayoutParams(-1,-2));
         board=new SurfaceView(this);
         board.setContentDescription("World map. Drag to pan, pinch to zoom. Tap the game toolbar to choose powers.");

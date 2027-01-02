@@ -738,16 +738,33 @@ public final class PlayerJourney extends Instrumentation {
         atlasReady();
         return value;
     }
+    // Fresh charts can open on any inhabited family. Swipe the geography
+    // rail back to the two coastal choices, even on a narrow cover display.
+    private void coastalChart(String label) {
+        for(int attempt=0;attempt<6;attempt++){
+            AccessibilityNodeInfo hit=scan(ui.getRootInActiveWindow(),"="+label);
+            if(hit!=null&&bounds(hit).width()>36){click(hit);return;}
+            Rect r=bounds(node("=Geography cards"));
+            long down=now();
+            for(int i=0;i<=12;i++){
+                int action=i==0?MotionEvent.ACTION_DOWN:i==12?MotionEvent.ACTION_UP:MotionEvent.ACTION_MOVE;
+                touch(down,action,r.left+r.width()*(.12f+.062f*i),r.centerY());
+                waitMs(25);
+            }
+            waitMs(500);
+        }
+        press(label);
+    }
     private void createTestChart(boolean witness) {
         // This seed exercises the unsigned half of the journal range. Select
         // its family explicitly so no first-launch randomness leaks into QA.
         atlasReady();
-        press("Shattered Seas");
+        coastalChart("Shattered Seas");
         atlasReady();
         press("Options");
         String prior=s(node("=World seed").getText());
         setSeed(prior,FORGE_TEXT);
-        check(!node("=Create").isEnabled(),"Edited seed could create the previous chart");
+        assertPendingSeed();
         press("Apply seed");
         atlasReady();
         check(FORGE_TEXT.equals(s(node("=World seed").getText())),"Seed was truncated");
@@ -774,7 +791,13 @@ public final class PlayerJourney extends Instrumentation {
         shot("atlas-shuffle");
         press("Previous preview");atlasReady();
         check(first.equals(peekSeed()),"Back did not restore the exact seed");
-        press("Drowned Crown");atlasReady();
+        press("Compare charts");
+        click(node("+Revisit "+second+" ·"));
+        atlasReady();
+        check(second.equals(peekSeed()),"Compare could not recover the discarded shuffle");
+        press("Previous preview");atlasReady();
+        check(first.equals(peekSeed()),"Compare did not preserve the first chart");
+        coastalChart("Drowned Crown");atlasReady();
         shot("atlas-crown");
         enterChart();
     }
@@ -880,6 +903,17 @@ public final class PlayerJourney extends Instrumentation {
         worldforgeReceipt(original);
     }
 
+    private void assertPendingSeed() {
+        // ACTION_SET_TEXT updates the editor before accessibility necessarily
+        // invalidates its cached siblings. Ask the live button, then try a tap.
+        AccessibilityNodeInfo create=node("=Create");
+        check(create.refresh()&&!create.isEnabled(),"Edited seed could create the previous chart");
+        String pending=s(node("=World seed").getText());
+        click(create);
+        check(pending.equals(s(node("=World seed").getText())),"Disabled Create discarded the seed");
+        create=node("=Create");
+        check(create.refresh()&&!create.isEnabled(),"Create enabled before Apply");
+    }
     private void setSeed(String old,String value) {
         AccessibilityNodeInfo field=node("="+old);
         Bundle input=new Bundle();

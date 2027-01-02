@@ -17,7 +17,6 @@ import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
-import java.util.ArrayDeque;
 import java.util.Collections;
 import java.util.List;
 
@@ -30,21 +29,23 @@ final class AtlasFolio extends FrameLayout {
     private final Handler main=new Handler(android.os.Looper.getMainLooper());
     private final HandlerThread forge=new HandlerThread("AetherChart");
     private final Handler survey;
-    private final ArrayDeque<ForgeChart> previous=new ArrayDeque<>();
+    private final ForgeChart.History history=new ForgeChart.History();
+    private Button compare;
+    private boolean comparing;
     private final Bitmap[] samples=new Bitmap[ForgeChart.CANVAS+1];
     private final ImageView[] swatches=new ImageView[samples.length];
     private final AtlasMap map;
-    private final LinearLayout stack,top,sheet,controls;
-    private final FrameLayout window;
-    private final ScrollView pages;
-    private final TextView title,summary,notice;
-    private final Button back,shuffle,create,details;
-    private final LinearLayout families,scales,founders;
+    private LinearLayout stack,top,sheet,controls;
+    private FrameLayout window;
+    private ScrollView pages;
+    private TextView title,summary,notice;
+    private Button back,shuffle,create,details;
+    private LinearLayout families,scales,founders;
     private List<WorldCovers.Card> saved=Collections.emptyList();
     private ForgeChart.Request request;
     private ForgeChart shown;
     private volatile int serial;
-    private boolean high,hasWorld,shelf,busy,expanded,pinFamily=true,pinSize=true,failed;
+    private boolean high,hasWorld,shelf,busy,expanded,pinFamily,pinSize=true,failed;
     private EditText seed;
     private TextView story,size,inhabitants;
     private static final int AUTO=LayoutParams.WRAP_CONTENT,FULL=LayoutParams.MATCH_PARENT;
@@ -66,6 +67,14 @@ final class AtlasFolio extends FrameLayout {
             }
             return insets;
         });
+        map=new AtlasMap(host,this::visit);
+        buildControls();
+        setVisibility(GONE);
+    }
+
+    private int layoutDensity;
+    private void buildControls(){
+        layoutDensity=getResources().getConfiguration().densityDpi;
         LinearLayout page=column();
         addView(page,new FrameLayout.LayoutParams(FULL,FULL));
         top=rail(page);
@@ -74,7 +83,7 @@ final class AtlasFolio extends FrameLayout {
         page.addView(notice);
         stack=column();page.addView(stack,new LinearLayout.LayoutParams(FULL,0,1));
         window=new FrameLayout(host);stack.addView(window);
-        map=new AtlasMap(host,this::visit);window.addView(map,new FrameLayout.LayoutParams(FULL,FULL));
+        window.addView(map,new FrameLayout.LayoutParams(FULL,FULL));
         Button fit=action("Fit","Fit map",map::fit);
         FrameLayout.LayoutParams corner=new FrameLayout.LayoutParams(AUTO,AUTO,Gravity.END|Gravity.BOTTOM);
         corner.setMargins(dp(8),dp(8),dp(8),dp(8));window.addView(fit,corner);
@@ -91,10 +100,11 @@ final class AtlasFolio extends FrameLayout {
         LinearLayout footer=row();
         sheet.addView(footer);
         back=action("↶","Previous preview",this::backtrack);
+        back.setOnLongClickListener(v->{if(!busy&&compare!=null&&compare.isEnabled())compare.performClick();return true;});
         shuffle=action("Shuffle","Shuffle",()->ask(request.shuffle(pinFamily,pinSize)));
         details=action("Options","World options",this::toggle);
         create=action("Create","Create",()->{
-            if(busy)return;
+            if(busy||pendingSeed())return;
             if(failed){ask(request);return;}
             if(!ready())return;
             hideKeys();host.openFolioWorld(shown);
@@ -104,7 +114,42 @@ final class AtlasFolio extends FrameLayout {
         footer.addView(details,weight(1));
         footer.addView(create,weight(1.1f));
         families=row();scales=row();founders=row();
-        setVisibility(GONE);
+    }
+
+    @Override protected void onConfigurationChanged(android.content.res.Configuration config){
+        super.onConfigurationChanged(config);
+        if(layoutDensity==config.densityDpi)return;
+        // The Activity survives display switches. Reinflate the dp/sp controls
+        // at their new density without generating another world, losing the
+        // camera or overwriting an uncommitted seed in Options.
+        String note=notice.getText().toString();
+        String edit=expanded&&!shelf&&seed!=null?seed.getText().toString():null;
+        int caret=edit==null?0:seed.getSelectionStart();
+        window.removeView(map);
+        removeAllViews();
+        seed=null;compare=null;
+        java.util.Arrays.fill(swatches,null);
+        buildControls();
+        if(getVisibility()==VISIBLE&&request!=null){
+            details.setText(expanded||comparing?"Atlas":"Options");
+            switchPage(shelf);
+            if(edit!=null&&seed!=null){
+                seed.setText(edit);
+                seed.setSelection(Math.max(0,Math.min(caret,edit.length())));
+            }
+            notice(note);
+        }
+        requestApplyInsets();
+    }
+
+    @Override protected void onSizeChanged(int w,int h,int oldWidth,int oldHeight){
+        super.onSizeChanged(w,h,oldWidth,oldHeight);
+        if(ready()&&!shelf&&!expanded&&!comparing)revealChoices();
+    }
+
+    private void revealChoices(){
+        reveal(families,request.family);
+        for(int i=0;i<ForgeChart.SIZES.length;i++)if(request.side==ForgeChart.SIZES[i])reveal(scales,i);
     }
     private int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
     private LinearLayout.LayoutParams weight(float f){
@@ -121,6 +166,7 @@ final class AtlasFolio extends FrameLayout {
     private void rail(LinearLayout body,LinearLayout r){
         HorizontalScrollView track=new HorizontalScrollView(host);
         track.setHorizontalScrollBarEnabled(false);
+        if(r==families)track.setContentDescription("Geography cards");
         track.addView(r);body.addView(track,new LinearLayout.LayoutParams(FULL,AUTO));
     }
     private TextView text(String label,int sp,boolean bold){
@@ -172,15 +218,16 @@ final class AtlasFolio extends FrameLayout {
         }else{
             // Reserve room for the first crest row on the cover. Smaller
             // displays and enlarged text still have the full scrollable sheet.
-            a.width=FULL;a.height=0;a.weight=expanded?.65f:.92f;
-            b.width=FULL;b.height=0;b.weight=expanded?1.25f:1;
+            boolean reading=expanded||comparing;
+            a.width=FULL;a.height=0;a.weight=reading?.65f:.92f;
+            b.width=FULL;b.height=0;b.weight=reading?1.25f:1;
         }
         super.onMeasure(width,height);
     }
 
     void begin(boolean inGame,boolean library){
         hasWorld=inGame;busy=false;expanded=false;details.setText("Options");failed=false;
-        saved=Collections.emptyList();previous.clear();shown=null;
+        saved=Collections.emptyList();history.clear();shown=null;comparing=false;
         request=ForgeChart.Request.fresh();
         setVisibility(VISIBLE);requestApplyInsets();
         switchPage(library);
@@ -192,7 +239,7 @@ final class AtlasFolio extends FrameLayout {
     }
     void close(){
         serial++;survey.removeCallbacksAndMessages(null);
-        hideKeys();setVisibility(GONE);previous.clear();shown=null;
+        hideKeys();setVisibility(GONE);history.clear();shown=null;comparing=false;
         map.display(null,high);saved=Collections.emptyList();
         controls.removeAllViews();top.removeAllViews();
     }
@@ -200,7 +247,7 @@ final class AtlasFolio extends FrameLayout {
     boolean goBack(){
         if(busy)return true;
         if(shelf){switchPage(false);return true;}
-        if(expanded){toggle();return true;}
+        if(expanded||comparing){toggle();return true;}
         if(hasWorld){host.closeFolio();return true;}
         return false;
     }
@@ -231,6 +278,12 @@ final class AtlasFolio extends FrameLayout {
         }
         Button archive=action("My Worlds","My Worlds",()->switchPage(true));
         style(archive,shelf,false);top.addView(archive);
+        compare=null;
+        if(!shelf){
+            compare=action("Compare","Compare charts",this::compareCharts);
+            style(compare,comparing,false);top.addView(compare);
+            buttons();
+        }
         Button contrast=action("◐","High contrast",()->{
             high=!high;prefs.edit().putBoolean("contrast",high).apply();
             switchPage(shelf);
@@ -240,9 +293,10 @@ final class AtlasFolio extends FrameLayout {
     }
     private void switchPage(boolean archive){
         shelf=archive;
+        if(shelf&&comparing){comparing=false;details.setText("Options");}
         notice("");hideKeys();
         sheet.setBackgroundColor(high?0xff000000:SEA);
-        style(back,false,false);style(shuffle,false,false);style(details,expanded,false);style(create,false,true);
+        style(back,false,false);style(shuffle,false,false);style(details,expanded||comparing,false);style(create,false,true);
         ((View)create.getParent()).setVisibility(shelf?GONE:VISIBLE);
         navigation();
         if(shelf)library();else panel();
@@ -283,12 +337,72 @@ final class AtlasFolio extends FrameLayout {
     void available(String message){busy=false;notice(message);refresh();}
     void notice(String message){notice.setText(message);notice.setVisibility(message.isEmpty()?GONE:VISIBLE);}
     private void toggle(){
+        if(comparing){compareCharts();return;}
         hideKeys();expanded=!expanded;
         details.setText(expanded?"Atlas":"Options");
         style(details,expanded,false);panel();pages.scrollTo(0,0);requestLayout();
     }
+    private void compareCharts(){
+        if(busy||shelf)return;
+        hideKeys();notice("");
+        expanded=false;comparing=!comparing;
+        details.setText(comparing?"Atlas":"Options");
+        style(details,comparing,false);
+        if(compare!=null)style(compare,comparing,false);
+        panel();pages.scrollTo(0,0);requestLayout();
+    }
+
+    // Use the already admitted map pixels and exact request, including all
+    // founding laws. Nothing here enters the simulation or touches a save.
+    private void recentCharts(){
+        controls.removeAllViews();
+        if(!ready()){
+            controls.addView(text(failed?"No chart yet. Retry or go back.":"Charting…",17,true));
+            return;
+        }
+        TextView heading=text(shown.name+"  ·  "+request.label(),18,true);
+        heading.setTextColor(high?IVORY:BRASS);controls.addView(heading);
+        controls.addView(text("On the map   ·   "+request.side+" × "+request.side+"   ·   "
+                +shown.sites.length+" sites   ·   "+shown.wildlife+" wildlife",14,false));
+        if(hasWorld)controls.addView(text("Create replaces unsaved play.",13,false));
+        controls.addView(text("Tap a chart to return to it. These previews last until you leave the atlas.",13,false));
+        for(int i=0;i<history.size();i++){
+            ForgeChart chart=history.at(i);
+            if(chart==shown)continue;
+            ForgeChart.Request r=chart.request;
+            LinearLayout card=row();style(card,false,false);
+            card.setFocusable(true);card.setClickable(true);
+            ImageView coast=new ImageView(host);
+            cardImage(coast,bitmap(chart));
+            card.addView(coast,new LinearLayout.LayoutParams(dp(84),dp(84)));
+            LinearLayout info=column();
+            card.addView(info,weight(1));
+            TextView headingName=text(chart.name,16,true);
+            headingName.setTextColor(high?IVORY:BRASS);
+            info.addView(headingName);
+            String label=r.label()+"  ·  "+r.side+" × "+r.side;
+            String life=chart.sites.length+" sites  ·  "+chart.wildlife+" wildlife";
+            String rules=(r.peaceful?"Peaceful":"War possible")+(r.independent?"  ·  Independent":"  ·  Integration");
+            info.addView(text(label,14,false));
+            info.addView(text(r.inhabited()?life:"Empty terrain",13,false));
+            info.addView(text(rules,13,false));
+            info.addView(text(r.number(),13,false));
+            card.setContentDescription("Revisit "+r.number()+" · "+chart.name+" · "+label+" · "+life+" · "+rules);
+            final int ticket=serial;
+            card.setOnClickListener(v->{
+                if(busy||shelf||!comparing||ticket!=serial||!ready())return;
+                history.remember(chart);
+                restore(chart,true);
+            });
+            LinearLayout.LayoutParams space=new LinearLayout.LayoutParams(FULL,AUTO);
+            space.setMargins(dp(3),dp(4),dp(3),dp(4));
+            controls.addView(card,space);
+        }
+    }
+
     private void panel(){
         controls.removeAllViews();
+        if(comparing){refresh();return;}
         if(expanded){
             advanced();
         }else{
@@ -410,9 +524,13 @@ final class AtlasFolio extends FrameLayout {
         }catch(NumberFormatException bad){seed.setError("Use a number up to 18446744073709551615");}
     }
     private boolean ready(){return !failed&&shown!=null&&shown.request==request;}
+    private boolean pendingSeed(){
+        return expanded&&seed!=null&&!request.number().contentEquals(seed.getText());
+    }
     private void buttons(){
-        boolean edits=expanded&&seed!=null&&!request.number().contentEquals(seed.getText());
-        enable(back,!busy&&(!previous.isEmpty()||shown!=null&&!ready()));
+        boolean edits=pendingSeed();
+        enable(back,!busy&&(history.canGoBack()||shown!=null&&!ready()));
+        if(compare!=null)enable(compare,!busy&&(comparing||!edits&&ready()&&history.size()>1));
         enable(shuffle,!busy);enable(details,!busy);
         create.setText(failed?"Retry":"Create");
         enable(create,!busy&&!edits&&(ready()||failed));
@@ -421,10 +539,8 @@ final class AtlasFolio extends FrameLayout {
         buttons();
         if(shelf)return;
         map.display(ready()?shown:null,high);
-        if(!expanded&&ready()){
-            reveal(families,request.family);
-            for(int i=0;i<ForgeChart.SIZES.length;i++)if(request.side==ForgeChart.SIZES[i])reveal(scales,i);
-        }
+        if(comparing){recentCharts();return;}
+        if(!expanded&&ready())revealChoices();
         if(expanded)return;
         int n=request.side;
         title.setText(ready()?shown.name:failed?"Chart unavailable":"Charting…");
@@ -461,11 +577,14 @@ final class AtlasFolio extends FrameLayout {
     }
     private void backtrack(){
         if(busy)return;
-        ForgeChart old=ready()?previous.pollFirst():shown;
-        if(old==null)return;
+        ForgeChart old=ready()?history.back():shown;
+        if(old!=null)restore(old,false);
+    }
+    private void restore(ForgeChart old,boolean finishComparison){
         ++serial;survey.removeCallbacksAndMessages(null);
         request=old.request;shown=old;failed=false;notice("");
-        if(expanded)panel();else refresh();
+        if(finishComparison)compareCharts();
+        else if(expanded)panel();else refresh();
         samples(serial,request);
     }
     private ForgeChart generate(ForgeChart.Request r){
@@ -487,10 +606,7 @@ final class AtlasFolio extends FrameLayout {
                 if(failed){
                     if(!shelf)notice("Couldn’t chart this world. Retry or shuffle to explore another.");
                 }else{
-                    if(shown!=null){
-                        if(previous.size()==6)previous.removeLast();
-                        previous.addFirst(shown);
-                    }
+                    history.remember(result);
                     shown=result;
                     samples(ticket,next);
                 }

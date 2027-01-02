@@ -5,6 +5,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.concurrent.ThreadLocalRandom;
 
 /** One exact, immutable preview request is also the creation receipt. */
@@ -34,7 +35,7 @@ final class ForgeChart {
         }
         static Request fresh(){
             ThreadLocalRandom random=ThreadLocalRandom.current();
-            return new Request(random.nextLong(),random.nextInt(2),64,true,false,true);
+            return new Request(random.nextLong(),random.nextInt(CANVAS),64,true,false,true);
         }
         boolean inhabited(){return settled&&family!=CANVAS;}
         String label(){return WorldSlots.PRESETS[7+family];}
@@ -51,6 +52,38 @@ final class ForgeChart {
             int nextFamily=holdFamily?family:random.nextInt(CANVAS);
             int nextSide=holdSize?side:SIZES[random.nextInt(SIZES.length-1)];
             return new Request(random.nextLong(),nextFamily,nextSide,settled,peaceful,independent);
+        }
+    }
+
+    /** Seven completed charts including the one on screen. A failed or stale
+     * preview never gets a slot. Undo moves a cursor, so even a chart we have
+     * just stepped back from remains available for a visual comparison. */
+    static final class History {
+        private final ArrayList<ForgeChart> charts=new ArrayList<>();
+        private int cursor;
+        void clear(){charts.clear();cursor=0;}
+        int size(){return charts.size();}
+        ForgeChart at(int index){return charts.get(index);}
+        boolean canGoBack(){return cursor+1<charts.size();}
+        ForgeChart back(){return canGoBack()?charts.get(++cursor):null;}
+
+        void remember(ForgeChart next){
+            // After browsing back or choosing a thumbnail, one press should
+            // take the player to the chart they were actually looking at.
+            if(cursor>0)charts.add(0,charts.remove(cursor));
+            cursor=0;
+            Request r=next.request;
+            for(int i=0;i<charts.size();i++){
+                Request old=charts.get(i).request;
+                if(old.seed==r.seed&&old.family==r.family&&old.side==r.side
+                        &&old.settled==r.settled&&old.peaceful==r.peaceful
+                        &&old.independent==r.independent){
+                    charts.remove(i);
+                    break;
+                }
+            }
+            charts.add(0,next);
+            if(charts.size()>7)charts.remove(charts.size()-1);
         }
     }
 
