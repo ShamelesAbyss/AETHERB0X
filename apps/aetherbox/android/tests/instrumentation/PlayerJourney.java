@@ -764,7 +764,7 @@ public final class PlayerJourney extends Instrumentation {
         press("Options");
         String prior=s(node("=World seed").getText());
         setSeed(prior,FORGE_TEXT);
-        check(!node("=Create").isEnabled(),"Edited seed could create the previous chart");
+        assertPendingSeed();
         press("Apply seed");
         atlasReady();
         check(FORGE_TEXT.equals(s(node("=World seed").getText())),"Seed was truncated");
@@ -903,6 +903,17 @@ public final class PlayerJourney extends Instrumentation {
         worldforgeReceipt(original);
     }
 
+    private void assertPendingSeed() {
+        // ACTION_SET_TEXT updates the editor before accessibility necessarily
+        // invalidates its cached siblings. Ask the live button, then try a tap.
+        AccessibilityNodeInfo create=node("=Create");
+        check(create.refresh()&&!create.isEnabled(),"Edited seed could create the previous chart");
+        String pending=s(node("=World seed").getText());
+        click(create);
+        check(pending.equals(s(node("=World seed").getText())),"Disabled Create discarded the seed");
+        create=node("=Create");
+        check(create.refresh()&&!create.isEnabled(),"Create enabled before Apply");
+    }
     private void setSeed(String old,String value) {
         AccessibilityNodeInfo field=node("="+old);
         Bundle input=new Bundle();
