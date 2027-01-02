@@ -17,7 +17,7 @@ This downloads the preceding signed release APK and the exact successful attempt
 
 ## One-time Windows enrollment
 
-Keep a separate Windows sign-in dedicated to trusted release work. Use a locally reviewed copy of these tools at the reviewed main revision. The account needs read access to the original AETHERB0X PKCS12 file, its own private local profile and GitHub CLI access to read the private repository and successful Actions evidence. Only the separate publisher needs release write access. Never run pull-request jobs, installers from the game tree or development commands as the signing user.
+Keep a separate Windows sign-in dedicated to trusted release work. Use a locally reviewed copy of these tools at the reviewed main revision. The account needs read access to the original AETHERB0X PKCS12 file, its own private local profile and GitHub CLI access to read the public repository and successful Actions evidence. Only the separate publisher needs release write access. Never run pull-request jobs, installers from the game tree or development commands as the signing user.
 
 In a private local console under that identity, with trusted `JAVA_HOME` and `ANDROID_HOME` already set, run the following once.
 
@@ -57,7 +57,7 @@ $pin = (Get-FileHash -LiteralPath (Join-Path $assets 'SHA256SUMS.txt') -Algorith
 python -B -I $controller publish --state $state --revision $commit --assets $assets --unsigned $unsigned --checksums-sha256 $pin
 ```
 
-This command writes to the private repository. It creates or verifies an annotated tag, creates a draft, uploads only missing assets, rechecks draft identity and digest inventory, publishes without promotion, requests the independent hosted verification, downloads every file locally and checks all bytes and signatures again. Successful checks permit promotion. The final audit must confirm the same release as latest.
+This command publishes to the public AETHERB0X repository. The controller checks its GitHub ID (1519780422), full name, visibility, active status and default branch. Review every file for public distribution before publishing. It creates or verifies an annotated tag, creates a draft, uploads only missing assets, rechecks draft identity and digest inventory, publishes without promotion, requests the independent hosted verification, downloads every file locally and checks all bytes and signatures again. Successful checks permit promotion. The final audit must confirm the same release as latest.
 
 If interrupted, repeat the same command with the same state, commit and original checksum pin. The controller refuses any conflicting tag, release, receipt or asset. A disconnected audit dispatch may leave its ID unknown. Check the exact run on GitHub before supplying `--qualify-run` during qualification, or `--published-run` or `--latest-run` during publication. Never substitute another workflow’s run. A failed audit with a known ID can be rerun on GitHub after reviewing its cause. A source change needs fresh qualification. Do not remove state to bypass a failed check.
 
